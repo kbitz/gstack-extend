@@ -1383,6 +1383,15 @@ describe('(C) doc and producers agree', () => {
     expect(restored.verification?.couldNotVerify).toEqual([first.slice('  - '.length)]);
   });
 
+  test.each([
+    ['three-space indent', '   - Live webhook retry behavior'],
+    ['wrapped continuation', '  - Live webhook retry\n    behavior'],
+  ])('wi-6a4355: rejects a Verification bullet with %s', (_label, bullet) => {
+    const verdict = run('A-VERIFICATION-FILLED', { edits: [['  - Live webhook retry behavior', bullet]] });
+    expect(verdict.mismatches.map((m) => m.binding)).toContain('malformed');
+    expect(verdict.verification).toBeNull();
+  });
+
   test('the legacy anchors are verbatim in their producer and in the doc', () => {
     for (const a of ANCHORS) {
       for (const s of a.skills) expect(has(squash(SKILLS[s]), squash(a.text)), `${s}: ${a.text}`).toBe(true);
