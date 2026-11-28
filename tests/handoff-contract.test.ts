@@ -4090,6 +4090,19 @@ describe('(M) merge-only refresh (H-G)', () => {
     expect(bindings).toContain('| `Refresh:` line | receipt-present |');
   });
 
+  test('wi-d637ac: a legacy consumer holds the full H-G escalation summary', () => {
+    const escalated = readFileSync(join(FIXTURES, 'g-escalated.txt'), 'utf8').trimEnd();
+    const summary = [
+      'The late base move needs ordinary review-and-prep for this draft.',
+      escalated,
+      `Stage handoff: stage-handoff/v1; stage: review; next: review-and-prep; status: stopped; head: ${VARS.HEAD}; plan-sha256: none`,
+    ].join('\n');
+    const verdict = classify(summary, FIX.defaults.provenance, withVars(FIX.defaults.live.D));
+    expect(verdict.handoff).toBe('H-D');
+    expect(verdict.outcome).toBe('HOLD');
+    expect(verdict.mismatches.map((m) => m.binding)).toEqual(['bare-summary']);
+  });
+
   test('Refresh line never changes an H-B outcome, and consumers without H-G classify escalation as HOLD and refusal as REFUSE', () => {
     const refreshed = readFileSync(join(FIXTURES, 'g-refreshed.txt'), 'utf8').trimEnd();
     const baseVerdict = run('B-TRUSTED');
