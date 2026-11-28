@@ -47,8 +47,8 @@ const REF_POST_AUDIT_CLASS = referenceText('review-and-prep', 'conditional-post-
 const REF_POST_AUDIT_REUSE = referenceText('review-and-prep', 'conditional-post-audit-reuse');
 const REF_POST_AUDIT_REAUDIT = referenceText('review-and-prep', 'conditional-post-audit-reaudit');
 const REF_DOC_AUDIT_GATES = referenceText('review-and-prep', 'conditional-doc-audit-and-gates');
-const REF_PREGATE_REPAIR = referenceText('review-and-prep', 'conditional-pregate-and-final-repair');
 const REF_PREGATE_NARROWING = referenceText('review-and-prep', 'conditional-pregate-narrowing');
+const REF_PREGATE_REPAIR = referenceText('review-and-prep', 'conditional-pregate-and-final-repair');
 const REF_RESUME_MANUAL = referenceText('review-and-prep', 'resume-manual-testing');
 const REF_BASE_MOVE_REFRESH = [
   referenceText('review-and-prep', 'conditional-base-move-refresh'),
@@ -446,6 +446,100 @@ function checkNarrowedPregateAnchorsLock(text: string): string[] {
     violations.push('narrowed pregate missing grep -F delimiter');
   }
   return violations;
+}
+
+function checkNarrowedPregateDeclineOrderLock(text: string): string[] {
+  const narrow = refHeadingSection(text, H_NARROW_PREGATE).replace(/\s+/g, ' ');
+  const order = [
+    '1. Any anchor missing: `pregate-narrowing: inactive — anchor changed (<which>)`.',
+    '`inactive — pending repair`',
+    '`inactive — head policy (exception)`',
+    '`inactive — head policy (registry)`',
+    '`base moved`',
+    '`copy <rev>`',
+    '`keys <n>`',
+    '`non-test <n>`',
+    '`lanes` for failed',
+    '`platform <lane>`',
+    '`script` if the script',
+    '`inactive — partial coverage (<lanes>; head-added)`',
+    '`inactive — probe no test lane`',
+    'Anything else is `inactive — probe <status/code>`',
+    'is `inactive — unknown coverage (<cause>)`',
+    'A command whose set cannot be derived is `inactive — unknown coverage`.',
+    'Otherwise `inactive — unknown coverage`.',
+    '`inactive — partial coverage (<lanes>)`',
+    'A runner whose run cannot be derived is `inactive — unknown coverage`.',
+    '`inactive — partial coverage (<lanes>; runner expansion)`',
+    '`pregate-narrowing: active`',
+  ];
+  const positions = order.map((phrase) => narrow.indexOf(phrase));
+  return order.filter((_, i) => positions[i]! < 0 || (i > 0 && positions[i]! <= positions[i - 1]!));
+}
+
+function checkNarrowedPregateCommandLock(text: string): string[] {
+  const narrow = refHeadingSection(text, H_NARROW_PREGATE).replace(/\s+/g, ' ');
+  const command = narrow.match(/`(gstack-evidence run --label pregate-preflight -- '[^`]+)`/)?.[1];
+  const template = narrow.match(/`Pregate lane not run: ([^`]+)`/)?.[1];
+  const violations: string[] = [];
+  if (command !== "gstack-evidence run --label pregate-preflight -- '<gstack-pregate> --stage preflight --allow-repo-commands'") {
+    violations.push('narrowed preflight command changed');
+  }
+  if (narrow.includes('--label tests')) violations.push('narrowed run uses tests label');
+  if (template !== '<lane>; selected-tests=<n>; attestation-row=<k>; head=<40-hex>; tree=<40-hex>') {
+    violations.push('Pregate lane not run template changed');
+  }
+  return violations;
+}
+
+const HEAD_POLICY_COVERAGE =
+  'In step 7 every added test must be in step 5\'s set, else `inactive — partial coverage (<lanes>; head-added)`.';
+const HEAD_POLICY_UNION =
+  "Each line's `selected-tests` counts the union of the tests the probe selects for that lane and the added tests that lane would run (`local-selection`: the union of all).";
+const PLATFORM_MANIFEST_COVERAGE =
+  'For a platform lane outside `local`, any `lane <id>:` explain line other than `lane <id>: <n> files` is `inactive — unknown coverage (<lane>)`.';
+const RUNNER_EXPANSION_COVERAGE =
+  "When a selected test makes the runner run tests beyond the selected files (a full-suite sentinel; setup every test loads does not count), step 5's set must cover that whole run, else `inactive — partial coverage (<lanes>; runner expansion)`.";
+const HEAD_POLICY_BASE_BINDING =
+  "require its recorded checks' `inputs.base` to equal the probe's `inputs.base` and the records' top-level `base` values.";
+
+function checkHeadPolicyNarrowingLock(text: string): string[] {
+  const narrow = refHeadingSection(text, H_NARROW_PREGATE).replace(/\s+/g, ' ');
+  return [
+    '`inactive — head policy (exception)`',
+    '`inactive — head policy (registry)`',
+    '`inactive — head policy (<cause>)`',
+    '`base moved`',
+    '`copy <rev>` (`head`, `merge-base` or `tip`)',
+    '`keys <n>`',
+    '`non-test <n>`',
+    '`lanes` for failed or unreadable lane discovery',
+    '`platform <lane>`',
+    '`script` if the script fails or its result is unreadable',
+    "never put a key or path from the PR's lane map into the receipt or a shell command",
+    "tip is the commit named by the probe's `lanes` check's `inputs.base`",
+    '`git merge-base <tip> HEAD`',
+    'Save the head, merge-base and tip copies (`git show <rev>:.gstack/pregate.json`)',
+    'on every evaluation, even a decline, in the evidence directory, never the worktree',
+    '`gstack-pregate lanes --json` stdout, stderr and exit code',
+    'the script below copied verbatim and its JSON output',
+    '`bun --no-env-file --no-install --config=/dev/null`',
+    'Added tests are paths a head `dependencies` key lists that the merge-base copy does not list under that key.',
+    'Added keys are keys the merge-base copy lacks.',
+    'Decline `inactive — probe no test lane` for `PREGATE_NO_LANE` or if the probe detail or lines report any touched file with no test lane',
+    'This decline applies under either policy.',
+    HEAD_POLICY_COVERAGE,
+    'Give each lane an added test reaches (empty `testFiles` or naming the test) a `Pregate lane not run:` line too',
+    HEAD_POLICY_UNION,
+    PLATFORM_MANIFEST_COVERAGE,
+    RUNNER_EXPANSION_COVERAGE,
+    'A runner whose run cannot be derived is `inactive — unknown coverage`.',
+    '`runner expansion: none` or `runner expansion: <test> -> <derived run>`',
+    'Under 2a add `--policy-from head` to the wrapped command, keeping the `pregate-preflight` label.',
+    HEAD_POLICY_BASE_BINDING,
+    "discard the narrowing and run item 4's ordinary pregate",
+    'with `--pregate-policy head`.',
+  ].filter((phrase) => !narrow.includes(phrase)).map((phrase) => `head-policy narrowing missing: ${phrase}`);
 }
 
 function checkRepairReviewAnchorsLock(text: string): string[] {
@@ -1723,8 +1817,6 @@ describe('review-and-prep final-gate repair', () => {
 
 describe('review-and-prep external full-suite gate and narrowed pregate', () => {
   const prep = coreText('review-and-prep');
-  const narrowRaw = refHeadingSection(REF_PREGATE_NARROWING, H_NARROW_PREGATE);
-  const narrow = narrowRaw.replace(/\s+/g, ' ');
 
   // Value: protects=the three External gate templates; fails_when=the pause, result or attestation template drifts; why_new=Track 48A external gate templates; seam=none
   test('locks the External gate pause, result and attestation templates', () => {
@@ -1738,36 +1830,89 @@ describe('review-and-prep external full-suite gate and narrowed pregate', () => 
 
   // Value: protects=the decline reasons keep their order; fails_when=a reason moves, merges or is dropped; why_new=narrowed pregate decline order; seam=none
   test('each decline reason is recorded in its order', () => {
-    const order = [
-      '1. Any anchor missing: `pregate-narrowing: inactive — anchor changed (<which>)`.',
-      '`inactive — head policy` or `inactive — pending repair`',
-      'Anything else is `inactive — probe <status/code>`',
-      'is `inactive — unknown coverage (<cause>)`',
-      'A command whose set cannot be derived is `inactive — unknown coverage`.',
-      'Otherwise `inactive — unknown coverage`.',
-      '`inactive — partial coverage (<lanes>)`',
-      '`pregate-narrowing: active`',
+    expect(checkNarrowedPregateDeclineOrderLock(REF_PREGATE_NARROWING)).toEqual([]);
+  });
+
+  test('head-policy narrowing binds the copies, coverage and preflight evidence', () => {
+    expect(checkHeadPolicyNarrowingLock(REF_PREGATE_NARROWING)).toEqual([]);
+  });
+
+  test('the shipped head-policy comparison fence calculates additions and fixed decline causes', () => {
+    const fence = REF_PREGATE_NARROWING.match(/^\x60{3}js\n([\s\S]*?)^\x60{3}$/m)?.[1];
+    expect(fence).toBeDefined();
+    const temp = makeBaseTmp('head-policy-narrowing-');
+    const addedTest = 'tests/full.test.ts';
+    const dependencies = { 'src/a.ts': ['tests/a.test.ts'], 'src/b.ts': ['tests/b.test.ts'] };
+    const baseline = { dependencies };
+    const head = {
+      dependencies: {
+        'src/a.ts': [...dependencies['src/a.ts'], addedTest],
+        'src/b.ts': [...dependencies['src/b.ts'], addedTest],
+      },
+    };
+    const platform = {
+      id: 'ci.yml/device', tier: 'platform', runsTests: true, manual: false, testFiles: [] as string[],
+    };
+    const defaults = { head, 'merge-base': baseline, tip: baseline, lanes: [] };
+    const empty = { addedKeys: [], addedTests: [], nonTest: [], nonDependencyKeysDiffering: [], platformLanes: [] };
+    const additions = { ...empty, addedTests: [addedTest] };
+    const nonTest = 'qa/private-opaque-value.case';
+    const rows: Array<[string, Record<string, unknown>, string, typeof empty]> = [
+      ['existing two keys', {}, '', additions],
+      ['base moved precedes missing head', { tip: head, head: undefined }, 'base moved', empty],
+      ['missing head', { head: undefined }, 'copy head', empty],
+      ['malformed merge-base JSON', { 'merge-base': '{' }, 'copy merge-base', empty],
+      ['missing tip', { tip: undefined }, 'copy tip', empty],
+      ['non-list dependency', { head: { dependencies: { 'src/a.ts': addedTest } } }, 'copy head', empty],
+      ['changed non-dependency key', { head: { ...head, projectSetting: true } }, 'keys 1', {
+        ...additions, nonDependencyKeysDiffering: ['projectSetting'],
+      }],
+      ['non-test path', { head: { dependencies: { ...dependencies, 'src/new.ts': [nonTest] } } }, 'non-test 1', {
+        ...empty, addedKeys: ['src/new.ts'], addedTests: [nonTest], nonTest: [nonTest],
+      }],
+      ['missing lane output', { lanes: undefined }, 'lanes', additions],
+      ['unreadable lane output', { lanes: '{' }, 'lanes', additions],
+      ['invalid lane ID', { lanes: [{ ...platform, id: 'ci.yml/device; unsafe' }] }, 'lanes', additions],
+      ['platform lane without explicit tests', { lanes: [platform] }, 'platform ci.yml/device', {
+        ...additions, platformLanes: [platform.id],
+      }],
+      ['platform lane names the added test', { lanes: [{ ...platform, testFiles: [addedTest] }] },
+        'platform ci.yml/device', { ...additions, platformLanes: [platform.id] }],
+      ['platform lane is local', {
+        head: { ...head, local: [platform.id] },
+        'merge-base': { ...baseline, local: [platform.id] },
+        tip: { ...baseline, local: [platform.id] },
+        lanes: [platform],
+      }, '', additions],
+      ['empty added key', { head: { dependencies: { ...dependencies, 'src/empty.ts': [] } }, lanes: [platform] },
+        '', { ...empty, addedKeys: ['src/empty.ts'] }],
     ];
-    const at = order.map((phrase) => narrow.indexOf(phrase));
-    expect(at.every((i) => i > -1)).toBe(true);
-    expect([...at].sort((a, b) => a - b)).toEqual(at);
+    try {
+      const script = join(temp, 'compare.js');
+      writeFileSync(script, fence!);
+      const bunArgs = ['--no-env-file', '--no-install', '--config=/dev/null', script];
+      for (const [name, overrides, cause, lists] of rows) {
+        const args = Object.entries({ ...defaults, ...overrides }).flatMap(([key, value]) => {
+          const path = join(temp, name.replaceAll(' ', '-') + '-' + key + '.json');
+          if (value !== undefined) writeFileSync(path, typeof value === 'string' ? value : JSON.stringify(value));
+          return [`--${key}`, path];
+        });
+        const run = spawnSync(process.execPath, [...bunArgs, ...args], { cwd: temp, encoding: 'utf8' });
+        expect(run.status, `${name}: ${run.stderr}`).toBe(0);
+        expect(JSON.parse(run.stdout), name).toEqual({ cause, ...lists });
+      }
+      // A launcher or script failure yields no usable JSON and takes the fixed script decline.
+      const failed = spawnSync(process.execPath, [...bunArgs, '--unknown'], { cwd: temp, encoding: 'utf8' });
+      expect(failed.status).not.toBe(0);
+      expect(failed.stdout).toBe('');
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
   });
 
   // Value: protects=the narrowed command runs only the preflight stage under its own label and Pregate lane not run keeps its keys; fails_when=the command drops --stage preflight, takes the tests label or changes template keys; why_new=narrowed pregate command and receipt line; seam=none
   test('the narrowed run uses pregate-preflight and locks the Pregate lane not run template', () => {
-    const command = narrow.match(/`(gstack-evidence run --label pregate-preflight -- '[^`]+)`/)?.[1] ?? '';
-    expect(command).toBe(
-      "gstack-evidence run --label pregate-preflight -- '<gstack-pregate> --stage preflight --allow-repo-commands'",
-    );
-    expect(narrowRaw).not.toContain('--label tests');
-    const template = narrow.match(/`Pregate lane not run: ([^`]+)`/)?.[1] ?? '';
-    expect(template).toBe('<lane>; selected-tests=<n>; attestation-row=<k>; head=<40-hex>; tree=<40-hex>');
-    expect(template.split('; ').slice(1).map((pair) => pair.split('=')[0])).toEqual([
-      'selected-tests',
-      'attestation-row',
-      'head',
-      'tree',
-    ]);
+    expect(checkNarrowedPregateCommandLock(REF_PREGATE_NARROWING)).toEqual([]);
   });
 });
 
@@ -3247,6 +3392,28 @@ describe('kept contract locks fail on mutation', () => {
       mutate: (t) => t.replace('`file set unknown`', '`file set missing`'),
     },
     {
+      name: 'narrowed pregate: drop the pending repair decline',
+      lock: checkNarrowedPregateDeclineOrderLock,
+      mutate: (t) => t.replace('`inactive — pending repair`', '`inactive — repair`'),
+    },
+    {
+      name: 'narrowed pregate: widen the preflight command to all stages',
+      lock: checkNarrowedPregateCommandLock,
+      mutate: (t) => t.replace('preflight --allow-repo-commands', 'all --allow-repo-commands'),
+    },
+    ...[
+      ['added-test coverage', HEAD_POLICY_COVERAGE],
+      ['per-lane test union', HEAD_POLICY_UNION],
+      ['platform manifest proof', PLATFORM_MANIFEST_COVERAGE],
+      ['runner expansion coverage', RUNNER_EXPANSION_COVERAGE],
+      ['narrowed run base binding', HEAD_POLICY_BASE_BINDING],
+    ].map(([name, phrase]) => ({
+      name: `head-policy narrowing: drop ${name}`,
+      lock: checkHeadPolicyNarrowingLock,
+      mutate: (t: string) => t.replace(new RegExp(phrase!.split(' ').map((word) =>
+        word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+')), ''),
+    })),
+    {
       name: 'upstream anchors: mutate repair-review=behavior-changing anchor',
       lock: checkRepairReviewAnchorsLock,
       mutate: (t) => t.replace('`## Fix-First Heuristic`', '`## Fix-First Changed`'),
@@ -3430,6 +3597,7 @@ describe('kept contract locks fail on mutation', () => {
       cycleCap: REF_CYCLE_CAP,
       delegate: REF_DELEGATE_PARTS,
       docAuditGates: REF_DOC_AUDIT_GATES,
+      pregateNarrowing: REF_PREGATE_NARROWING,
       baseline: REF_CYCLE_BASELINE,
       outsideReview: REF_OUTSIDE_REVIEW,
       outsideRecovery: REF_OUTSIDE_RECOVERY,
@@ -3443,6 +3611,8 @@ describe('kept contract locks fail on mutation', () => {
     };
     const callLock = (d: typeof docs): string[] => {
       if (lock === checkHeFenceLock) return checkHeFenceLock(d.cycleCap);
+      if (lock === checkHeadPolicyNarrowingLock || lock === checkNarrowedPregateDeclineOrderLock
+        || lock === checkNarrowedPregateCommandLock) return lock(d.pregateNarrowing);
       if (lock === checkExternalGateTemplatesLock) return checkExternalGateTemplatesLock(d.core, d.docAuditGates);
       if (lock === checkPostAuditChangeTemplateLock) return checkPostAuditChangeTemplateLock(d.postAuditClass);
       if (lock === checkFullReviewEvidenceTemplatesLock) return checkFullReviewEvidenceTemplatesLock(d.core, d.cycleCap);
@@ -3464,6 +3634,7 @@ describe('kept contract locks fail on mutation', () => {
       cycleCap: mutate(docs.cycleCap),
       delegate: mutate(docs.delegate),
       docAuditGates: mutate(docs.docAuditGates),
+      pregateNarrowing: mutate(docs.pregateNarrowing),
       baseline: mutate(docs.baseline),
       outsideReview: mutate(docs.outsideReview),
       outsideRecovery: mutate(docs.outsideRecovery),

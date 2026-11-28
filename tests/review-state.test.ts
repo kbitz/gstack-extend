@@ -1397,10 +1397,15 @@ describe('bin/review-state', () => {
     });
 
     const dReady = newDir();
+    const narrowingRows = [
+      `External gate attestation: caller-attested, not observed; result: pass; head: ${headSha}; tree: ${treeSha}; command: bun run test:full; exit: 0; log: /home/example/logs/full-suite-1.log`,
+      'pregate-narrowing: active',
+      `Pregate lane not run: local-selection; selected-tests=4; attestation-row=1; head=${headSha}; tree=${treeSha}`,
+    ].join('\n');
     const files: Record<string, string> = {
-      'pregate.json': '{"ok":true}\n',
+      'pregate-preflight.json': '{"ok":true}\n',
       'doc-sec.md': '## Documentation\n- Current.\n',
-      'sections.md': '## Completion matrix\nAll required voices completed.\n',
+      'sections.md': `## Completion matrix\nAll required voices completed.\n\n${narrowingRows}\n`,
       'summary.md': 'Summary of changes.\nTests: pass.\n',
       'bad-summary.md': '## Bad heading\nText.\n',
     };
@@ -1423,10 +1428,21 @@ describe('bin/review-state', () => {
     });
     callCmd(dReady, 'record pass', { pass_id: uid(10), state: 'voice-complete', voice_id: 'specialist-testing', selected_attempt_id: uid(20) });
     callCmd(dReady, 'record pass', { pass_id: uid(10), state: 'completed', completed_at: '2026-11-10T18:05:00Z' });
-    callCmd(dReady, 'record gate', {
-      gate_id: uid(40), name: 'pregate', result: 'passed', candidate: { commit: headSha, base: baseSha, wtree: 'e5e5e5e5e5e5e5e5' },
-      details: { raw_verdict: 'pass', wrapper_verdict: 'pass', policy: 'base', record_path: 'pregate.json', record_sha256: sha256(files['pregate.json']!), skipped_lanes: [] },
+    const pregate = runCli(['build', 'record', 'gate', '--dir', dReady,
+      '--gate-id', uid(40), '--name', 'pregate', '--result', 'narrowed',
+      '--commit', headSha, '--base', baseSha, '--wtree', 'e5e5e5e5e5e5e5e5',
+      '--pregate-policy', 'head', '--pregate-record', 'pregate-preflight.json',
+      '--pregate-raw-verdict', 'pass', '--pregate-wrapper-verdict', 'pass',
+      '--skipped-lane', 'local-selection']);
+    expect(pregate.json).toMatchObject({
+      reason: 'recorded', detail: { overrides: [{
+        flag: '--result', sent: 'narrowed', used: 'passed', rule: 'narrowed-pregate-recorded-as-passed',
+      }] },
     });
+    const recorded: ReviewRunState = JSON.parse(readFileSync(join(dReady, 'review-run-state.json'), 'utf8'));
+    expect(recorded.gates).toMatchObject([{
+      name: 'pregate', result: 'passed', details: { policy: 'head', skipped_lanes: ['local-selection'] },
+    }]);
     callCmd(dReady, 'record gate', {
       gate_id: uid(41), name: 'greptile', result: 'passed', candidate: { commit: baseSha, base: baseSha },
       details: { value: `completed on ${baseSha}; findings dispositioned in the receipt, so triage only newer feedback`, run: 'https://github.com/kbitz/gstack-extend/pull/240#pullrequestreview-1' },
@@ -1459,8 +1475,10 @@ describe('bin/review-state', () => {
       expect(statSync(p).mode & 0o777).toBe(0o600);
       expect(sha256(readFileSync(p, 'utf8'))).toBe(res.json.files[0].sha256);
     }
-    expect(readFileSync(fullRes1.json.files[0].path, 'utf8')).toContain('delegation: active (parts=testing,adversarial; config=');
-    expect(readFileSync(fullRes1.json.files[0].path, 'utf8')).toContain('## Completion matrix');
+    const fullText = readFileSync(fullRes1.json.files[0].path, 'utf8');
+    expect(fullText).toContain('delegation: active (parts=testing,adversarial; config=');
+    expect(fullText).toContain('- pregate: pass; wrapper: pass; policy: head;');
+    expect(fullText).toContain(files['sections.md']!.trimEnd());
 
     const fullRef1 = { path: 'full-receipt-1.md', sha256: fullRes1.json.files[0].sha256 };
     const commentRes = runRender(dReady, 'r-comment.json', { output: 'comment', full_receipt: fullRef1 });

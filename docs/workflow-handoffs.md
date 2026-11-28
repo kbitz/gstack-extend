@@ -348,6 +348,7 @@ classifier reports, with the expected and actual values.
 | <a id="b-delegated-head"></a>`B-DELEGATED-HEAD` | H-B | `Delegated part:` | ADVANCE_TRUSTED | none; a receipt that records delegated parts under `delegate=<part>` still emits `review: COMPLETE`, and the delegation lines are receipt text, not handoff bindings | Start `/ship-and-land` with this prompt unchanged, or stop at the prepared PR. Neither merges anything | yes |
 | <a id="b-folded-head"></a>`B-FOLDED-HEAD` | H-B | `Review arm:` | ADVANCE_TRUSTED | none; a receipt that records a folded first cycle under `specialists=fold` still emits `review: COMPLETE`, and the arm and checklist lines are receipt text, not handoff bindings | Start `/ship-and-land` with this prompt unchanged, or stop at the prepared PR. Neither merges anything | yes |
 | <a id="b-narrowed-pregate-head"></a>`B-NARROWED-PREGATE-HEAD` | H-B | `Pregate lane not run:` | ADVANCE_TRUSTED | none; a receipt that records a narrowed pregate under `full-suite=external` still emits `review: COMPLETE`, and the narrowing lines are receipt text, not handoff bindings | Start `/ship-and-land` with this prompt unchanged, or stop at the prepared PR. Neither merges anything | yes |
+| <a id="b-narrowed-pregate-lane-map"></a>`B-NARROWED-PREGATE-LANE-MAP` | H-B | `Pregate lane not run:` | ADVANCE_TRUSTED | none; a receipt that records a narrowed pregate under a head-policy lane map with `full-suite=external` still emits `review: COMPLETE`, and the narrowing lines are receipt text, not handoff bindings | Start `/ship-and-land` with this prompt unchanged, or stop at the prepared PR. Neither merges anything | yes |
 | <a id="b-stopped-none-recorded"></a>`B-STOPPED-NONE-RECORDED` | H-B | `STOPPED — review cycle cap` | HOLD | `stopped`: a newer corroborated stopped record holds even when its receipt says `Unresolved: none recorded` | Preserve the stop; corroborate the review evidence or obtain the required user decision before continuing | yes |
 | <a id="f-pause"></a>`F-PAUSE` | H-F | `External gate: external-gate/v1;` | FULL_CHECK_REQUIRED | none; the caller sent `full-suite=external`, the line is well formed, head, tree and base equal its live reads, and the PR is a draft | Run the caller's own full-suite command on that head and tree outside the stage, then resume with the result line (Grammar H-F); relay nothing as verified | yes |
 | <a id="f-pause-no-pr"></a>`F-PAUSE-NO-PR` | H-F | `External gate: external-gate/v1;` | FULL_CHECK_REQUIRED | none; no PR exists yet, because the pause pushes nothing and creates nothing | Run the caller's own full-suite command on that head and tree outside the stage, then resume with the result line (Grammar H-F); relay nothing as verified | yes |
@@ -1481,7 +1482,9 @@ preparation prints `External gate result: none accepted (<redacted reason>)` and
 continues to a new pause, or to its default behavior when the value is absent.
 `command` and `log` are never executed or placed in a shell, and the preparation
 scans them with its redaction step before any receipt write. Both values in the
-receipt use the scan's output.
+receipt use the scan's output. Narrowing requires an accepted pass for the live
+head and tree. A missing, malformed or stale result pauses again without running
+the pregate. An accepted `fail` takes the final-gate failure rule.
 
 The caller flow, in order:
 
@@ -1522,9 +1525,12 @@ its pregate's `lanes` check would run. When it covers every test the diff select
 and its log is readable on the preparation's machine with a positive executed
 count, the pregate narrows to its preflight stage: its non-test checks run and
 its test lanes do not. Partial or unknown coverage, a changed upstream anchor,
-head-policy pins, a pending repair, a touched file with no test lane or a
-requires-remote obligation run the pregate with its ordinary selection, which can
-itself be the whole suite, and the receipt says so. This includes no-policy
+a pending repair, a base-policy lane-map exception, a changed
+`.gstack/generated.json`, a missing or unparseable lane-map copy, a head-policy
+change outside dependencies, a head-added path outside the attested command,
+in a remote platform lane or not a test file, a touched file with no test lane
+or a requires-remote obligation run the pregate with its ordinary selection,
+which can itself be the whole suite, and the receipt says so. This includes no-policy
 unmapped files reported in probe detail or lines, even when the probe code
 stays `REPO_COMMANDS_NOT_ALLOWED`. A matching name or hash alone
 does not establish coverage. Neither path adds a main-command fallback run. A
@@ -1536,6 +1542,62 @@ final-gate failure rule, including the repair under `final-gate-repair=tests-doc
 when that key is on the line. The receipt row for each accepted line:
 
 `External gate attestation: caller-attested, not observed; result: <pass|fail>; head: <40-hex>; tree: <40-hex>; command: <redacted command>; exit: <n>; log: <reference>`
+
+A pull request that changes `.gstack/pregate.json` under `--policy-from head`
+narrows too. The probe stays on the base policy, and the lane-map copies are
+compared as data at the probe's own base. Every test path the head copy adds
+must be a test file, sit in the attested command's set and stay outside any
+remote platform lane. The narrowed run then carries `--policy-from head`, its
+record shows `policy: head` on the receipt's `- pregate:` line, and each
+`selected-tests` count includes the added tests that lane would run. The count
+is an upper bound on the lane's head-policy selection. The copies and the
+comparison sit in the evidence directory. A full-suite sentinel is a selected
+test that makes the declared runner run the whole suite. It narrows only when
+the attested command covers that whole run, so an attested full-suite pass on
+the same head and tree stands in for it; otherwise the ordinary pregate runs
+it. Narrowing stays all-or-nothing: the pregate then runs only its preflight
+checks and no test lane runs, and partial coverage runs the ordinary pregate.
+The saving is the preparation's rerun and the developer hold; `/ship-and-land`
+still runs its own test gate. To force the ordinary pregate on any pull request,
+leave `full-suite=external` off the policy line.
+
+A head lane map the pregate refuses, such as a new no-lane-needed entry, stops
+at the pre-pause preflight under item 1's pin rule, before any pass. Land such
+an entry on the base first.
+
+Adding `tests/full.test.ts` to an already mapped literal key such as
+`src/a.ts` can narrow when the attested command covers it and its expanded
+run. A new file the base probe cannot map declines under any key. An added
+value such as `qa/smoke.case` declines because it is outside the test-file pattern.
+
+Each head-policy decline names its cause in parentheses.
+
+| Decline | Fix |
+|---|---|
+| `exception` | Land the lane rename or removal separately. |
+| `registry` | Expected; the ordinary run proceeds. |
+| `base moved` | Expected after a base lane-map change; the ordinary run proceeds, or merge the base and pause again. |
+| `copy <rev>` | Restore a parseable lane map. |
+| `keys <n>` | Land non-lane policy changes separately. |
+| `non-test <n>` | Map test files only. |
+| `lanes` and `script` | See the evidence directory; the ordinary run proceeds. |
+| `platform <lane>` | Expected; the remote lane runs the added test. |
+| `partial coverage (<lanes>; head-added)` and `(<lanes>; runner expansion)` | Attest a command that covers those tests or that whole run. |
+| `unknown coverage (<lane>)` | Expected for a remote lane with a selection manifest. |
+
+An attested filtered command that contains a sentinel test but not the whole
+run it triggers used to narrow and now runs the ordinary pregate. Attest the
+whole run to keep the saving. A remote platform lane with a selection manifest
+now runs the ordinary pregate.
+
+Full-receipt excerpt for a probe that selects three tests and a head lane map
+that adds one test to the local selection:
+
+```text fixture=b-narrowed-pregate-lane-map.txt
+External gate attestation: caller-attested, not observed; result: pass; head: a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1; tree: b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2; command: bun run test:full; exit: 0; log: /home/example/logs/full-suite-1.log
+pregate-narrowing: active
+Pregate lane not run: local-selection; selected-tests=4; attestation-row=1; head=a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1; tree=b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2
+```
 
 Readiness requires the latest accepted result to be a pass for the final head
 and tree; earlier rows remain historical. The row is receipt-present: a consumer
