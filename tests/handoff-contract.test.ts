@@ -1359,6 +1359,17 @@ describe('(C) doc and producers agree', () => {
     expect(v.verification).toBeNull();
   });
 
+  test('wi-164c0b: withholds a token in the Ran list', () => {
+    const command = 'bun test tests/export.test.ts (cwd';
+    const verdict = run('A-VERIFICATION-FILLED', {
+      edits: [[command, `bun test tests/export.test.ts ${VARS.TOKEN} (cwd`]],
+    });
+    expect(verdict.outcome).toBe(HOLD);
+    expect(verdict.mismatches.map((m) => m.binding)).toContain('redaction');
+    expect(JSON.stringify(verdict)).not.toContain(VARS.TOKEN);
+    expect(verdict.verification?.ran).toContain(WITHHELD);
+  });
+
   test('the legacy anchors are verbatim in their producer and in the doc', () => {
     for (const a of ANCHORS) {
       for (const s of a.skills) expect(has(squash(SKILLS[s]), squash(a.text)), `${s}: ${a.text}`).toBe(true);
