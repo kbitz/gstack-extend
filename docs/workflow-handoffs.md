@@ -1548,8 +1548,9 @@ narrows too. The probe stays on the base policy, and the lane-map copies are
 compared as data at the probe's own base. Every test path the head copy adds
 must be a test file, sit in the attested command's set and stay outside any
 remote platform lane. Each added path must name a regular tracked test, and
-the regular worktree lane map must match its frozen Git copy. A probe that
-carried earlier CI results cannot establish coverage for head additions.
+the regular worktree lane map must match its frozen Git copy. The generated
+registry must also agree between the worktree, head and probe tip. A probe
+that carried earlier CI results cannot establish coverage for head additions.
 The narrowed run then carries `--policy-from head`, its
 record shows `policy: head` on the receipt's `- pregate:` line, and each
 `selected-tests` count includes the added tests that lane would run. The count
@@ -1558,8 +1559,8 @@ comparison sit in the evidence directory. A full-suite sentinel is a selected
 test that makes the declared runner run the whole suite. It narrows only when
 the attested command covers that whole run, so an attested full-suite pass on
 the same head and tree stands in for it; otherwise the ordinary pregate runs
-it. A preflight record bound to a different base causes an ordinary pregate
-run without any skipped-lane rows. Narrowing stays all-or-nothing: the pregate then runs only its preflight
+it. For a head-policy run, a preflight record bound to a different base causes
+an ordinary pregate run without any skipped-lane rows. Narrowing stays all-or-nothing: the pregate then runs only its preflight
 checks and no test lane runs, and partial coverage runs the ordinary pregate.
 The saving is the preparation's rerun and the developer hold; `/ship-and-land`
 still runs its own test gate. To force the ordinary pregate on any pull request,

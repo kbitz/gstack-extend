@@ -1619,7 +1619,7 @@ root of the `gstack-pregate` this run uses, and confirm each occurs once
 
 If an activation anchor changed, record `pregate-narrowing: inactive — anchor changed (<which>)` and run item 4's ordinary pregate.
 
-Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-pregate-narrowing --expect 98ba14999ef351cf` before evaluating pregate coverage when `full-suite=external` has an accepted pass and the activation anchors match.
+Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-pregate-narrowing --expect fcd5e19d31bd5074` before evaluating pregate coverage when `full-suite=external` has an accepted pass and the activation anchors match.
 
 ### Repair a test-only final-gate failure
 

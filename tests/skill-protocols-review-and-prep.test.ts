@@ -503,6 +503,8 @@ const RUNNER_EXPANSION_COVERAGE =
   "When a selected or added test makes the runner run tests beyond their union (a full-suite sentinel; setup every test loads does not count), step 5's set must cover that whole run, else `inactive — partial coverage (<lanes>; runner expansion)`.";
 const HEAD_POLICY_BASE_BINDING =
   "At least one narrowed check must record `inputs.base`, and every recorded `inputs.base` must match the probe's `lanes` check.";
+const HEAD_POLICY_REGISTRY_BINDING =
+  'Bind `.gstack/generated.json` to both HEAD and the probe tip. Require it to be absent in both Git trees and the worktree, or to be identical regular Git blobs in both trees and a regular worktree file with no symlink in its path.';
 
 function checkHeadPolicyNarrowingLock(text: string): string[] {
   const narrow = refHeadingSection(text, H_NARROW_PREGATE).replace(/\s+/g, ' ');
@@ -524,8 +526,9 @@ function checkHeadPolicyNarrowingLock(text: string): string[] {
     'on every evaluation, even a decline, in the evidence directory, never the worktree',
     "Missing or invalid binding takes step 3's probe decline.",
     'Require a regular blob (mode `100644` or `100755`).',
-    'require the regular, non-symlink worktree lane map to match the head blob byte for byte',
+    'require a regular worktree lane map with no symlink in its path and compare it to the saved head blob with `cmp -s`',
     'verify its exact path is a regular file in the frozen head\'s `git ls-tree -r -z HEAD` inventory',
+    HEAD_POLICY_REGISTRY_BINDING,
     'probe reports `CI_CARRY: accepted` and the comparison finds additions, decline `inactive — unknown coverage`',
     '`gstack-pregate lanes --json` stdout, stderr and exit code',
     'the script below copied verbatim and its JSON output',
@@ -543,7 +546,7 @@ function checkHeadPolicyNarrowingLock(text: string): string[] {
     '`runner expansion: none` or `runner expansion: <test> -> <derived run>`',
     'Under 2a add `--policy-from head` to the wrapped command, keeping the `pregate-preflight` label.',
     HEAD_POLICY_BASE_BINDING,
-    "require its top-level `base` to match the probe's, and its `head` and `tree` to match the attestation.",
+    "require its top-level `base` to equal the probe's literal `origin/<base>@<12-hex>` value, and its `head` and `tree` to match the attestation.",
     'write no skipped-lane rows, and run item 4\'s ordinary pregate',
     '`pregate-narrowing: active` and the skipped-lane rows only after crediting the narrowed run',
     'with `--pregate-policy head`.',
@@ -3424,6 +3427,7 @@ describe('kept contract locks fail on mutation', () => {
       ['platform manifest proof', PLATFORM_MANIFEST_COVERAGE],
       ['runner expansion coverage', RUNNER_EXPANSION_COVERAGE],
       ['narrowed run base binding', HEAD_POLICY_BASE_BINDING],
+      ['registry binding', HEAD_POLICY_REGISTRY_BINDING],
     ].map(([name, phrase]) => ({
       name: `head-policy narrowing: drop ${name}`,
       lock: checkHeadPolicyNarrowingLock,

@@ -11,27 +11,31 @@ else changes on that path.
    (its rerun line must name a ledger record with `selection`). Decline
    `inactive — head policy (exception)` when item 1 uses its base-policy
    rename-or-removal exception, or `inactive — head policy (registry)` when
-   the PR changes `.gstack/generated.json`.
+   the PR changes `.gstack/generated.json`. If item 1 requires head policy
+   for a reason outside 2a, decline `inactive — unknown coverage`.
 
    **2a. Head policy.** When item 1 requires `--policy-from head` for
    `.gstack/pregate.json`, capture step 3's base-policy probe before evaluating
    this step. The tip is the commit named by the probe's `lanes` check's
-   `inputs.base` (`origin/<base>@<12-hex>`), which must match the record's
-   top-level `base`. Missing or invalid binding takes step 3's probe decline.
+   `inputs.base` (`origin/<base>@<12-hex>`), which must equal the record's
+   top-level `base` as a literal string. Missing or invalid binding takes
+   step 3's probe decline.
    Resolve the hex suffix alone with `git rev-parse --verify <hex>^{commit}`.
-   If it cannot be resolved, decline `inactive — head policy (copy tip)`.
+   If it cannot be resolved to a commit with that prefix, decline
+   `inactive — head policy (copy tip)`.
    The merge base is `git merge-base <tip> HEAD`. Save the head, merge-base and tip copies
    (`git show <rev>:.gstack/pregate.json`) on every evaluation, even a decline,
    in the evidence directory, never the worktree. Verify each entry with
    `git ls-tree <rev> -- .gstack/pregate.json` before reading it. Require a
    regular blob (mode `100644` or `100755`). Pass an absent file when a copy
    cannot be bound to a regular blob, including when the merge base is missing.
-   Also require the regular, non-symlink worktree lane map to match the head
-   blob byte for byte. A mismatch counts as an absent head copy. Save
-   `gstack-pregate lanes --json` stdout, stderr and
+   Also require a regular worktree lane map with no symlink in its path and
+   compare it to the saved head blob with `cmp -s`. A mismatch counts as an
+   absent head copy. Save `gstack-pregate lanes --json` stdout, stderr and
    exit code there too, along with the script below copied verbatim and its JSON
-   output. Run it with `bun --no-env-file --no-install --config=/dev/null`,
-   passing `--head`, `--merge-base`, `--tip` and `--lanes` with their file paths.
+   output. From the evidence directory run it with
+   `bun --no-env-file --no-install --config=/dev/null`, passing `--head`,
+   `--merge-base`, `--tip` and `--lanes` with their file paths.
    If the lane command fails, pass an absent lanes file and retain its output.
    Read all inputs as data and never put a key or path from the PR's lane map
    into the receipt or a shell command.
@@ -52,9 +56,13 @@ else changes on that path.
    `git ls-tree -r -z HEAD` inventory, outside `node_modules/`. Otherwise
    decline `inactive — unknown coverage`: the graph walk stops at tests in
    its inventory, so a test-like name alone is insufficient.
-   Decline `inactive — head policy (registry)` if the head and probe tip's
-   generated registry entries differ. A head run reads the head registry
-   while the probe reads the tip's. If the probe reports `CI_CARRY: accepted`
+   Bind `.gstack/generated.json` to both HEAD and the probe tip. Require it
+   to be absent in both Git trees and the worktree, or to be identical regular
+   Git blobs in both trees and a regular worktree file with no symlink in
+   its path. Compare the worktree file to the head blob with `cmp -s`.
+   Decline `inactive — head policy (registry)` if any check fails. A head
+   run reads the worktree registry while the probe reads the tip's.
+   If the probe reports `CI_CARRY: accepted`
    and the comparison finds additions, decline `inactive — unknown coverage`:
    carrying the base selection can hide a small-machine remote obligation
    that an added test would create.
@@ -115,7 +123,8 @@ them. Write the decision, those durable paths, the derived list with its hash
 and the command's derived set there too, with `runner expansion: none` or
 `runner expansion: <test> -> <derived run>` for each expansion found.
 
-**Narrowed run.** When coverage allows narrowing, run only the pregate's other checks, wrapped as
+**Narrowed run.** When coverage allows narrowing, run only the pregate's
+other checks, wrapped as
 `gstack-evidence run --label pregate-preflight -- '<gstack-pregate> --stage
 preflight --allow-repo-commands'` with the default `--out`. Never give this run
 the `tests` label: it is not a test run, and that label would displace the latest
@@ -124,10 +133,12 @@ Required lanes outside the pregate still run under their own labels. A failure
 takes item 4's failure rule; evaluate a raw `secrets` failure with **Reviewed
 secret findings**, adding `--stage preflight`.
 Under 2a add `--policy-from head` to the wrapped command, keeping the
-`pregate-preflight` label. Recheck that the worktree map still matches the
-head blob. If it does not, record `inactive — head policy (copy head)` and
-run item 4's ordinary pregate. Before crediting a successful run, require its top-level `base`
-to match the probe's, and its `head` and `tree` to match the attestation.
+`pregate-preflight` label. Recheck the worktree lane map and registry against
+their saved bindings before running it. If either check fails, record
+`inactive — head policy (copy head)` or `inactive — head policy (registry)`,
+respectively, and run item 4's ordinary pregate. For 2a, before crediting a
+successful run, require its top-level `base` to equal the probe's literal
+`origin/<base>@<12-hex>` value, and its `head` and `tree` to match the attestation.
 At least one narrowed check must record `inputs.base`, and every recorded
 `inputs.base` must match the probe's `lanes` check. On a base mismatch record
 `inactive — head policy (base moved)`. On missing or otherwise unverifiable
