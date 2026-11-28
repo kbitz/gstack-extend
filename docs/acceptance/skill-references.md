@@ -65,7 +65,7 @@ The initial reader map was committed before the first move. The revision below r
 | `### Classify changes after the documentation audit's last attempt` | Primary (conditional: `post-audit=classify`) | Split (2 refs) | `conditional-post-audit-classification.md`, `conditional-post-audit-reaudit.md` | Inbound `#classify-changes-after-the-documentation-audits-last-attempt` heading + `When it applies` gate stay in core |
 | `### Bound the documentation audit` | Primary (conditional: `documentation-scope=contracts`) | Split | `conditional-doc-audit-and-gates.md` | Activation gate stays in core |
 | `### Pause for an external full-suite gate` | Primary (conditional: `full-suite=external`) | Split | `conditional-doc-audit-and-gates.md` | Gate slot + policy guard stay in core |
-| `### Narrow the pregate after an accepted pass` | Primary (conditional: `full-suite=external`) | Split | `conditional-pregate-and-final-repair.md` | Capability-literal heading + machine-read `Activation (narrowed pregate)` stay in core |
+| `### Narrow the pregate after an accepted pass` | Primary (conditional: `full-suite=external`) | Split | `conditional-pregate-narrowing.md` | Capability-literal heading + machine-read `Activation (narrowed pregate)` stay in core |
 | `### Repair a test-only final-gate failure` | Primary (conditional: `final-gate-repair=tests-docs`) | Split | `conditional-pregate-and-final-repair.md` | `Today's rule` + `When it applies` gate stay in core |
 | `## 3. Push and create or update the draft` | Primary (every run) | Core-only | — | Draft-once push procedure |
 | `### Manual testing checkpoint and resume` | Resume entry point | Split | `resume-manual-testing.md` | Pause gate, `PAUSE_MARKERS`, and `--outcome blocked` stay in core; resume reconciliation moves |
@@ -118,7 +118,7 @@ hold and persists the cycle-cap hold before reading its continuation procedure.
 | Classify changes after the documentation audit's last attempt | `conditional-post-audit-classification`, `conditional-post-audit-reuse`, `conditional-post-audit-reaudit` |
 | Bound the documentation audit | `conditional-doc-audit-and-gates` |
 | Pause for an external full-suite gate | `conditional-doc-audit-and-gates`, `conditional-external-resume` |
-| Narrow the pregate after an accepted pass | `conditional-pregate-and-final-repair` |
+| Narrow the pregate after an accepted pass | `conditional-pregate-narrowing` |
 | Repair a test-only final-gate failure | `conditional-pregate-and-final-repair` |
 | Manual testing checkpoint and resume | `resume-manual-testing` |
 | Greptile exits that need a user decision | `conditional-greptile-recovery` |

@@ -48,6 +48,7 @@ const REF_POST_AUDIT_REUSE = referenceText('review-and-prep', 'conditional-post-
 const REF_POST_AUDIT_REAUDIT = referenceText('review-and-prep', 'conditional-post-audit-reaudit');
 const REF_DOC_AUDIT_GATES = referenceText('review-and-prep', 'conditional-doc-audit-and-gates');
 const REF_PREGATE_REPAIR = referenceText('review-and-prep', 'conditional-pregate-and-final-repair');
+const REF_PREGATE_NARROWING = referenceText('review-and-prep', 'conditional-pregate-narrowing');
 const REF_RESUME_MANUAL = referenceText('review-and-prep', 'resume-manual-testing');
 const REF_BASE_MOVE_REFRESH = [
   referenceText('review-and-prep', 'conditional-base-move-refresh'),
@@ -137,7 +138,7 @@ const REF_BY_HEADING: Record<string, string[]> = {
   "### Classify changes after the documentation audit's last attempt": [REF_POST_AUDIT_CLASS, REF_POST_AUDIT_REUSE, REF_POST_AUDIT_REAUDIT],
   '### Bound the documentation audit': [REF_DOC_AUDIT_GATES],
   '### Pause for an external full-suite gate': [REF_DOC_AUDIT_GATES],
-  '### Narrow the pregate after an accepted pass': [REF_PREGATE_REPAIR],
+  '### Narrow the pregate after an accepted pass': [REF_PREGATE_NARROWING],
   '### Repair a test-only final-gate failure': [REF_PREGATE_REPAIR],
   '### Manual testing checkpoint and resume': [REF_RESUME_MANUAL],
   '### Greptile exits that need a user decision': [REF_GREPTILE_RECOVERY],
@@ -1722,7 +1723,7 @@ describe('review-and-prep final-gate repair', () => {
 
 describe('review-and-prep external full-suite gate and narrowed pregate', () => {
   const prep = coreText('review-and-prep');
-  const narrowRaw = refHeadingSection(REF_PREGATE_REPAIR, H_NARROW_PREGATE);
+  const narrowRaw = refHeadingSection(REF_PREGATE_NARROWING, H_NARROW_PREGATE);
   const narrow = narrowRaw.replace(/\s+/g, ' ');
 
   // Value: protects=the three External gate templates; fails_when=the pause, result or attestation template drifts; why_new=Track 48A external gate templates; seam=none

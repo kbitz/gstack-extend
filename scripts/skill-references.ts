@@ -259,8 +259,8 @@ export const MOVE_MANIFEST: readonly MoveEntry[] = [
   },
   {
     skill: 'review-and-prep',
-    ref: 'conditional-pregate-and-final-repair',
-    refTitle: 'Narrowed pregate coverage rules and test-only final-gate repair loop',
+    ref: 'conditional-pregate-narrowing',
+    refTitle: 'Narrowed pregate coverage rules',
     sectionHeading: '### Narrow the pregate after an accepted pass',
     startMarker: '**Coverage.** Decide in this order. The first miss records `pregate-narrowing:',
     endBeforeMarker: null,
@@ -270,7 +270,7 @@ export const MOVE_MANIFEST: readonly MoveEntry[] = [
   {
     skill: 'review-and-prep',
     ref: 'conditional-pregate-and-final-repair',
-    refTitle: 'Narrowed pregate coverage rules and test-only final-gate repair loop',
+    refTitle: 'Test-only final-gate repair loop',
     sectionHeading: '### Repair a test-only final-gate failure',
     startMarker: "- A path qualifies as tests only if its basename matches the classification's",
     endBeforeMarker: null,

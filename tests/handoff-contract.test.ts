@@ -918,7 +918,7 @@ describe('(A) the doc is the oracle', () => {
   test('the producer word of every row appears verbatim in a producer skill', () => {
     const cycleCapRef = squash(referenceText('review-and-prep', 'conditional-cycle-cap'));
     const extGateRef = squash(referenceText('review-and-prep', 'conditional-doc-audit-and-gates'));
-    const finalRepairRef = squash(referenceText('review-and-prep', 'conditional-pregate-and-final-repair'));
+    const finalRepairRef = squash(referenceText('review-and-prep', 'conditional-pregate-narrowing'));
     const gapRef = squash(referenceText('review-and-prep', 'conditional-repair-and-gaps'));
     const missing: string[] = [];
     for (const c of DOC_CASES.values()) {
@@ -1582,7 +1582,7 @@ describe('(D) the final-gate repair key and the cycle 1 baseline', () => {
     expect(example).toHaveLength(1);
     const lines = example[0][1].split('\n');
     expect(parsePolicy(lines[0].replace('Review policy: ', ''))?.get('final-gate-repair')).toBe('tests-docs');
-    const producer = referenceText('review-and-prep', 'conditional-pregate-and-final-repair').split('**Receipt.**')[1].split('```text\n')[1].split('\n```')[0].split('\n');
+    const producer = referenceText('review-and-prep', 'conditional-pregate-narrowing').split('**Receipt.**')[1].split('```text\n')[1].split('\n```')[0].split('\n');
     expect(lines.slice(1, 4).map((l) => l.split(': ')[0])).toEqual(producer.map((l) => l.split(': ')[0]));
     expect(lines[4]).toMatch(/^Final-gate repair: fallback; step=\w[\w-]*; reason=[a-z-]+; repair=.+; allowance=(?:consumed|unused); detail=.+; evidence=\S+$/);
   });
@@ -2023,7 +2023,7 @@ describe('(E) the external gate and lean parent reads', () => {
     expect(body).toContain('pregate-narrowing: active');
     expect(body).toContain('Pregate lane not run:');
     expect(fixtureText(FIX.cases['B-NARROWED-PREGATE-HEAD'])).not.toContain('Pregate lane not run:');
-    const pregateRef = squash(referenceText('review-and-prep', 'conditional-pregate-and-final-repair'));
+    const pregateRef = squash(referenceText('review-and-prep', 'conditional-pregate-narrowing'));
     const template = pregateRef.match(/`Pregate lane not run: ([^`]+)`/)![1];
     const row = body.split('\n').find((l) => l.startsWith('Pregate lane not run: '))!.slice('Pregate lane not run: '.length);
     const keys = (text: string) => text.split('; ').slice(1).map((pair) => pair.split('=')[0]);
@@ -2040,7 +2040,7 @@ describe('(E) the external gate and lean parent reads', () => {
     const check = `grep -F 'Narrow the pregate after an accepted pass' "<installed skill dir>/SKILL.md"`;
     expect(has(prep, check), `skill: ${check}`).toBe(true);
     expect(has(doc, check), `doc: ${check}`).toBe(true);
-    const pregateRef = squash(referenceText('review-and-prep', 'conditional-pregate-and-final-repair'));
+    const pregateRef = squash(referenceText('review-and-prep', 'conditional-pregate-narrowing'));
     for (const phrase of ['Narrow the pregate after an accepted pass', '`pregate-narrowing:`', '`Pregate lane not run:`', '`pregate-preflight`']) {
       expect(has(prep, phrase), `skill: ${phrase}`).toBe(true);
       expect(has(doc, phrase), `doc: ${phrase}`).toBe(true);
