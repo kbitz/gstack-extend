@@ -6,6 +6,7 @@ import {
   writtenUnshippedGroups,
 } from '../src/audit/checks/packing.ts';
 import { runCheckStructure } from '../src/audit/checks/structure.ts';
+import { runCheckStyleLint } from '../src/audit/checks/style-lint.ts';
 import { packTracks } from '../src/audit/lib/pack.ts';
 import {
   mergeShippedArchive,
@@ -527,5 +528,35 @@ describe('packing hotfix contract', () => {
     const res = runCheckPacking(ctx);
     expect(res.status).toBe('fail');
     expect(res.body).toContain('- Track `_blocked-by:` cycle: 3A → 3A — fix the cycle and re-pack');
+  });
+});
+
+describe('style lint ordering', () => {
+  // Value: protects=Group display edges cannot silence an unordered same-code warning;
+  // fails_when=STYLE_LINT treats a written Group path as ordering Tracks;
+  // why_new=packer unit tests have no written Group context; seam=none;
+  // no_claim=external scheduler behavior (audit checker only).
+  test('a written Group edge alone does not suppress an unordered collision', () => {
+    const firstBin = ['1A', '1B', '1C', '1D', '1E', '1F'];
+    const ctx = makeCtx({
+      parallelismCap: 6,
+      parsedRoadmap: {
+        groups: [
+          group('1', 'Full bin', firstBin),
+          group('2', 'Ready sibling', ['2A']),
+          group('3', 'Later change', ['3A'], { deps: { kind: 'list', depNums: ['1', '2'] } }),
+        ],
+        tracks: [
+          track('1A', '1', { touches: ['src/a-shared.ts'] }),
+          ...firstBin.slice(1).map((id) => track(id, '1', { touches: [`src/b-${id}.ts`] })),
+          track('2A', '2', { touches: ['src/z-detached.ts'] }),
+          track('3A', '3', { touches: ['src/a-shared.ts'], blockedBy: ['2A'] }),
+        ],
+      },
+    });
+
+    expect(runCheckStyleLint(ctx).body).toContain(
+      'unordered collision 1A ∥ 3A — declare _blocked-by or accept arbitrary order',
+    );
   });
 });
