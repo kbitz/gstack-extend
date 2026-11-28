@@ -1483,8 +1483,9 @@ continues to a new pause, or to its default behavior when the value is absent.
 `command` and `log` are never executed or placed in a shell, and the preparation
 scans them with its redaction step before any receipt write. Both values in the
 receipt use the scan's output. Narrowing requires an accepted pass for the live
-head and tree. A missing, malformed or stale result pauses again without running
-the pregate. An accepted `fail` takes the final-gate failure rule.
+head and tree. A missing, malformed or stale result repeats the pre-pause checks
+and pauses again before the full pregate. An accepted `fail` takes the final-gate
+failure rule.
 
 The caller flow, in order:
 
@@ -1575,18 +1576,18 @@ Adding `tests/full.test.ts` to an already mapped literal key such as
 run. A new file the base probe cannot map declines under any key. An added
 value such as `qa/smoke.case` declines because it is outside the test-file pattern.
 
-Each head-policy decline names its cause in parentheses.
+Each `inactive — head policy` decline names its cause in parentheses.
 
 | Decline | Fix |
 |---|---|
 | `exception` | Land the lane rename or removal separately. |
 | `registry` | Expected; the ordinary run proceeds. |
-| `base moved` | Expected after a base lane-map change; the ordinary run proceeds, or merge the base and pause again. |
+| `base moved` | The base lane map changed or the probe and narrowed run named different bases. The ordinary run proceeds, or merge the base and pause again. |
 | `copy <rev>` | Restore a parseable regular lane map. The first PR to add it runs the ordinary pregate. |
 | `keys <n>` | Land non-lane policy changes separately. |
 | `non-test <n>` | Map test files by literal, canonical repository paths. |
 | `lanes` and `script` | See the evidence directory; the ordinary run proceeds. |
-| `platform <lane>` | Expected; the remote lane runs the added test. |
+| `platform <lane>` | A remote platform lane could select the added test. The ordinary run resolves the selection. |
 | `partial coverage (<lanes>; head-added)` and `(<lanes>; runner expansion)` | Attest a command that covers those tests or that whole run. |
 | `unknown coverage (<lane>)` | Expected for a remote lane with a selection manifest. |
 
