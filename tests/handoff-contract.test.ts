@@ -1370,6 +1370,19 @@ describe('(C) doc and producers agree', () => {
     expect(verdict.verification?.ran).toContain(WITHHELD);
   });
 
+  test('wi-2cf373: rejects an empty Could not verify list with both Ran bullets intact', () => {
+    const bullets = '  - Full test suite (left to /review-and-prep and /ship-and-land under their test policy)\n'
+      + '  - Live webhook retry behavior (no staging endpoint available in this workspace)\n';
+    const empty = run('A-VERIFICATION-FILLED', { edits: [[bullets, '']] });
+    expect(empty.mismatches.map((m) => m.binding)).toContain('malformed');
+    expect(empty.verification).toBeNull();
+    const first = bullets.split('\n')[0]!;
+    const restored = run('A-VERIFICATION-FILLED', { edits: [[bullets, `${first}\n`]] });
+    expect(restored.mismatches).toEqual([]);
+    expect(restored.verification?.ran).toHaveLength(2);
+    expect(restored.verification?.couldNotVerify).toEqual([first.slice('  - '.length)]);
+  });
+
   test('the legacy anchors are verbatim in their producer and in the doc', () => {
     for (const a of ANCHORS) {
       for (const s of a.skills) expect(has(squash(SKILLS[s]), squash(a.text)), `${s}: ${a.text}`).toBe(true);
