@@ -14,9 +14,11 @@
 
 import {
   fillCap,
+  formatTrackEdgeLines,
   packingDrift,
   packTracks,
   sharedDocsMarker,
+  trackEdges,
   type PackResult,
   type PackTrack,
 } from '../lib/pack.ts';
@@ -124,19 +126,27 @@ export function runCheckPacking(ctx: AuditCtx): CheckResult {
   }
 
   const cap = fillCap(ctx.parallelismCap);
+  const rules = { sharedDocs: sharedDocsMarker(ctx.claudeMd) };
   const packed = packTracks(input, {
     target: cap,
     maxPerBin: cap,
-    sharedDocs: sharedDocsMarker(ctx.claudeMd),
+    ...rules,
   });
   const written = writtenUnshippedGroups(ctx);
   const drift = packingDrift(written, packed);
   const edgeGaps = missingCollisionDeps(ctx, packed);
+  const edges = trackEdges(input, packed, rules);
+  const sameCodeGaps = edges.toWrite.map(
+    (gap) =>
+      `- Track ${gap.id} ← ${gap.pred} same-code edge is missing from Track ${gap.id}'s \`_blocked-by:\` (shared: ${gap.shared.join(', ')}) — write it there and re-pack`,
+  );
 
   const body: string[] = [];
-  if (drift.length === 0 && edgeGaps.length === 0) {
+  if (drift.length === 0 && edgeGaps.length === 0 && sameCodeGaps.length === 0) {
     body.push('FINDINGS:', '- (none)');
     body.push(`BINS: ${packed.bins.length}`);
+    body.push('TRACK_EDGES:');
+    body.push(...formatTrackEdgeLines(edges.rows));
     return { section: 'PACKING', status: 'pass', body };
   }
 
@@ -146,7 +156,10 @@ export function runCheckPacking(ctx: AuditCtx): CheckResult {
     body.push(...drift);
   }
   body.push(...edgeGaps);
+  body.push(...sameCodeGaps);
   body.push('');
   body.push(`BINS: ${packed.bins.length}`);
+  body.push('TRACK_EDGES:');
+  body.push(...formatTrackEdgeLines(edges.rows));
   return { section: 'PACKING', status: 'fail', body };
 }

@@ -8,8 +8,8 @@
  *   2. Intra-group track dep cycles (ctx.roadmap.value.trackDepCycles).
  *   3. Identical packIdent pairs (same scheduling touches + title).
  *   4. Unordered same-file collisions from the packer, after closing the
- *      track `_blocked-by` DAG, the packer bin DAG, and the written
- *      Group `_Depends on:` DAG. Warn only when order is undetermined.
+ *      track `_blocked-by` DAG and the packer bin DAG. Warn only when order
+ *      is undetermined.
  *
  * Findings are emitted WITHOUT a `- ` bullet prefix — bash builds the
  * string verbatim and renders via `echo -e`, no ` -` adornment.
@@ -21,11 +21,6 @@ import type { AuditCtx, CheckResult } from '../types.ts';
 
 export function runCheckStyleLint(ctx: AuditCtx): CheckResult {
   const warnings: string[] = [...ctx.roadmap.value.styleLintWarnings];
-  const trackGroup = new Map(ctx.roadmap.value.tracks.map((t) => [t.id, t.groupNum]));
-  const groupDeps = new Map<string, string[]>();
-  for (const g of ctx.roadmap.value.groups) {
-    groupDeps.set(g.num, g.deps.kind === 'list' ? g.deps.depNums : []);
-  }
   const packedInput = tracksForPacker(ctx);
   const cap = fillCap(ctx.parallelismCap);
   const rules = { sharedDocs: sharedDocsMarker(ctx.claudeMd) };
@@ -33,7 +28,7 @@ export function runCheckStyleLint(ctx: AuditCtx): CheckResult {
   for (const w of identCollisions(packedInput, rules)) {
     warnings.push(w);
   }
-  for (const w of unorderedCollisions(packedInput, { trackGroup, groupDeps, packOpts })) {
+  for (const w of unorderedCollisions(packedInput, { packOpts })) {
     warnings.push(w);
   }
 

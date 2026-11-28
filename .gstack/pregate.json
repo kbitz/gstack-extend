@@ -381,6 +381,7 @@
     "docs/source-tag-contract.md": [
       "tests/audit-compliance.test.ts",
       "tests/full-review-state-machines.test.ts",
+      "tests/skill-protocols-roadmap.test.ts",
       "tests/todo-file.test.ts"
     ],
     "docs/stage-runs.schema.json": [
@@ -598,6 +599,9 @@
     "tests/roadmap-audit/**": [
       "tests/audit-invariants.test.ts",
       "tests/audit-snapshots.test.ts"
+    ],
+    "tests/roadmap-audit/packing-track-edges/**": [
+      "tests/skill-protocols-roadmap.test.ts"
     ],
     "tests/skill-protocols*.test.ts": [
       "tests/touchfiles.test.ts"

@@ -9,6 +9,7 @@ import {
   fillCap,
   folderOnlyCollisions,
   formatPackOutput,
+  formatTrackEdgeLines,
   identCollisions,
   isSharedDoc,
   packIdent,
@@ -16,6 +17,7 @@ import {
   packingDrift,
   sharedDocsMarker,
   touchesIntersect,
+  trackEdges,
   unorderedCollisions,
   type PackTrack,
 } from '../src/audit/lib/pack.ts';
@@ -213,11 +215,11 @@ describe('packTracks', () => {
     expect(unorderedCollisions(ordered)).toEqual([]);
   });
 
-  test('unordered collision warns only when no track, bin, or group path', () => {
+  test('unordered collision warns only when no track or bin path', () => {
     // Fill the first layer-0 bin (cap 6) so 8A is a ready sibling of 1A,
     // not a roommate. 9A chains off 8A and also touches 1A's file — the
-    // packer never sees them in the same layer, so only a Group DAG
-    // (or an explicit _blocked-by) can order the pair.
+    // packer never sees them in the same layer, so only an explicit
+    // _blocked-by can order the pair (a written Group DAG no longer suppresses).
     const tracks = [
       t('1A', ['shared.ts']),
       t('0A', ['a.ts']),
@@ -232,23 +234,8 @@ describe('packTracks', () => {
     expect(unorderedCollisions(tracks)).toEqual([
       'unordered collision 1A ∥ 9A — declare _blocked-by or accept arbitrary order',
     ]);
-    const groupDeps = new Map<string, string[]>([
-      ['1', []],
-      ['8', []],
-      ['9', ['1']],
-    ]);
-    const trackGroup = new Map([
-      ['1A', '1'],
-      ['0A', '1'],
-      ['0B', '1'],
-      ['0C', '1'],
-      ['0D', '1'],
-      ['0E', '1'],
-      ['8A', '8'],
-      ['8B', '8'],
-      ['9A', '9'],
-    ]);
-    expect(unorderedCollisions(tracks, { trackGroup, groupDeps })).toEqual([]);
+    const ordered = tracks.map((x) => (x.id === '9A' ? t('9A', ['shared.ts'], ['8B', '1A']) : x));
+    expect(unorderedCollisions(ordered)).toEqual([]);
   });
 
   test('closed DAG suppresses a 2-edge chain, not just a direct edge', () => {
@@ -259,17 +246,7 @@ describe('packTracks', () => {
     ];
     expect(unorderedCollisions(chained)).toEqual([]);
     const hop = [t('1A', ['shared.ts']), t('8A', ['f.ts']), t('9A', ['shared.ts'], ['8A'])];
-    const groupDeps = new Map<string, string[]>([
-      ['1', []],
-      ['8', ['1']],
-      ['9', ['8']],
-    ]);
-    const trackGroup = new Map([
-      ['1A', '1'],
-      ['8A', '8'],
-      ['9A', '9'],
-    ]);
-    expect(unorderedCollisions(hop, { trackGroup, groupDeps })).toEqual([]);
+    expect(unorderedCollisions(hop)).toEqual([]);
   });
 
   test('unorderedCollisions uses packOpts cap for the bin DAG', () => {
@@ -620,5 +597,195 @@ describe('folderOnlyCollisions and FOLDER_ONLY output section', () => {
     );
     expect(cycleOut).toContain('BINS: CYCLE');
     expect(cycleOut).not.toContain('FOLDER_ONLY');
+  });
+});
+
+describe('trackEdges', () => {
+  test('declared edges are kinded prerequisite vs same-code by _touches: overlap', () => {
+    const tracks = [
+      t('1A', ['src/a.ts']),
+      t('1B', ['src/b.ts']),
+      t('2A', ['src/b.ts'], ['1A', '1B']),
+    ];
+    const packed = packTracks(tracks);
+    const edges = trackEdges(tracks, packed);
+    expect(edges.toWrite).toEqual([]);
+    expect(edges.rows).toEqual([
+      { id: '1A', preds: [] },
+      { id: '1B', preds: [] },
+      {
+        id: '2A',
+        preds: [
+          { id: '1A', kind: 'prerequisite' },
+          { id: '1B', kind: 'same-code' },
+        ],
+      },
+    ]);
+    expect(formatTrackEdgeLines(edges.rows)).toEqual([
+      '- 1A ← {}',
+      '- 1B ← {}',
+      '- 2A ← {1A prerequisite, 1B same-code}',
+    ]);
+  });
+
+  test('same-layer collision spill with no _blocked-by yields one SameCodeGap naming the shared path', () => {
+    const tracks = [t('1A', ['src/shared.ts'], [], 'alpha'), t('1B', ['src/shared.ts'], [], 'bravo')];
+    const packed = packTracks(tracks);
+    const edges = trackEdges(tracks, packed);
+    expect(edges.rows).toEqual([
+      { id: '1A', preds: [] },
+      { id: '1B', preds: [{ id: '1A', kind: 'same-code' }] },
+    ]);
+    expect(edges.toWrite).toEqual([{ id: '1B', pred: '1A', shared: ['src/shared.ts'] }]);
+  });
+
+  test('cap-8 bin-mate barrier case yields 9A ← 1A same-code', () => {
+    const tracks = [
+      t('1A', ['src/shared.ts']),
+      t('0A', ['src/a.ts']),
+      t('0B', ['src/b.ts']),
+      t('0C', ['src/c.ts']),
+      t('0D', ['src/d.ts']),
+      t('0E', ['src/e.ts']),
+      t('8A', ['src/f.ts']),
+      t('9A', ['src/shared.ts'], ['8A']),
+    ];
+    const packed = packTracks(tracks, { target: 8, maxPerBin: 8 });
+    const edges = trackEdges(tracks, packed);
+    const row9A = edges.rows.find((r) => r.id === '9A')!;
+    expect(row9A.preds).toEqual([
+      { id: '8A', kind: 'prerequisite' },
+      { id: '1A', kind: 'same-code' },
+    ]);
+    expect(edges.toWrite).toEqual([{ id: '9A', pred: '1A', shared: ['src/shared.ts'] }]);
+  });
+
+  test('later-bin Track lists only its own blocker and not its predecessor bin-mates', () => {
+    const tracks = [
+      t('1A', ['src/a.ts']),
+      t('1B', ['src/b.ts']),
+      t('2A', ['src/c.ts'], ['1A']),
+      t('2B', ['src/d.ts'], ['1B']),
+    ];
+    const packed = packTracks(tracks);
+    const edges = trackEdges(tracks, packed);
+    expect(edges.toWrite).toEqual([]);
+    expect(edges.rows).toEqual([
+      { id: '1A', preds: [] },
+      { id: '1B', preds: [] },
+      { id: '2A', preds: [{ id: '1A', kind: 'prerequisite' }] },
+      { id: '2B', preds: [{ id: '1B', kind: 'prerequisite' }] },
+    ]);
+  });
+
+  test('three Tracks chained on one file keep a→b and b→c but not a→c', () => {
+    const tracks = [
+      t('1A', ['src/shared.ts'], [], 'alpha'),
+      t('1B', ['src/shared.ts'], [], 'bravo'),
+      t('1C', ['src/shared.ts'], [], 'charlie'),
+    ];
+    const packed = packTracks(tracks);
+    const edges = trackEdges(tracks, packed);
+    expect(edges.rows).toEqual([
+      { id: '1A', preds: [] },
+      { id: '1B', preds: [{ id: '1A', kind: 'same-code' }] },
+      { id: '1C', preds: [{ id: '1B', kind: 'same-code' }] },
+    ]);
+    expect(edges.toWrite).toEqual([
+      { id: '1B', pred: '1A', shared: ['src/shared.ts'] },
+      { id: '1C', pred: '1B', shared: ['src/shared.ts'] },
+    ]);
+  });
+
+  test('unordered colliding pair yields no edge', () => {
+    const tracks = [
+      t('1A', ['src/shared.ts']),
+      t('0A', ['src/a.ts']),
+      t('0B', ['src/b.ts']),
+      t('0C', ['src/c.ts']),
+      t('0D', ['src/d.ts']),
+      t('0E', ['src/e.ts']),
+      t('8A', ['src/f.ts']),
+      t('9A', ['src/shared.ts'], ['8A']),
+    ];
+    const packed = packTracks(tracks, { target: 6, maxPerBin: 6 });
+    const edges = trackEdges(tracks, packed);
+    expect(edges.rows.find((r) => r.id === '9A')!.preds).toEqual([
+      { id: '8A', kind: 'prerequisite' },
+    ]);
+    expect(edges.toWrite).toEqual([]);
+  });
+
+  test('edge rows are invariant under bijective ID rename', () => {
+    const tracks = [
+      t('1A', ['src/a.ts'], [], 'alpha'),
+      t('1B', ['src/b.ts'], [], 'bravo'),
+      t('2A', ['src/b.ts'], ['1A'], 'charlie'),
+    ];
+    const map: Record<string, string> = { '1A': 'Z9', '1B': 'M5', '2A': 'A1' };
+    const renamed = tracks.map((x) => ({
+      ...x,
+      id: map[x.id]!,
+      blockedBy: x.blockedBy.map((id) => map[id] ?? id),
+    }));
+    const before = trackEdges(tracks, packTracks(tracks));
+    const after = trackEdges(renamed, packTracks(renamed));
+    const remapRows = before.rows.map((r) => ({
+      id: map[r.id]!,
+      preds: r.preds.map((p) => ({ id: map[p.id]!, kind: p.kind })),
+    }));
+    expect(after.rows).toEqual(remapRows);
+  });
+
+  test('formatPackOutput prints TRACK_EDGES and SAME_CODE_TO_WRITE between CRITICAL_PATH and DEPENDS, and omits on CYCLE/EMPTY/absent', () => {
+    const spillTracks = [
+      t('1A', ['src/shared.ts'], [], 'alpha'),
+      t('1B', ['src/shared.ts'], [], 'bravo'),
+    ];
+    const spillPacked = packTracks(spillTracks);
+    const spillOut = formatPackOutput(spillPacked, {
+      trackEdges: trackEdges(spillTracks, spillPacked),
+    });
+    const critIdx = spillOut.indexOf('CRITICAL_PATH:');
+    const edgesIdx = spillOut.indexOf(
+      'TRACK_EDGES (a Track may start once every Track it lists has landed):',
+    );
+    const writeIdx = spillOut.indexOf(
+      "SAME_CODE_TO_WRITE (write each on the later Track's _blocked-by: line, name the shared file in its card, then re-pack):",
+    );
+    const depIdx = spillOut.indexOf('DEPENDS (write on the later Group after you name the bins):');
+    expect(critIdx).toBeGreaterThanOrEqual(0);
+    expect(edgesIdx).toBeGreaterThan(critIdx);
+    expect(writeIdx).toBeGreaterThan(edgesIdx);
+    expect(depIdx).toBeGreaterThan(writeIdx);
+    expect(spillOut).toContain('- 1B ← {1A same-code}');
+    expect(spillOut).toContain('- 1B ← 1A: src/shared.ts');
+
+    const cleanTracks = [t('1A', ['src/a.ts']), t('2A', ['src/b.ts'], ['1A'])];
+    const cleanPacked = packTracks(cleanTracks);
+    const cleanOut = formatPackOutput(cleanPacked, {
+      trackEdges: trackEdges(cleanTracks, cleanPacked),
+    });
+    expect(cleanOut).toContain(
+      "SAME_CODE_TO_WRITE (write each on the later Track's _blocked-by: line, name the shared file in its card, then re-pack):\n- (none)\n",
+    );
+
+    const noOptOut = formatPackOutput(cleanPacked);
+    expect(noOptOut).not.toContain('TRACK_EDGES');
+    expect(noOptOut).not.toContain('SAME_CODE_TO_WRITE');
+
+    const emptyOut = formatPackOutput(packTracks([]), {
+      trackEdges: { rows: [], toWrite: [] },
+    });
+    expect(emptyOut).toBe('BINS: EMPTY (no unshipped Tracks)\n');
+
+    const cycleTracks = [t('1A', ['src/a.ts'], ['1B']), t('1B', ['src/b.ts'], ['1A'])];
+    const cyclePacked = packTracks(cycleTracks);
+    const cycleOut = formatPackOutput(cyclePacked, {
+      trackEdges: trackEdges(cycleTracks, cyclePacked),
+    });
+    expect(cycleOut).toContain('BINS: CYCLE');
+    expect(cycleOut).not.toContain('TRACK_EDGES');
+    expect(cycleOut).not.toContain('SAME_CODE_TO_WRITE');
   });
 });

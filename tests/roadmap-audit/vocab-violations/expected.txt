@@ -122,6 +122,8 @@ FINDINGS:
 - packer bins    [1A]
 
 BINS: 1
+TRACK_EDGES:
+- 1A ← {}
 
 ## PARALLELISM_BUDGET
 STATUS: skip

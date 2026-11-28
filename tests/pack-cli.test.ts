@@ -121,9 +121,35 @@ describe('runPackCli', () => {
     const out = runPackCli(['--materialize', dir]);
     expect(out).toContain('MATERIALIZE');
     expect(out).toContain('Group 2');
+    expect(out).toContain('`_blocked-by:`');
     expect(out).toContain('BINS:');
+    expect(out).toContain('TRACK_EDGES');
     expect(out).toContain('FOLDER_ONLY');
     expect(out).toContain('- (none)');
+  });
+
+  test('draft with collision spill prints TRACK_EDGES same-code item and SAME_CODE_TO_WRITE line', () => {
+    const draft = join(dir, 'spill-draft.md');
+    writeFileSync(
+      draft,
+      [
+        '## Current Plan',
+        '##### Track 1A: First',
+        '_touches: src/shared.ts_',
+        '- **Do a** -- body (S)',
+        '##### Track 1B: Second',
+        '_touches: src/shared.ts_',
+        '- **Do b** -- body (S)',
+        '',
+      ].join('\n'),
+    );
+    const out = runPackCli(['--from', draft, dir]);
+    expect(out).toContain('TRACK_EDGES (a Track may start once every Track it lists has landed):');
+    expect(out).toContain('- 1B ← {1A same-code}');
+    expect(out).toContain(
+      "SAME_CODE_TO_WRITE (write each on the later Track's _blocked-by: line, name the shared file in its card, then re-pack):",
+    );
+    expect(out).toContain('- 1B ← 1A: src/shared.ts');
   });
 
   test('prints FOLDER_ONLY pair when a draft has a folder Track and a file Track under it', () => {

@@ -146,7 +146,11 @@ ${card('23A', 'Third remaining', 'src/c.ts')}`;
       expect(ctx.roadmap.value.tracks.find((t) => t.id === '22A')!.state).toBe('shipped');
       expect(ctx.roadmap.value.tracks.find((t) => t.id === '23A')!.state).toBe(state);
       expect(runCheckStructure(ctx).status).toBe('pass');
-      expect(runCheckPacking(ctx)).toEqual({ section: 'PACKING', status: 'pass', body: ['FINDINGS:', '- (none)', 'BINS: 1'] });
+      expect(runCheckPacking(ctx)).toEqual({
+        section: 'PACKING',
+        status: 'pass',
+        body: ['FINDINGS:', '- (none)', 'BINS: 1', 'TRACK_EDGES:', '- 23A ← {}', '- 23B ← {}'],
+      });
     });
   }
 
@@ -417,7 +421,7 @@ describe('packing hotfix contract', () => {
     expect(runCheckPacking(marked)).toEqual({
       section: 'PACKING',
       status: 'pass',
-      body: ['FINDINGS:', '- (none)', 'BINS: 1'],
+      body: ['FINDINGS:', '- (none)', 'BINS: 1', 'TRACK_EDGES:', '- 1A ← {}', '- 1B ← {}'],
     });
   });
 
@@ -441,5 +445,62 @@ describe('packing hotfix contract', () => {
       ['2A', ['1A']],
     ]);
     expect(runCheckPacking(ctx).status).toBe('pass');
+  });
+
+  test('missing same-code edge fails PACKING with shared path; writing it on _blocked-by passes with same-code kind', () => {
+    const missing = makeCtx({
+      parsedRoadmap: {
+        groups: [
+          group('1', 'First', ['1A']),
+          group('2', 'Second', ['2A'], { deps: { kind: 'list', depNums: ['1'] }, depsRaw: 'Group 1' }),
+        ],
+        tracks: [
+          track('1A', '1', { touches: ['src/shared.ts'] }),
+          track('2A', '2', { touches: ['src/shared.ts'] }),
+        ],
+      },
+    });
+    const fail = runCheckPacking(missing);
+    expect(fail.status).toBe('fail');
+    expect(fail.body).toContain(
+      "- Track 2A ← 1A same-code edge is missing from Track 2A's `_blocked-by:` (shared: src/shared.ts) — write it there and re-pack",
+    );
+    expect(fail.body).toContain('- 2A ← {1A same-code}');
+
+    const written = makeCtx({
+      parsedRoadmap: {
+        groups: [
+          group('1', 'First', ['1A']),
+          group('2', 'Second', ['2A'], { deps: { kind: 'list', depNums: ['1'] }, depsRaw: 'Group 1' }),
+        ],
+        tracks: [
+          track('1A', '1', { touches: ['src/shared.ts'] }),
+          track('2A', '2', { touches: ['src/shared.ts'], blockedBy: ['1A'] }),
+        ],
+      },
+    });
+    const pass = runCheckPacking(written);
+    expect(pass.status).toBe('pass');
+    expect(pass.body).toContain('- 2A ← {1A same-code}');
+  });
+
+  test('Group _Depends on: Group 1_ adds no Track edge (2A row excludes 1B)', () => {
+    const ctx = makeCtx({
+      parsedRoadmap: {
+        groups: [
+          group('1', 'First', ['1A', '1B']),
+          group('2', 'Second', ['2A'], { deps: { kind: 'list', depNums: ['1'] }, depsRaw: 'Group 1' }),
+        ],
+        tracks: [
+          track('1A', '1', { touches: ['src/a.ts'] }),
+          track('1B', '1', { touches: ['src/b.ts'] }),
+          track('2A', '2', { touches: ['src/c.ts'], blockedBy: ['1A'] }),
+        ],
+      },
+    });
+    const res = runCheckPacking(ctx);
+    expect(res.status).toBe('pass');
+    expect(res.body).toContain('- 2A ← {1A prerequisite}');
+    expect(res.body.join('\n')).not.toContain('- 2A ← {1A prerequisite, 1B');
   });
 });
