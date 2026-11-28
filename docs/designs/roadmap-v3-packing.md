@@ -6,7 +6,7 @@ drafts Tracks; `bin/roadmap-pack` assigns Groups.
 
 ## Rules
 
-- Unspecified Group `_Depends on:_` is **none**. Serial is opt-in. Group `_Depends on:` is packer display **output** (`DEPENDS` lines), not input, and adds no wait. Pack from a draft with `--from` / `--stdin`. `BINS: EMPTY` = no unshipped Tracks; `BINS: CYCLE` = `_blocked-by` loop. `_blocked-by:` names immutable `wi-` work-item IDs (with legacy Track labels still accepted by readers).
+- Group `_Depends on:` displays the packer's `DEPENDS` lines and defaults to **none** when omitted. Declare waits on the later Track's `_blocked-by:` line using immutable `wi-` work-item IDs. Readers also accept legacy Track labels. Pack from a draft with `--from` / `--stdin`. `BINS: EMPTY` means there are no eligible Tracks to pack. `BINS: CYCLE` reports a `_blocked-by:` loop.
 - Session weight: S=1, M=2, L=4, XL=5. Weight 5 warns (`WEIGHT_WARN`); ≥6 fails. A task tagged `~N lines (del)` is S; title verbs are not enough.
 - Markdown-only and delete-only Tracks skip the code file-fanout cap.
 - Shared docs are not collisions. `CLAUDE.md` is, one Track per Group.
