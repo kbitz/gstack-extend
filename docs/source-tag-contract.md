@@ -343,6 +343,15 @@ _blocked-by: <ref>[, <ref>...]_
 - **Renumber invariance:** `bin/roadmap-renumber` treats `_id:` as immutable and never rewrites `wi-` IDs on `_blocked-by:` lines when renumbering Track or Group labels.
 - **Validation:** unrecognized tokens on `_blocked-by:` (such as `wi-12`, `wi-ZZZZ`, or unknown IDs) fail `## STRUCTURE`.
 
+### Readiness: `_blocked-by:` is the launch order
+
+- **Launch rule.** A Track may start once every Track its `_blocked-by:` names has landed (shipped Tracks and archived receipts count as landed). Its Group, Group `_Depends on:` lines, the Execution Map's Group adjacency, and document order are display only and add no wait.
+- **Single read surface.** A ready query reads only `_blocked-by:`. `/roadmap` writes every packer-derived same-code edge onto the later Track's `_blocked-by:` line. `PACKING` fails when one of those edges is missing or a Track dependency cycle prevents checking the ordering. `STYLE_LINT` warns about colliding Tracks the packer and their `_blocked-by:` edges leave unordered.
+- **Edge kinds.** `TRACK_EDGES` in `bin/roadmap-pack` and in the audit's `PACKING` section labels each edge between packed Tracks `prerequisite` or `same-code`, based on `_touches:` overlap under `collision-contract/v1`. When a shared-file edge is also a prerequisite, say so in the card.
+- **Hotfix precedence.** A live `Hotfix:` Group keeps its existing precedence rule (it sits at the head of active work and ships before other current-plan work).
+- **Upgrading existing roadmaps.** Move any required wait written only on a Group to the `_blocked-by:` lines of the Tracks that need it. Run `/roadmap` to write packer-derived same-code edges and regenerate the Groups. Re-packing can change which Tracks share a Group.
+- **Worked example:** `tests/roadmap-audit/packing-track-edges/`. With only Track 1A (`wi-a10001`) merged, Track 2A (`wi-a20002`, `_blocked-by: wi-a10001_`) may start even though Track 1B (`wi-b10001`) in Group 1 has not merged and Group 2's `_Depends on:` names Group 1. Track 2B waits for Track 1B only, and Track 3A waits for Track 1B (`same-code`, `src/b.ts`) and Track 2A (`prerequisite`).
+
 ### Audit enforcement (`## WORK_ITEM_IDS`)
 
 `bin/roadmap-audit` emits a canonical `## WORK_ITEM_IDS` section after `TODO_FORMAT` and before `MODE`. It checks TODO headings under `## Unprocessed` and `## Completed`, per-record intake files, Future bullets, active and shipped Track headings, and legacy shipped `- Track` bullets. Fenced examples are outside the record collection.

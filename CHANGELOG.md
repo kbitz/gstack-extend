@@ -2,6 +2,20 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.130.0] - 2026-11-28
+
+### Changed
+
+- `/roadmap` now treats each Track's `_blocked-by:` line as its only launch order, so a Track may start once the Tracks it names have landed while Groups only show which Tracks can run together, and `bin/roadmap-pack` and `bin/roadmap-audit` list each Track's edges as `prerequisite` or `same-code`.
+
+### Fixed
+
+- The roadmap audit rejects Track dependency cycles that prevent it from checking same-code ordering.
+
+### Upgrade notes
+
+- After upgrading, `bin/roadmap-audit` reports a packing failure for a roadmap whose shared-file ordering lives only in a Group `_Depends on:` line until `/roadmap` writes that edge onto the later Track's `_blocked-by:` line, and a hand-written Group `_Depends on:` line no longer quiets an unordered-collision warning.
+
 ## [0.129.2] - 2026-11-28
 
 ### Fixed

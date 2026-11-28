@@ -125,8 +125,12 @@ FINDINGS:
 - written Groups do not match packer bins — re-run /roadmap Step 2 (draft Tracks, then bin/roadmap-pack)
 - written groups [1A,1B]
 - packer bins    [1A | 1B]
+- Track 1A ← 1B same-code edge is missing from Track 1A's `_blocked-by:` (shared: core/big.py) — write it there and re-pack
 
 BINS: 2
+TRACK_EDGES:
+- 1B ← {}
+- 1A ← {1B same-code}
 
 ## PARALLELISM_BUDGET
 IN_FLIGHT_TRACKS: 2

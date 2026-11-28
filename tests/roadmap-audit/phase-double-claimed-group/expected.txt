@@ -131,6 +131,10 @@ FINDINGS:
 - packer bins    [1A,2A,3A]
 
 BINS: 1
+TRACK_EDGES:
+- 2A ← {}
+- 3A ← {}
+- 1A ← {}
 
 ## PARALLELISM_BUDGET
 IN_FLIGHT_TRACKS: 3

@@ -1,0 +1,189 @@
+## VOCAB_LINT
+STATUS: pass
+FINDINGS:
+- (none)
+
+## STRUCTURE
+STATUS: pass
+FINDINGS:
+- (none)
+
+## STATE_SECTIONS
+STATUS: fail
+FINDINGS:
+- SHIPPED_FILE_MISSING: ROADMAP points at docs/roadmap-shipped.md but the file is absent
+
+GRAMMAR: v2
+SECTIONS_PRESENT: In Progress, Current Plan, Future, Shipped
+
+## PHASES
+STATUS: skip
+PHASES:
+- (none declared)
+
+## PHASE_INVARIANTS
+STATUS: skip
+FINDINGS:
+- (none declared)
+
+## VERSION_TAG_STALENESS
+STATUS: pass
+FINDINGS:
+- (none)
+
+## VERSION
+CURRENT: 0.5.0
+SOURCE: VERSION
+LATEST_TAG: (none)
+RECOMMEND: none
+STATUS: warn
+FINDINGS:
+- No local git tags found — consider tagging releases (git tag v0.5.0)
+
+
+## TAXONOMY
+STATUS: fail
+FINDINGS:
+- TODOS.md: missing (inbox for unprocessed items)
+- PROGRESS.md: missing
+
+
+## DOC_LOCATION
+STATUS: pass
+FINDINGS:
+- (none)
+
+## DOC_TYPE_MISMATCH
+STATUS: pass
+FINDINGS:
+- (none)
+
+## ARCHIVE_CANDIDATES
+STATUS: pass
+FINDINGS:
+- (none)
+
+## DEPENDENCIES
+STATUS: pass
+FINDINGS:
+- (none)
+
+## GROUP_DEPS
+STATUS: pass
+FINDINGS:
+- All Group-level dependencies valid (3 groups)
+ADJACENCY:
+- Group 1 ← {}
+- Group 2 ← {1}
+- Group 3 ← {1,2}
+
+## TASK_LIST
+STATUS: info
+TASK: group=1|track=1A|title=Write helper A|effort=S|files=|complete=0
+TASK: group=1|track=1B|title=Write helper B|effort=S|files=|complete=0
+TASK: group=2|track=2A|title=Consume helper A|effort=S|files=|complete=0
+TASK: group=2|track=2B|title=Consume helper B|effort=S|files=|complete=0
+TASK: group=3|track=3A|title=Update helper B|effort=S|files=|complete=0
+TOTAL_TASKS: 5
+TOTAL_CURRENT: 5
+TOTAL_FUTURE: 0
+
+## STRUCTURAL_FITNESS
+STATUS: info
+GROUP_COUNT: 3
+TRACK_COUNT: 5
+TASK_COUNT: 5
+GROUP_SIZES: 1=2,2=2,3=1
+TRACK_SIZES: 1A=1,1B=1,2A=1,2B=1,3A=1
+IMBALANCE_RATIO: 2.00
+
+## IN_FLIGHT_GROUPS
+STATUS: info
+IN_FLIGHT: 1
+COMPLETE: 
+PRIMARY: 1
+
+## ORIGIN_STATS
+STATUS: skip
+TOTAL_OPEN_ORIGIN: 0
+BY_GROUP:
+
+## SIZE
+STATUS: pass
+FINDINGS:
+- (none)
+MAX_TASKS_PER_TRACK: 5
+MAX_SESSION_WEIGHT: 4
+MAX_LOC_PER_TRACK: 300
+MAX_FILES_PER_TRACK: 8
+
+## COLLISIONS
+STATUS: pass
+FINDINGS:
+- (none)
+MAX_TRACKS_PER_GROUP: 6
+SHARED_INFRA_STATUS: missing
+
+## PACKING
+STATUS: pass
+FINDINGS:
+- (none)
+BINS: 3
+TRACK_EDGES:
+- 1A ← {}
+- 1B ← {}
+- 2A ← {1A prerequisite}
+- 2B ← {1B prerequisite}
+- 3A ← {1B same-code, 2A prerequisite}
+
+## PARALLELISM_BUDGET
+IN_FLIGHT_TRACKS: 2
+CAP: 6
+PER_GROUP: 1=2
+STATUS: pass
+FINDINGS:
+- (none)
+
+## FUTURE
+STATUS: pass
+FINDINGS:
+- (none)
+FUTURE_BULLET_COUNT: 0
+
+## STYLE_LINT
+STATUS: pass
+FINDINGS:
+- (none)
+
+## DOC_INVENTORY
+STATUS: info
+FILES:
+- docs/ROADMAP.md: 5 TODO patterns (project doc)
+
+TOTAL_FILES: 1
+
+## SCATTERED_TODOS
+STATUS: pass
+FINDINGS:
+- (none)
+TOTAL_SCATTERED: 0
+
+## UNPROCESSED
+STATUS: skip
+ITEMS: 0
+FINDINGS:
+- No TODOS.md found
+
+## TODO_FORMAT
+STATUS: skip
+FINDINGS:
+- No TODOS.md found
+
+## WORK_ITEM_IDS
+STATUS: pass
+FINDINGS:
+- (none)
+
+## MODE
+DETECTED: triage
+REASON: Valid Groups > Tracks structure found (3 groups)

@@ -15,6 +15,7 @@ import {
   formatPackOutput,
   packTracks,
   sharedDocsMarker,
+  trackEdges,
 } from './lib/pack.ts';
 import { tracksForPacker } from './checks/packing.ts';
 import { parallelismCap } from './lib/parallelism-cap.ts';
@@ -101,7 +102,9 @@ export function runPackCli(argv: string[], stdinText?: string): string {
     let any = false;
     for (const g of groups) {
       if (g.deps.kind === 'unspecified' && prev !== null) {
-        lines.push(`- Group ${g.num}: write \`_Depends on: Group ${prev}_\` if this edge is still wanted`);
+        lines.push(
+          `- Group ${g.num}: if a Track here still needs Group ${prev}'s Tracks, write \`_blocked-by:\` on that Track naming them (a Group \`_Depends on:\` line adds no wait)`,
+        );
         any = true;
       }
       prev = g.num;
@@ -113,7 +116,10 @@ export function runPackCli(argv: string[], stdinText?: string): string {
     const input = tracksForPacker(ctx);
     const packed = packTracks(input, { target: cap, maxPerBin: cap, ...rules });
     lines.push(
-      formatPackOutput(packed, { folderOnly: folderOnlyCollisions(input, rules) }).trimEnd(),
+      formatPackOutput(packed, {
+        folderOnly: folderOnlyCollisions(input, rules),
+        trackEdges: trackEdges(input, packed, rules),
+      }).trimEnd(),
     );
     return lines.join('\n') + '\n';
   }
@@ -130,6 +136,7 @@ export function runPackCli(argv: string[], stdinText?: string): string {
   return formatPackOutput(packed, {
     emptyHint,
     folderOnly: folderOnlyCollisions(input, rules),
+    trackEdges: trackEdges(input, packed, rules),
   });
 }
 

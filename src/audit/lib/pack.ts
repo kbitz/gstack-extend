@@ -2,7 +2,9 @@
  * pack.ts — theme-blind Track packer and scheduler.
  *
  * Input: unshipped Tracks with `_touches:_` and `_blocked-by:`.
- * Output: layers × bins. A bin is a launch Group. Fill width is one number
+ * Output: layers × bins, plus Track-level edges (`trackEdges`). Track
+ * `_blocked-by:` edges are the ordering truth; Groups (bins) are display
+ * batches showing parallelism. Fill width is one number
  * (`fillCap` = min(parallelism_cap, hard max 8)). FFD and tail-absorb
  * both use it — a leftover over the cap stays a ready sibling, never a
  * bin of 7 when the ceiling is 6.
@@ -20,7 +22,8 @@
  * marked `(new)` (see docs/collision-contract.md).
  *
  * Group-level `_Depends on:` is NOT packer input — only track `_blocked-by:`
- * and file collisions. Group deps are derived output.
+ * and file collisions. Group `_Depends on:` is derived display output and
+ * orders nothing.
  *
  * IDs and live document order are display labels. FFD's last tie-break is
  * packIdent (scheduling touches + normalized title) so write-then-renumber
@@ -564,12 +567,27 @@ export function identCollisions(tracks: PackTrack[], rules: CollisionRules = {})
   return out;
 }
 
-/** Optional written Group DAG — STYLE_LINT closes this with the packer bin DAG. */
 export type CollisionContext = {
-  trackGroup?: Map<string, string>;
-  groupDeps?: Map<string, readonly string[]>;
   /** Must match PACKING's fillCap. Default packTracks cap invents a different bin DAG. */
   packOpts?: PackOpts;
+};
+
+export type TrackEdgeKind = 'prerequisite' | 'same-code';
+
+export type TrackEdgeRow = {
+  id: string;
+  preds: { id: string; kind: TrackEdgeKind }[];
+};
+
+export type SameCodeGap = {
+  id: string;
+  pred: string;
+  shared: string[];
+};
+
+export type TrackEdges = {
+  rows: TrackEdgeRow[];
+  toWrite: SameCodeGap[];
 };
 
 function closedReach(ids: Iterable<string>, preds: (id: string) => readonly string[]): Map<string, Set<string>> {
@@ -597,9 +615,148 @@ function orderedBy(reach: Map<string, Set<string>>, a: string, b: string): boole
 }
 
 /**
+ * Project Track-level ordering edges from a packed result.
+ * Keeps every declared `_blocked-by:` edge and every colliding pair ordered by
+ * the bin DAG that no `_blocked-by:` path already orders (transitively reduced
+ * over candidates only).
+ */
+export function trackEdges(
+  tracks: PackTrack[],
+  packed: PackResult,
+  rules: CollisionRules = {},
+): TrackEdges {
+  if (packed.cycles.length > 0 || packed.bins.length === 0) {
+    return { rows: [], toWrite: [] };
+  }
+
+  const trackBin = new Map<string, string>();
+  const binPreds = new Map<string, string[]>();
+  for (let i = 0; i < packed.bins.length; i++) {
+    const key = String(i);
+    for (const id of packed.bins[i]!.trackIds) trackBin.set(id, key);
+    binPreds.set(key, []);
+  }
+  for (let i = 0; i < packed.bins.length; i++) {
+    const key = String(i);
+    const preds: string[] = [];
+    for (const tid of packed.bins[i]!.blockedByTracks) {
+      const src = trackBin.get(tid);
+      if (src !== undefined && src !== key && !preds.includes(src)) preds.push(src);
+    }
+    binPreds.set(key, preds);
+  }
+
+  const live = tracks
+    .filter((t) => t.id !== '')
+    .map((t, i) => ({ ...t, ord: t.ord ?? i }))
+    .filter((t) => trackBin.has(t.id));
+  const byId = new Map(live.map((t) => [t.id, t]));
+
+  const identOf = (id: string): string => {
+    const t = byId.get(id);
+    return t === undefined ? id : packIdent(t, rules);
+  };
+  const ordOf = (id: string): number => byId.get(id)?.ord ?? 0;
+  const cmpIdent = (a: string, b: string): number => {
+    const ia = identOf(a);
+    const ib = identOf(b);
+    if (ia < ib) return -1;
+    if (ia > ib) return 1;
+    return ordOf(a) - ordOf(b);
+  };
+
+  const declared = new Map<string, string[]>();
+  for (const t of live) {
+    const preds: string[] = [];
+    for (const d of t.blockedBy) {
+      if (d !== t.id && byId.has(d) && !preds.includes(d)) preds.push(d);
+    }
+    declared.set(t.id, preds);
+  }
+
+  const binReach = closedReach(binPreds.keys(), (id) => binPreds.get(id) ?? []);
+  const declaredReach = closedReach(byId.keys(), (id) => declared.get(id) ?? []);
+
+  const candidates = new Map<string, string[]>();
+  for (const t of live) {
+    const bt = trackBin.get(t.id)!;
+    const tBinAncestors = binReach.get(bt);
+    const tDeclAncestors = declaredReach.get(t.id);
+    const cands: string[] = [];
+    for (const u of live) {
+      if (u.id === t.id) continue;
+      const bu = trackBin.get(u.id)!;
+      if (!tBinAncestors?.has(bu)) continue;
+      if (tDeclAncestors?.has(u.id)) continue;
+      if (!touchesIntersect(t.touches, u.touches, rules)) continue;
+      cands.push(u.id);
+    }
+    candidates.set(t.id, cands);
+  }
+
+  const combinedPreds = new Map<string, string[]>();
+  for (const t of live) {
+    combinedPreds.set(t.id, [...(declared.get(t.id) ?? []), ...(candidates.get(t.id) ?? [])]);
+  }
+  const combinedReach = closedReach(byId.keys(), (id) => combinedPreds.get(id) ?? []);
+
+  const rows: TrackEdgeRow[] = [];
+  const toWrite: SameCodeGap[] = [];
+
+  for (const bin of packed.bins) {
+    for (const id of bin.trackIds) {
+      const t = byId.get(id);
+      if (t === undefined) continue;
+      const decl = declared.get(id) ?? [];
+      const cands = candidates.get(id) ?? [];
+      const allPreds = combinedPreds.get(id) ?? [];
+      const keptSet = new Set<string>();
+      for (const u of cands) {
+        const redundant = allPreds.some((p) => p !== u && (combinedReach.get(p)?.has(u) ?? false));
+        if (!redundant) keptSet.add(u);
+      }
+
+      const predIds = [...new Set([...decl, ...keptSet])].sort(cmpIdent);
+      const preds = predIds.map((pid) => {
+        const p = byId.get(pid);
+        const kind: TrackEdgeKind =
+          p !== undefined && touchesIntersect(t.touches, p.touches, rules)
+            ? 'same-code'
+            : 'prerequisite';
+        return { id: pid, kind };
+      });
+      rows.push({ id, preds });
+
+      for (const pid of predIds) {
+        if (!keptSet.has(pid)) continue;
+        const p = byId.get(pid);
+        if (p === undefined) continue;
+        const matches = collisionMatches(t.touches, p.touches, rules);
+        const shared = [
+          ...new Set(
+            matches.map((m) => (m.kind === 'file' ? m.a : `${m.folder} ⊇ ${m.path}`)),
+          ),
+        ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+        toWrite.push({ id, pred: pid, shared });
+      }
+    }
+  }
+
+  return { rows, toWrite };
+}
+
+export function formatTrackEdgeLines(rows: TrackEdgeRow[]): string[] {
+  return rows.map((row) => {
+    if (row.preds.length === 0) return `- ${row.id} ← {}`;
+    const body = row.preds.map((p) => `${p.id} ${p.kind}`).join(', ');
+    return `- ${row.id} ← {${body}}`;
+  });
+}
+
+/**
  * Colliding tracks whose order is genuinely undetermined.
- * Suppress when a track `_blocked-by` path, the packer bin DAG, or the
- * written Group `_Depends on:` DAG already orders the pair.
+ * Suppress when a track `_blocked-by` path or the packer bin DAG already
+ * orders the pair.
  */
 export function unorderedCollisions(tracks: PackTrack[], ctx: CollisionContext = {}): string[] {
   const live = tracks.filter((t) => t.id !== '');
@@ -626,10 +783,6 @@ export function unorderedCollisions(tracks: PackTrack[], ctx: CollisionContext =
   }
   const binReach = closedReach(binPreds.keys(), (id) => binPreds.get(id) ?? []);
 
-  const groupDeps = ctx.groupDeps ?? new Map<string, readonly string[]>();
-  const groupReach = closedReach(groupDeps.keys(), (id) => groupDeps.get(id) ?? []);
-  const trackGroup = ctx.trackGroup;
-
   const findings: string[] = [];
   for (let i = 0; i < live.length; i++) {
     for (let j = i + 1; j < live.length; j++) {
@@ -640,12 +793,6 @@ export function unorderedCollisions(tracks: PackTrack[], ctx: CollisionContext =
       const ba = trackBin.get(a.id);
       const bb = trackBin.get(b.id);
       if (ba !== undefined && bb !== undefined && orderedBy(binReach, ba, bb)) continue;
-      const ga = trackGroup?.get(a.id);
-      const gb = trackGroup?.get(b.id);
-      if (ga !== undefined && gb !== undefined) {
-        if (ga === gb) continue;
-        if (orderedBy(groupReach, ga, gb)) continue;
-      }
       const ao = a.ord ?? i;
       const bo = b.ord ?? j;
       const [x, y] = ao <= bo ? [a.id, b.id] : [b.id, a.id];
@@ -713,7 +860,7 @@ export function folderOnlyCollisions(
 
 export function formatPackOutput(
   packed: PackResult,
-  opts: { emptyHint?: string; folderOnly?: string[] } = {},
+  opts: { emptyHint?: string; folderOnly?: string[]; trackEdges?: TrackEdges } = {},
 ): string {
   if (packed.cycles.length > 0) {
     return `BINS: CYCLE\n${packed.cycles.map((c) => `- ${c}`).join('\n')}\n`;
@@ -732,6 +879,20 @@ export function formatPackOutput(
     lines.push(
       `CRITICAL_PATH: ${packed.criticalPath.length} waves through ${packed.criticalPath.join(' → ')}`,
     );
+  }
+  if (opts.trackEdges !== undefined) {
+    lines.push('TRACK_EDGES (a Track may start once every Track it lists has landed):');
+    lines.push(...formatTrackEdgeLines(opts.trackEdges.rows));
+    lines.push(
+      "SAME_CODE_TO_WRITE (write each on the later Track's _blocked-by: line, name the shared file in its card, then re-pack):",
+    );
+    if (opts.trackEdges.toWrite.length === 0) {
+      lines.push('- (none)');
+    } else {
+      for (const gap of opts.trackEdges.toWrite) {
+        lines.push(`- ${gap.id} ← ${gap.pred}: ${gap.shared.join(', ')}`);
+      }
+    }
   }
   lines.push('DEPENDS (write on the later Group after you name the bins):');
   let any = false;

@@ -123,6 +123,10 @@ STATUS: pass
 FINDINGS:
 - (none)
 BINS: 2
+TRACK_EDGES:
+- 1A ← {}
+- 1B ← {}
+- 2A ← {1A prerequisite, 1B prerequisite}
 
 ## PARALLELISM_BUDGET
 IN_FLIGHT_TRACKS: 2

@@ -7,7 +7,7 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildAuditCtx } from '../src/audit/cli.ts';
 import { computeRenames, formatRenamesTable } from '../src/audit/lib/renames-diff.ts';
@@ -1003,5 +1003,62 @@ describe('one-task Tracks for existing code paths sizing rule', () => {
     expect(proposalSummary).toContain(summarySizingLine);
     expect(checkProposalSummarySizing(proposalSummary)).toBe(true);
     expect(checkProposalSummarySizing(proposalSummary.replace(summarySizingLine, ''))).toBe(false);
+  });
+});
+
+describe('Track-level readiness and Group display contract', () => {
+  const roadmap = readFileSync(join(ROOT, 'skills', 'roadmap.md'), 'utf8');
+  const grouping = roadmap.slice(
+    roadmap.indexOf('### Collision-driven grouping'),
+    roadmap.indexOf('### Renumbering'),
+  );
+  const execMap = roadmap.slice(
+    roadmap.indexOf('### Execution Map'),
+    roadmap.indexOf('**Total: <N> phases'),
+  );
+  const contract = readFileSync(join(ROOT, 'docs', 'source-tag-contract.md'), 'utf8');
+  const readinessStart = contract.indexOf('### Readiness: `_blocked-by:` is the launch order');
+  const readinessEnd = contract.indexOf('### Audit enforcement (`## WORK_ITEM_IDS`)', readinessStart);
+  const readiness =
+    readinessStart >= 0 && readinessEnd > readinessStart
+      ? contract.slice(readinessStart, readinessEnd)
+      : '';
+
+  // Value: protects=skills/roadmap.md makes Track _blocked-by: the only launch order in Collision-driven grouping and Execution Map, removes the old Group-launch sentence, requires writing SAME_CODE_TO_WRITE edges with shared-file prose and re-packing until - (none), and marks Group _Depends on: as display only; fails_when=the Group-launch barrier returns or any of the SAME_CODE_TO_WRITE / display-only clauses drift; why_new=plan criteria 1, 2, and 4; seam=none; no_claim=agent behavior (static prose lock)
+  test('roadmap skill states Track-level launch rule, SAME_CODE_TO_WRITE loop, and Group display-only semantics', () => {
+    const flatGrouping = grouping.replace(/\s+/g, ' ');
+    const flatExecMap = execMap.replace(/\s+/g, ' ');
+    expect(grouping.length).toBeGreaterThan(0);
+    expect(execMap.length).toBeGreaterThan(0);
+
+    expect(roadmap).not.toContain('A Group may launch when every Group in its');
+    expect(flatGrouping).toContain(
+      "A Track may start once every Track its `_blocked-by:` names has landed, whatever its Group or document order; a Group's `←` set is display and adds no wait",
+    );
+    expect(flatExecMap).toContain(
+      "A Track may start once every Track its `_blocked-by:` names has landed, whatever its Group or document order; a Group's ← set is display and adds no wait",
+    );
+    expect(flatGrouping).toContain('`TRACK_EDGES` (each Track\'s edges as `prerequisite` or `same-code`)');
+    expect(flatGrouping).toContain(
+      "Write every `SAME_CODE_TO_WRITE` edge onto the later Track's `_blocked-by:` using the predecessor's work-item ID, and name the shared file in its card so it reads as a same-code edge rather than a prerequisite, then re-pack the draft until `SAME_CODE_TO_WRITE` is `- (none)`",
+    );
+    expect(flatGrouping).toContain(
+      'Group `_Depends on:` is display **output**, not packer input, and adds no wait.',
+    );
+  });
+
+  // Value: protects=docs/source-tag-contract.md readiness subsection stays in parity with skills/roadmap.md and points to a live worked-example fixture; fails_when=the readiness contract diverges from the skill or the named fixture disappears; why_new=plan criterion 4; seam=none; no_claim=agent behavior (static prose lock)
+  test('docs/source-tag-contract.md readiness subsection matches the Track-level rule and names the live fixture', () => {
+    const flatReadiness = readiness.replace(/\s+/g, ' ');
+    expect(readiness.length).toBeGreaterThan(0);
+    expect(flatReadiness).toContain(
+      'A Track may start once every Track its `_blocked-by:` names has landed',
+    );
+    expect(flatReadiness).toContain('add no wait');
+    expect(flatReadiness).toContain('reads only `_blocked-by:`');
+    expect(flatReadiness).toContain('tests/roadmap-audit/packing-track-edges/');
+    expect(existsSync(join(ROOT, 'tests', 'roadmap-audit', 'packing-track-edges', 'files'))).toBe(
+      true,
+    );
   });
 });

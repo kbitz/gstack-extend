@@ -292,7 +292,14 @@ export const MANUAL_TOUCHFILES: Record<string, string[]> = {
     'CLAUDE.md',
   ],
   // The routing test runs bin/roadmap-route, which sources source-tag.sh.
-  'tests/skill-protocols-roadmap.test.ts': [skill('roadmap'), skillRefs('roadmap'), 'bin/roadmap-route', 'bin/lib/source-tag.sh'],
+  'tests/skill-protocols-roadmap.test.ts': [
+    skill('roadmap'),
+    skillRefs('roadmap'),
+    'bin/roadmap-route',
+    'bin/lib/source-tag.sh',
+    'docs/source-tag-contract.md',
+    'tests/roadmap-audit/packing-track-edges/**',
+  ],
   'tests/skill-protocols-ship-and-land.test.ts': [skill('ship-and-land'), skillRefs('ship-and-land')],
   'tests/audit-compliance.test.ts': [
     'skills/**',
