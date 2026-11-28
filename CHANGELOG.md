@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.131.0] - 2026-11-28
+
+### Added
+
+- A new no-lane-needed entry stops at preflight before the external gate pause.
+
+### Changed
+
+- `/review-and-prep` can run only pregate preflight for eligible PR lane-map changes when an attested pass covers every selected and added test on the same head and tree.
+- Pregate runs its ordinary selection when the base probe finds an unmapped file, a new dependency value names a non-test file, a platform lane lacks a recognized selection manifest, or the attested command misses tests added by runner expansion.
+- When the head lane map prevents pregate narrowing, the receipt shows a fixed cause in brackets.
+
+### Upgrade notes
+
+- Narrowing saves the preparation rerun and its wait, and `/ship-and-land` still runs its own test gate.
+
 ## [0.130.0] - 2026-11-28
 
 ### Changed
