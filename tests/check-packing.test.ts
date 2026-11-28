@@ -503,4 +503,29 @@ describe('packing hotfix contract', () => {
     expect(res.body).toContain('- 2A ← {1A prerequisite}');
     expect(res.body.join('\n')).not.toContain('- 2A ← {1A prerequisite, 1B');
   });
+
+  test('a Track cycle prevents PACKING from passing without checking same-code order', () => {
+    const ctx = makeCtx({
+      parsedRoadmap: {
+        groups: [
+          group('1', 'First', ['1A']),
+          group('2', 'Second', ['2A'], { deps: { kind: 'list', depNums: ['1'] } }),
+          group('3', 'Independent', ['3A']),
+        ],
+        tracks: [
+          track('1A', '1', { touches: ['src/shared.ts'] }),
+          track('2A', '2', { touches: ['src/shared.ts'] }),
+          track('3A', '3', {
+            touches: ['src/independent.ts'],
+            workItemId: 'wi-a30003',
+            blockedBy: ['wi-a30003'],
+          }),
+        ],
+      },
+    });
+
+    const res = runCheckPacking(ctx);
+    expect(res.status).toBe('fail');
+    expect(res.body).toContain('- Track `_blocked-by:` cycle: 3A → 3A — fix the cycle and re-pack');
+  });
 });

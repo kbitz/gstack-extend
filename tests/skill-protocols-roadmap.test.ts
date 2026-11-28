@@ -1040,7 +1040,7 @@ describe('Track-level readiness and Group display contract', () => {
     );
     expect(flatGrouping).toContain('`TRACK_EDGES` (each Track\'s edges as `prerequisite` or `same-code`)');
     expect(flatGrouping).toContain(
-      "Write every `SAME_CODE_TO_WRITE` edge onto the later Track's `_blocked-by:` and name the shared file in its card so it reads as a same-code edge rather than a prerequisite, then re-pack the draft until `SAME_CODE_TO_WRITE` is `- (none)`",
+      "Write every `SAME_CODE_TO_WRITE` edge onto the later Track's `_blocked-by:` using the predecessor's work-item ID, and name the shared file in its card so it reads as a same-code edge rather than a prerequisite, then re-pack the draft until `SAME_CODE_TO_WRITE` is `- (none)`",
     );
     expect(flatGrouping).toContain(
       'Group `_Depends on:` is display **output**, not packer input, and adds no wait.',

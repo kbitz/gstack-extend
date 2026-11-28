@@ -136,13 +136,19 @@ export function runCheckPacking(ctx: AuditCtx): CheckResult {
   const drift = packingDrift(written, packed);
   const edgeGaps = missingCollisionDeps(ctx, packed);
   const edges = trackEdges(input, packed, rules);
+  const cycleFindings = packed.cycles.map(
+    (cycle) => `- Track \`_blocked-by:\` cycle: ${cycle} — fix the cycle and re-pack`,
+  );
   const sameCodeGaps = edges.toWrite.map(
     (gap) =>
       `- Track ${gap.id} ← ${gap.pred} same-code edge is missing from Track ${gap.id}'s \`_blocked-by:\` (shared: ${gap.shared.join(', ')}) — write it there and re-pack`,
   );
 
   const body: string[] = [];
-  if (drift.length === 0 && edgeGaps.length === 0 && sameCodeGaps.length === 0) {
+  if (
+    drift.length === 0 && edgeGaps.length === 0 &&
+    cycleFindings.length === 0 && sameCodeGaps.length === 0
+  ) {
     body.push('FINDINGS:', '- (none)');
     body.push(`BINS: ${packed.bins.length}`);
     body.push('TRACK_EDGES:');
@@ -156,6 +162,7 @@ export function runCheckPacking(ctx: AuditCtx): CheckResult {
     body.push(...drift);
   }
   body.push(...edgeGaps);
+  body.push(...cycleFindings);
   body.push(...sameCodeGaps);
   body.push('');
   body.push(`BINS: ${packed.bins.length}`);
