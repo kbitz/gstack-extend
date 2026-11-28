@@ -1619,7 +1619,7 @@ root of the `gstack-pregate` this run uses, and confirm each occurs once
 
 If an activation anchor changed, record `pregate-narrowing: inactive — anchor changed (<which>)` and run item 4's ordinary pregate.
 
-Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-pregate-and-final-repair --expect 5bb035e4e4c71126` before evaluating pregate coverage when `full-suite=external` has an accepted pass and the activation anchors match.
+Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-pregate-narrowing --expect fcd5e19d31bd5074` before evaluating pregate coverage when `full-suite=external` has an accepted pass and the activation anchors match.
 
 ### Repair a test-only final-gate failure
 
@@ -1659,7 +1659,7 @@ on that range. A missing root or contract is the fallback
 
 Record `contract-missing` at `classification-unreadable` when the contract cannot be read. Failed safe restoration stops BLOCKED as `restore-failed`. Other unverified repairs take ordinary rules.
 
-Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-pregate-and-final-repair --expect 5bb035e4e4c71126` before repairing a test-only final-gate failure when `final-gate-repair=tests-docs` applies and the classification contract is readable.
+Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-pregate-and-final-repair --expect 9bc7ad8fe590f371` before repairing a test-only final-gate failure when `final-gate-repair=tests-docs` applies and the classification contract is readable.
 
 ### Capture evidence and commit
 

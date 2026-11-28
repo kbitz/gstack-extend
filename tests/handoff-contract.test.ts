@@ -960,7 +960,7 @@ describe('(A) the doc is the oracle', () => {
 
   test('embedded fixtures are byte-locked to the fixture files', () => {
     const embedded = [...DOC.matchAll(/^```text fixture=(\S+)\n([\s\S]*?)\n```$/gm)];
-    expect(embedded.map((m) => m[1]).sort()).toEqual(['a-success.txt', 'b-prepared.txt', 'c-pause.txt', 'c-resume.txt', 'e-continue.txt', 'f-pause.txt', 'f-result-fail.txt', 'f-result-pass.txt', 'g-escalated.txt', 'g-invocation.txt', 'g-refreshed.txt', 'g-refused.txt', 'release-disclosures-forms.txt', 'release-disclosures-plan.txt', 'release-disclosures-review.txt', 'stage-line.txt', 'stage-lines.txt']);
+    expect(embedded.map((m) => m[1]).sort()).toEqual(['a-success.txt', 'b-narrowed-pregate-lane-map.txt', 'b-prepared.txt', 'c-pause.txt', 'c-resume.txt', 'e-continue.txt', 'f-pause.txt', 'f-result-fail.txt', 'f-result-pass.txt', 'g-escalated.txt', 'g-invocation.txt', 'g-refreshed.txt', 'g-refused.txt', 'release-disclosures-forms.txt', 'release-disclosures-plan.txt', 'release-disclosures-review.txt', 'stage-line.txt', 'stage-lines.txt']);
     for (const m of embedded) expect(m[2], m[1]).toBe(readFileSync(join(FIXTURES, m[1]), 'utf8').trimEnd());
   });
 
@@ -1357,6 +1357,39 @@ describe('(C) doc and producers agree', () => {
     const v = run('A-VERIFICATION-FILLED', { edits: [[before, after]] });
     expect(v.mismatches.map((m) => m.binding)).toContain('malformed');
     expect(v.verification).toBeNull();
+  });
+
+  test('wi-164c0b: withholds a token in the Ran list', () => {
+    const command = 'bun test tests/export.test.ts (cwd';
+    const verdict = run('A-VERIFICATION-FILLED', {
+      edits: [[command, `bun test tests/export.test.ts ${VARS.TOKEN} (cwd`]],
+    });
+    expect(verdict.outcome).toBe(HOLD);
+    expect(verdict.mismatches.map((m) => m.binding)).toContain('redaction');
+    expect(JSON.stringify(verdict)).not.toContain(VARS.TOKEN);
+    expect(verdict.verification?.ran).toContain(WITHHELD);
+  });
+
+  test('wi-2cf373: rejects an empty Could not verify list with both Ran bullets intact', () => {
+    const bullets = '  - Full test suite (left to /review-and-prep and /ship-and-land under their test policy)\n'
+      + '  - Live webhook retry behavior (no staging endpoint available in this workspace)\n';
+    const empty = run('A-VERIFICATION-FILLED', { edits: [[bullets, '']] });
+    expect(empty.mismatches.map((m) => m.binding)).toContain('malformed');
+    expect(empty.verification).toBeNull();
+    const first = bullets.split('\n')[0]!;
+    const restored = run('A-VERIFICATION-FILLED', { edits: [[bullets, `${first}\n`]] });
+    expect(restored.mismatches).toEqual([]);
+    expect(restored.verification?.ran).toHaveLength(2);
+    expect(restored.verification?.couldNotVerify).toEqual([first.slice('  - '.length)]);
+  });
+
+  test.each([
+    ['three-space indent', '   - Live webhook retry behavior'],
+    ['wrapped continuation', '  - Live webhook retry\n    behavior'],
+  ])('wi-6a4355: rejects a Verification bullet with %s', (_label, bullet) => {
+    const verdict = run('A-VERIFICATION-FILLED', { edits: [['  - Live webhook retry behavior', bullet]] });
+    expect(verdict.mismatches.map((m) => m.binding)).toContain('malformed');
+    expect(verdict.verification).toBeNull();
   });
 
   test('the legacy anchors are verbatim in their producer and in the doc', () => {
@@ -2023,7 +2056,7 @@ describe('(E) the external gate and lean parent reads', () => {
     expect(body).toContain('pregate-narrowing: active');
     expect(body).toContain('Pregate lane not run:');
     expect(fixtureText(FIX.cases['B-NARROWED-PREGATE-HEAD'])).not.toContain('Pregate lane not run:');
-    const pregateRef = squash(referenceText('review-and-prep', 'conditional-pregate-and-final-repair'));
+    const pregateRef = squash(referenceText('review-and-prep', 'conditional-pregate-narrowing'));
     const template = pregateRef.match(/`Pregate lane not run: ([^`]+)`/)![1];
     const row = body.split('\n').find((l) => l.startsWith('Pregate lane not run: '))!.slice('Pregate lane not run: '.length);
     const keys = (text: string) => text.split('; ').slice(1).map((pair) => pair.split('=')[0]);
@@ -2035,12 +2068,37 @@ describe('(E) the external gate and lean parent reads', () => {
     expect(has(PREP_POLICY_ROWS, 'the `pregate-narrowing:` status line and each `Pregate lane not run:` line')).toBe(true);
   });
 
+  test('a head-policy narrowed receipt preserves the trusted handoff and binds its full-receipt example', () => {
+    const plain = run('B-TRUSTED');
+    const id = 'B-NARROWED-PREGATE-LANE-MAP';
+    const narrowed = run(id);
+    expect(narrowed.outcome).toBe(plain.outcome);
+    expect(narrowed.mismatches).toEqual(plain.mismatches);
+    expect(narrowed.parsed).toEqual(plain.parsed);
+    const { callerPolicy, receiptBody } = FIX.cases[id].live!;
+    expect(receiptBody).toContain(`Review policy: ${callerPolicy}\n`);
+    expect(callerPolicy).toBe('review-and-prep-policy/v1; full-suite=external');
+    expect(receiptBody).toContain('policy: head; record: inv-1/pregate-preflight.json');
+    expect(receiptBody).not.toContain('pregate-narrowing:');
+
+    const lines = readFileSync(join(FIXTURES, 'b-narrowed-pregate-lane-map.txt'), 'utf8').trimEnd().split('\n');
+    const attestations = lines.filter((line) => line.startsWith('External gate attestation:'));
+    const [attestation, active, lane] = lines;
+    const row = Number(lane?.match(/; attestation-row=(\d+);/)?.[1]);
+    expect(lines).toHaveLength(3);
+    expect(attestations).toEqual([attestation]);
+    expect(attestations[row - 1]).toBe(attestation);
+    expect(attestation).toContain(`head: ${VARS.HEAD}; tree: ${VARS.TREE};`);
+    expect(active).toBe('pregate-narrowing: active');
+    expect(lane).toBe(`Pregate lane not run: local-selection; selected-tests=4; attestation-row=1; head=${VARS.HEAD}; tree=${VARS.TREE}`);
+  });
+
   // Value: protects=the skill and the published contract say the same thing about narrowing, its decline cases, the loaded-copy check and the ship consequence; fails_when=a sentence drifts apart between the two, the check is dropped or the doc stops saying a narrowed run takes the FULL ship path; why_new=criteria 5, 7 and 9; seam=none; no_claim=installed-agent execution
   test('the doc and the skill state the same narrowing rule, the loaded-copy check and the ship consequence', () => {
     const check = `grep -F 'Narrow the pregate after an accepted pass' "<installed skill dir>/SKILL.md"`;
     expect(has(prep, check), `skill: ${check}`).toBe(true);
     expect(has(doc, check), `doc: ${check}`).toBe(true);
-    const pregateRef = squash(referenceText('review-and-prep', 'conditional-pregate-and-final-repair'));
+    const pregateRef = squash(referenceText('review-and-prep', 'conditional-pregate-narrowing'));
     for (const phrase of ['Narrow the pregate after an accepted pass', '`pregate-narrowing:`', '`Pregate lane not run:`', '`pregate-preflight`']) {
       expect(has(prep, phrase), `skill: ${phrase}`).toBe(true);
       expect(has(doc, phrase), `doc: ${phrase}`).toBe(true);
@@ -2058,6 +2116,21 @@ describe('(E) the external gate and lean parent reads', () => {
       'the pass is never a `tests` ledger record',
       'A narrowed run leaves no full pregate record and no pregate-wrapped `tests` entry, so `/ship-and-land` takes its `FULL` path and runs its own test gate',
       "An attested pass never satisfies `/ship-and-land`'s test gate, which is unchanged"]) expect(has(doc.toLowerCase(), phrase.toLowerCase()), phrase).toBe(true);
+    for (const phrase of ['`--policy-from head`', 'full-suite sentinel']) {
+      expect(pregateRef).toContain(phrase);
+      expect(doc).toContain(phrase);
+    }
+    for (const phrase of [
+      'Narrowing stays all-or-nothing: the pregate then runs only its preflight checks and no test lane runs, and partial coverage runs the ordinary pregate.',
+      "The saving is the preparation's rerun and the developer hold; `/ship-and-land` still runs its own test gate.",
+      "A head lane map the pregate refuses, such as a new no-lane-needed entry, stops at the pre-pause preflight under item 1's pin rule, before any pass.",
+      'To force the ordinary pregate on any pull request, leave `full-suite=external` off the policy line.',
+      'An attested filtered command that contains a sentinel test but not the whole run it triggers used to narrow and now runs the ordinary pregate.',
+      'A remote platform lane with a selection manifest now runs the ordinary pregate.',
+    ]) expect(doc).toContain(phrase);
+    for (const cause of ['exception', 'registry', 'base moved', 'copy <rev>', 'keys <n>', 'non-test <n>',
+      'lanes', 'script', 'platform <lane>', 'partial coverage (<lanes>; head-added)', '(<lanes>; runner expansion)',
+      'unknown coverage (<lane>)']) expect(doc).toContain(`\`${cause}\``);
     // The published grammar did not change: no new version, and the existing external-gate line is untouched.
     expect(has(doc, '`External gate attestation: caller-attested, not observed; result: <pass|fail>; head: <40-hex>; tree: <40-hex>; command: <redacted command>; exit: <n>; log: <reference>`')).toBe(true);
     expect(has(doc, 'external-gate/v1')).toBe(true);
@@ -4048,6 +4121,19 @@ describe('(M) merge-only refresh (H-G)', () => {
 
     const bindings = section('## Validated and receipt-present bindings');
     expect(bindings).toContain('| `Refresh:` line | receipt-present |');
+  });
+
+  test('wi-d637ac: a legacy consumer holds the full H-G escalation summary', () => {
+    const escalated = readFileSync(join(FIXTURES, 'g-escalated.txt'), 'utf8').trimEnd();
+    const summary = [
+      'The late base move needs ordinary review-and-prep for this draft.',
+      escalated,
+      `Stage handoff: stage-handoff/v1; stage: review; next: review-and-prep; status: stopped; head: ${VARS.HEAD}; plan-sha256: none`,
+    ].join('\n');
+    const verdict = classify(summary, FIX.defaults.provenance, withVars(FIX.defaults.live.D));
+    expect(verdict.handoff).toBe('H-D');
+    expect(verdict.outcome).toBe('HOLD');
+    expect(verdict.mismatches.map((m) => m.binding)).toEqual(['bare-summary']);
   });
 
   test('Refresh line never changes an H-B outcome, and consumers without H-G classify escalation as HOLD and refusal as REFUSE', () => {

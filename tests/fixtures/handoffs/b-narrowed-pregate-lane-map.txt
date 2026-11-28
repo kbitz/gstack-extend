@@ -1,0 +1,3 @@
+External gate attestation: caller-attested, not observed; result: pass; head: a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1; tree: b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2; command: bun run test:full; exit: 0; log: /home/example/logs/full-suite-1.log
+pregate-narrowing: active
+Pregate lane not run: local-selection; selected-tests=4; attestation-row=1; head=a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1; tree=b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2
