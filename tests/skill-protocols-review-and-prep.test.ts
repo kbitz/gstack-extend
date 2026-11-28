@@ -478,14 +478,15 @@ function checkNarrowedPregateDeclineOrderLock(text: string): string[] {
 }
 
 function checkNarrowedPregateCommandLock(text: string): string[] {
-  const narrow = refHeadingSection(text, H_NARROW_PREGATE).replace(/\s+/g, ' ');
+  const narrowRaw = refHeadingSection(text, H_NARROW_PREGATE);
+  const narrow = narrowRaw.replace(/\s+/g, ' ');
   const command = narrow.match(/`(gstack-evidence run --label pregate-preflight -- '[^`]+)`/)?.[1];
   const template = narrow.match(/`Pregate lane not run: ([^`]+)`/)?.[1];
   const violations: string[] = [];
   if (command !== "gstack-evidence run --label pregate-preflight -- '<gstack-pregate> --stage preflight --allow-repo-commands'") {
     violations.push('narrowed preflight command changed');
   }
-  if (narrow.includes('--label tests')) violations.push('narrowed run uses tests label');
+  if (narrowRaw.includes('--label tests')) violations.push('narrowed run uses tests label');
   if (template !== '<lane>; selected-tests=<n>; attestation-row=<k>; head=<40-hex>; tree=<40-hex>') {
     violations.push('Pregate lane not run template changed');
   }
@@ -499,9 +500,9 @@ const HEAD_POLICY_UNION =
 const PLATFORM_MANIFEST_COVERAGE =
   'For a platform lane outside `local`, any `lane <id>:` explain line other than `lane <id>: <n> files` is `inactive — unknown coverage (<lane>)`.';
 const RUNNER_EXPANSION_COVERAGE =
-  "When a selected test makes the runner run tests beyond the selected files (a full-suite sentinel; setup every test loads does not count), step 5's set must cover that whole run, else `inactive — partial coverage (<lanes>; runner expansion)`.";
+  "When a selected or added test makes the runner run tests beyond their union (a full-suite sentinel; setup every test loads does not count), step 5's set must cover that whole run, else `inactive — partial coverage (<lanes>; runner expansion)`.";
 const HEAD_POLICY_BASE_BINDING =
-  "require its recorded checks' `inputs.base` to equal the probe's `inputs.base` and the records' top-level `base` values.";
+  "At least one narrowed check must record `inputs.base`, and every recorded `inputs.base` must match the probe's `lanes` check.";
 
 function checkHeadPolicyNarrowingLock(text: string): string[] {
   const narrow = refHeadingSection(text, H_NARROW_PREGATE).replace(/\s+/g, ' ');
@@ -521,6 +522,11 @@ function checkHeadPolicyNarrowingLock(text: string): string[] {
     '`git merge-base <tip> HEAD`',
     'Save the head, merge-base and tip copies (`git show <rev>:.gstack/pregate.json`)',
     'on every evaluation, even a decline, in the evidence directory, never the worktree',
+    "Missing or invalid binding takes step 3's probe decline.",
+    'Require a regular blob (mode `100644` or `100755`).',
+    'require the regular, non-symlink worktree lane map to match the head blob byte for byte',
+    'verify its exact path is a regular file in the frozen head\'s `git ls-tree -r -z HEAD` inventory',
+    'probe reports `CI_CARRY: accepted` and the comparison finds additions, decline `inactive — unknown coverage`',
     '`gstack-pregate lanes --json` stdout, stderr and exit code',
     'the script below copied verbatim and its JSON output',
     '`bun --no-env-file --no-install --config=/dev/null`',
@@ -537,7 +543,9 @@ function checkHeadPolicyNarrowingLock(text: string): string[] {
     '`runner expansion: none` or `runner expansion: <test> -> <derived run>`',
     'Under 2a add `--policy-from head` to the wrapped command, keeping the `pregate-preflight` label.',
     HEAD_POLICY_BASE_BINDING,
-    "discard the narrowing and run item 4's ordinary pregate",
+    "require its top-level `base` to match the probe's, and its `head` and `tree` to match the attestation.",
+    'write no skipped-lane rows, and run item 4\'s ordinary pregate',
+    '`pregate-narrowing: active` and the skipped-lane rows only after crediting the narrowed run',
     'with `--pregate-policy head`.',
   ].filter((phrase) => !narrow.includes(phrase)).map((phrase) => `head-policy narrowing missing: ${phrase}`);
 }
@@ -1857,6 +1865,10 @@ describe('review-and-prep external full-suite gate and narrowed pregate', () => 
     const empty = { addedKeys: [], addedTests: [], nonTest: [], nonDependencyKeysDiffering: [], platformLanes: [] };
     const additions = { ...empty, addedTests: [addedTest] };
     const nonTest = 'qa/private-opaque-value.case';
+    const invalidTestPaths = [
+      './tests/full.test.ts', 'tests//full.test.ts', 'tests/../full.test.ts',
+      'tests\\full.test.ts', 'tests/*.test.ts', 'tests/full test.test.ts', 'tests/full\n.test.ts',
+    ];
     const rows: Array<[string, Record<string, unknown>, string, typeof empty]> = [
       ['existing two keys', {}, '', additions],
       ['base moved precedes missing head', { tip: head, head: undefined }, 'base moved', empty],
@@ -1870,9 +1882,14 @@ describe('review-and-prep external full-suite gate and narrowed pregate', () => 
       ['non-test path', { head: { dependencies: { ...dependencies, 'src/new.ts': [nonTest] } } }, 'non-test 1', {
         ...empty, addedKeys: ['src/new.ts'], addedTests: [nonTest], nonTest: [nonTest],
       }],
+      ...invalidTestPaths.map((path, index): [string, Record<string, unknown>, string, typeof empty] => [
+        `invalid test path ${index}`, { head: { dependencies: { ...dependencies, 'src/new.ts': [path] } } },
+        'non-test 1', { ...empty, addedKeys: ['src/new.ts'], addedTests: [path], nonTest: [path] },
+      ]),
       ['missing lane output', { lanes: undefined }, 'lanes', additions],
       ['unreadable lane output', { lanes: '{' }, 'lanes', additions],
       ['invalid lane ID', { lanes: [{ ...platform, id: 'ci.yml/device; unsafe' }] }, 'lanes', additions],
+      ['invalid lane path', { lanes: [{ ...platform, testFiles: ['./' + addedTest] }] }, 'lanes', additions],
       ['platform lane without explicit tests', { lanes: [platform] }, 'platform ci.yml/device', {
         ...additions, platformLanes: [platform.id],
       }],

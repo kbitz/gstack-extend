@@ -16,12 +16,19 @@ else changes on that path.
    **2a. Head policy.** When item 1 requires `--policy-from head` for
    `.gstack/pregate.json`, capture step 3's base-policy probe before evaluating
    this step. The tip is the commit named by the probe's `lanes` check's
-   `inputs.base` (`origin/<base>@<12-hex>`). Verify the format and resolve the
-   hex suffix alone with `git rev-parse --verify <hex>^{commit}`. The merge base
-   is `git merge-base <tip> HEAD`. Save the head, merge-base and tip copies
+   `inputs.base` (`origin/<base>@<12-hex>`), which must match the record's
+   top-level `base`. Missing or invalid binding takes step 3's probe decline.
+   Resolve the hex suffix alone with `git rev-parse --verify <hex>^{commit}`.
+   If it cannot be resolved, decline `inactive — head policy (copy tip)`.
+   The merge base is `git merge-base <tip> HEAD`. Save the head, merge-base and tip copies
    (`git show <rev>:.gstack/pregate.json`) on every evaluation, even a decline,
-   in the evidence directory, never the worktree. Pass an absent file when a
-   copy cannot be read. Save `gstack-pregate lanes --json` stdout, stderr and
+   in the evidence directory, never the worktree. Verify each entry with
+   `git ls-tree <rev> -- .gstack/pregate.json` before reading it. Require a
+   regular blob (mode `100644` or `100755`). Pass an absent file when a copy
+   cannot be bound to a regular blob, including when the merge base is missing.
+   Also require the regular, non-symlink worktree lane map to match the head
+   blob byte for byte. A mismatch counts as an absent head copy. Save
+   `gstack-pregate lanes --json` stdout, stderr and
    exit code there too, along with the script below copied verbatim and its JSON
    output. Run it with `bun --no-env-file --no-install --config=/dev/null`,
    passing `--head`, `--merge-base`, `--tip` and `--lanes` with their file paths.
@@ -40,8 +47,18 @@ else changes on that path.
    fails or its result is unreadable. Added tests are paths a head
    `dependencies` key lists that the merge-base copy does not list under that
    key. Added keys are keys the merge-base copy lacks. The script computes both.
-   The pattern is a conservative subset of the pregate's test-file pattern so
-   the graph walk stops at the added test. An added key with an empty list
+   The pattern accepts only literal, canonical test paths. Before crediting
+   an addition, verify its exact path is a regular file in the frozen head's
+   `git ls-tree -r -z HEAD` inventory, outside `node_modules/`. Otherwise
+   decline `inactive — unknown coverage`: the graph walk stops at tests in
+   its inventory, so a test-like name alone is insufficient.
+   Decline `inactive — head policy (registry)` if the head and probe tip's
+   generated registry entries differ. A head run reads the head registry
+   while the probe reads the tip's. If the probe reports `CI_CARRY: accepted`
+   and the comparison finds additions, decline `inactive — unknown coverage`:
+   carrying the base selection can hide a small-machine remote obligation
+   that an added test would create.
+   An added key with an empty list
    needs no special decline because item 1's pre-pause preflight refuses it.
 
    **2b. Added-test coverage.** In step 7 every added test must be in step 5's
@@ -83,11 +100,13 @@ else changes on that path.
 7. Any selected test outside the set from step 5 is `inactive — partial
    coverage (<lanes>)`. Apply 2b to head additions. Read the declared runner
    for each selected or added test from the frozen tree as data. A runner whose
-   run cannot be derived is `inactive — unknown coverage`. When a selected test
-   makes the runner run tests beyond the selected files (a full-suite sentinel;
-   setup every test loads does not count), step 5's set must cover that whole
+   run cannot be derived is `inactive — unknown coverage`. When a selected or
+   added test makes the runner run tests beyond their union (a full-suite
+   sentinel; setup every test loads does not count), step 5's set must cover that whole
    run, else `inactive — partial coverage (<lanes>; runner expansion)`.
-   Record `pregate-narrowing: active` only when all coverage checks pass.
+   Attempt narrowing only when all coverage checks pass. Write
+   `pregate-narrowing: active` and the skipped-lane rows only after crediting
+   the narrowed run.
 
 A matching name or hash alone does not establish coverage. Coverage is judged on
 the tests this diff selects, so a lane with no selected test is not a partial
@@ -96,7 +115,7 @@ them. Write the decision, those durable paths, the derived list with its hash
 and the command's derived set there too, with `runner expansion: none` or
 `runner expansion: <test> -> <derived run>` for each expansion found.
 
-**Narrowed run.** On `active`, run only the pregate's other checks, wrapped as
+**Narrowed run.** When coverage allows narrowing, run only the pregate's other checks, wrapped as
 `gstack-evidence run --label pregate-preflight -- '<gstack-pregate> --stage
 preflight --allow-repo-commands'` with the default `--out`. Never give this run
 the `tests` label: it is not a test run, and that label would displace the latest
@@ -105,11 +124,17 @@ Required lanes outside the pregate still run under their own labels. A failure
 takes item 4's failure rule; evaluate a raw `secrets` failure with **Reviewed
 secret findings**, adding `--stage preflight`.
 Under 2a add `--policy-from head` to the wrapped command, keeping the
-`pregate-preflight` label. Before crediting a successful run, require its
-recorded checks' `inputs.base` to equal the probe's `inputs.base` and the
-records' top-level `base` values. If the records cannot be bound to the same
-base, discard the narrowing and run item 4's ordinary pregate. Record a
-successful bound narrowed run with `--pregate-policy head`.
+`pregate-preflight` label. Recheck that the worktree map still matches the
+head blob. If it does not, record `inactive — head policy (copy head)` and
+run item 4's ordinary pregate. Before crediting a successful run, require its top-level `base`
+to match the probe's, and its `head` and `tree` to match the attestation.
+At least one narrowed check must record `inputs.base`, and every recorded
+`inputs.base` must match the probe's `lanes` check. On a base mismatch record
+`inactive — head policy (base moved)`. On missing or otherwise unverifiable
+binding record `inactive — unknown coverage`. In either case keep the
+discarded preflight record as evidence, write no skipped-lane rows, and run
+item 4's ordinary pregate. Record a successful bound narrowed run with
+`--pregate-policy head`.
 
 **Narrowing receipt.** Record `pregate-narrowing: active` and, for each lane the
 run did not execute, one line:
@@ -129,6 +154,7 @@ and it grants no test credit. `/ship-and-land` requires the full set of checks,
 which a record without `lanes` lacks, and accepts only a command without
 `--stage`. No `tests` record is written, relabelled or imported for it, and no
 record implies a test run that did not happen.
+
 ### Head-policy comparison script
 
 ```js
@@ -155,6 +181,8 @@ function readJson(path) {
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isStringList = (value) => Array.isArray(value) && value.every((item) => typeof item === 'string');
+const isLiteralRepoPath = (path) => !/[\\*?[\]{}\s\p{Cc}]/u.test(path)
+  && path.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
 const laneId = /^[A-Za-z0-9_.-]+\.ya?ml\/[A-Za-z0-9_-]+$/;
 const testFile = /^(?:[^/]+\.(?:test|spec)\.(?:js|jsx|ts|tsx|mjs|cjs|mts|cts)|test_[^/]*\.py|[^/]+(?:_test\.(?:py|go|rb)|_spec\.rb|\.bats))$/;
 
@@ -186,7 +214,7 @@ function compare() {
     const previous = new Set(before.get(key));
     return tests.filter((test) => !previous.has(test));
   }))].sort();
-  result.nonTest = result.addedTests.filter((test) => !testFile.test(test.split('/').at(-1)));
+  result.nonTest = result.addedTests.filter((test) => !isLiteralRepoPath(test) || !testFile.test(test.split('/').at(-1)));
   if (result.nonDependencyKeysDiffering.length) return `keys ${result.nonDependencyKeysDiffering.length}`;
   if (result.nonTest.length) return `non-test ${result.nonTest.length}`;
 
@@ -195,7 +223,7 @@ function compare() {
     && typeof lane.id === 'string' && laneId.test(lane.id)
     && ['unit', 'serial', 'e2e', 'platform'].includes(lane.tier)
     && typeof lane.runsTests === 'boolean' && typeof lane.manual === 'boolean'
-    && isStringList(lane.testFiles))) return 'lanes';
+    && isStringList(lane.testFiles) && lane.testFiles.every(isLiteralRepoPath))) return 'lanes';
   const added = new Set(result.addedTests);
   const local = new Set(tip.local);
   result.platformLanes = lanes.filter((lane) => added.size > 0 && lane.tier === 'platform'
