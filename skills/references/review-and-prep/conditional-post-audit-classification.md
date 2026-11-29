@@ -117,8 +117,8 @@ walk order, oldest first:
   directory per evaluation. Write the trigger, audit ID, HEAD, fetched base tip
   and full merge SHA in `inputs.txt`. Capture `.out`, `.err` and `.status` for
   each of `merge-base`, `before.diff`, `after.diff`, `patch-id-before`,
-  `patch-id-after` and `merge-local-paths`. Patch-id reads only the diff's
-  `.out` file. Point `evidence=` at `inputs.txt` on the merge row, named-risk
+  `patch-id-after`, `merge-local-paths` and `merge-result-paths`. Patch-id reads
+  only the diff's `.out` file. Point `evidence=` at `inputs.txt` on the merge row, named-risk
   line and any named-risk decline. Append only the first failed condition to
   the existing decline context and apply the path display rule.
 - Recheck when the trigger, HEAD, audit or fetched base changes. If the earlier

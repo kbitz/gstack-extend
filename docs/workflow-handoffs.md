@@ -1295,9 +1295,10 @@ doc-audit-gap: active; reuse=not-applied git-too-old git version 2.35.1 (needs G
 **Mechanical merge named risk.** With active `doc-audit-gap=auto`, a merge
 can carry the accepted audit when only the two-way merge guard fails. It must
 have two parents, a second parent reachable from the fetched base tip, and an
-empty `--remerge-diff`. Git 2.39+ must show an unchanged PR delta across the
-merge. A SPEC path on the base side, the PR side against the fetched base tip,
-or in the merge-local PR delta bars reuse. The whole walk must still qualify.
+empty `--remerge-diff`. Git 2.39+ must show identical PR patch IDs and
+changed-path lists before and after the merge. A SPEC path on the base side,
+the PR side against the fetched base tip, or in the merge-local PR delta bars
+reuse. The whole walk must still qualify.
 The policy accepts the risk without asking the owner.
 
 With an Overlap failure, the audit carries without re-reading a merged file

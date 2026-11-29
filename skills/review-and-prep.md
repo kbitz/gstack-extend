@@ -1490,9 +1490,9 @@ recovery.
 
 Carry the accepted audit unchanged when every change qualifies for `owner=not-needed`. Otherwise take the owner stop under blocked recovery, subject to the active `doc-audit-gap=auto` rules. Test-gate freshness still applies.
 
-Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-post-audit-classification --expect 2b4c3d893fd2bee6` before classifying an exhausted audit, recording why classification did not apply or evaluating active `doc-audit-gap=auto` reuse when the policy carries `post-audit=classify`.
+Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-post-audit-classification --expect 4994d9ef6487c6d6` before classifying an exhausted audit, recording why classification did not apply or evaluating active `doc-audit-gap=auto` reuse when the policy carries `post-audit=classify`.
 
-Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-post-audit-reuse --expect 2ffe06053bddbf51` before Prepare, documentation cap check or reuse evaluation when `doc-audit-gap=auto` is active.
+Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-post-audit-reuse --expect 47d3f92c4f6c56c6` before Prepare, documentation cap check or reuse evaluation when `doc-audit-gap=auto` is active.
 
 Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-post-audit-reaudit --expect bda92e28b7dc9165` before deciding documentation reuse, extra attempts or receipt status when `doc-audit-gap=auto` is active.
 

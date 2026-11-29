@@ -138,15 +138,15 @@ as evidence only.
 checks pass, evaluate all guard legs. If only the guard fails:
 1. Require one line `<mb>` from `git merge-base --all <merge>^1 <merge>^2`.
    Run `GIT_DIFF_OPTS= git -c diff.suppressBlankEmpty=false diff --no-color --binary --unified=3 --inter-hunk-context=0 --diff-algorithm=myers --indent-heuristic --submodule=short --no-renames --no-ext-diff --no-textconv --ignore-submodules=none --no-relative <old> <new>`
-   for `<mb> <merge>^1` and `<merge>^2 <merge>`. Require nonempty diffs and
-   byte-identical single output lines from `git patch-id --verbatim`.
-2. Bar any SPEC (re-audit item 3) across both guard lists and the first diff's
-   paths from the same command with `--name-only -z`.
+   for `<mb> <merge>^1` and `<merge>^2 <merge>`. Require nonempty diffs,
+   byte-identical single lines from `git patch-id --verbatim`, and byte-identical
+   output with `--name-only -z` on both pairs.
+2. Bar any SPEC (re-audit item 3) across both guard lists and those paths.
 
 A named-risk merge is a qualifying base merge for this group and Readiness.
 A decline keeps `merge-guard-failed`; append the first failed condition:
 `named-risk: merge-bases=<n>` (multiple bases), `named-risk: empty-delta`
-(empty before), `named-risk: pr-delta-changed` (empty after or unequal lines),
+(empty before), `named-risk: pr-delta-changed` (empty after, unequal IDs or paths),
 `named-risk: patch-id-lines=<n>` (nonempty diff), `named-risk: spec-path <path>`,
 or `named-risk: <git --version output> (needs Git 2.39+)` for patch-id failure on
 older Git. Other command failures are `command-failed`.

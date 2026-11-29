@@ -8,7 +8,7 @@
 
 import { afterAll, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { spawnSync as spawnWithFileOutput } from './helpers/child-stdio.ts';
@@ -1178,7 +1178,7 @@ function checkDocAuditGapAutoLock(
     '`pr-delta=` takes the first whitespace-delimited field of the patch-id line.',
     'with `[unsafe path]` if it contains a semicolon, comma, equals sign, pipe, backtick, angle bracket or Unicode Cc or Cf character. Use code spans for paths in the PR body.',
     'Use a fresh `named-risk-<12-char merge SHA>-<n>/`',
-    'Capture `.out`, `.err` and `.status` for each of `merge-base`, `before.diff`, `after.diff`, `patch-id-before`, `patch-id-after` and `merge-local-paths`.',
+    'Capture `.out`, `.err` and `.status` for each of `merge-base`, `before.diff`, `after.diff`, `patch-id-before`, `patch-id-after`, `merge-local-paths` and `merge-result-paths`.',
     'Patch-id reads only the diff\'s `.out` file. Point `evidence=` at `inputs.txt`',
     'move both its merge row and named-risk line to evidence only',
     'If the whole walk declines, keep named-risk qualifications in evidence only and emit no named-risk acceptance line or veto option for that walk.',
@@ -2669,11 +2669,16 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
         const count = splitLines(id.stdout).length;
         if (count !== 1) return decline(namedRiskContext('patch-id-lines=', String(count)));
       }
-      if (beforeId.stdout !== afterId.stdout) return decline(namedRiskContext('pr-delta-changed'));
+      if (beforeId.stdout !== afterId.stdout) return { ...decline(namedRiskContext('pr-delta-changed')), detail: 'patch-id' };
 
-      const mergeLocalDiff = runDelta(before.replace(` ${bases[0]} `, ` --name-only -z ${bases[0]} `));
-      if (mergeLocalDiff.status !== 0) return { outcome: 'command-failed' as const, detail: 'merge-local paths' };
-      const spec = [...basePaths, ...prPaths, ...splitNul(mergeLocalDiff.stdout)].find((path) => isSpec(path, opts.projectSpec));
+      const runPaths = (old: string, next: string) =>
+        runDelta(cmds.deltaDiff.replace(' <old> <new>', ` --name-only -z ${old} ${next}`));
+      const mergeLocalPaths = runPaths(bases[0]!, `${opts.merge}^1`);
+      if (mergeLocalPaths.status !== 0) return { outcome: 'command-failed' as const, detail: 'merge-local paths' };
+      const mergeResultPaths = runPaths(`${opts.merge}^2`, opts.merge);
+      if (mergeResultPaths.status !== 0) return { outcome: 'command-failed' as const, detail: 'merge-result paths' };
+      if (mergeLocalPaths.stdout !== mergeResultPaths.stdout) return { ...decline(namedRiskContext('pr-delta-changed')), detail: 'paths' };
+      const spec = [...basePaths, ...prPaths, ...splitNul(mergeLocalPaths.stdout)].find((path) => isSpec(path, opts.projectSpec));
       if (spec) return decline(namedRiskContext('spec-path ', spec));
 
       return {
@@ -2762,6 +2767,23 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
       expect(evalMerge(cwd, cmds, opts)).toMatchObject(changedDelta);
       const mutated = extractMergeCommands(postAuditRaw.replace(cmds.deltaDiff, cmds.deltaDiff.replace(`${pin} `, '')));
       expect(evalMerge(cwd, mutated, opts)).toMatchObject(carried);
+    });
+
+    // Value: protects=the whole PR delta includes mode-only paths following binary changes; fails_when=equal patch IDs alone carry a renamed path; why_new=Track 108A red team found Git can omit the path from the patch ID; seam=E16 extracted delta command
+    test('E16 rejects a mechanically renamed mode-only PR path after a binary patch', () => {
+      const cwd = initRepo();
+      put(cwd, 'asset.bin', '\0old bytes\n');
+      put(cwd, 'src/run.sh', '#!/bin/sh\nexit 0\n');
+      commit(cwd, 'prepare binary asset and script');
+      const opts = lateMerge(cwd, () => {
+        put(cwd, 'asset.bin', '\0new bytes\n');
+        chmodSync(join(cwd, 'src/run.sh'), 0o755);
+        git(cwd, ['add', '--chmod=+x', '--', 'src/run.sh']);
+      }, () => git(cwd, ['mv', '--', 'src/run.sh', 'src/renamed.sh']));
+
+      expect(evalMerge(cwd, extractMergeCommands(postAuditRaw), opts)).toMatchObject({
+        outcome: 'merge-guard-failed', context: 'named-risk: pr-delta-changed', overlap: ['src/renamed.sh'],
+      });
     });
 
     // Value: protects=the committed-only reuse check sees pending submodule content even with diff.ignoreSubmodules=all; fails_when=the status command hides the pending submodule; why_new=Track 91A review found the clean-tree command missed this configuration; seam=skills/review-and-prep.md
@@ -3166,9 +3188,10 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
           put(sub, 'docs/base.md', 'Describes `src/pr.ts`.\n');
         });
         git(sub, ['config', 'diff.submodule', 'log']);
-        expect(evalMerge(sub, cmds, subOpts)).toMatchObject(changedDelta);
+        expect(evalMerge(sub, cmds, subOpts)).toMatchObject({ ...changedDelta, detail: 'patch-id' });
+        // Log output loses the gitlink delta from the patch ID, so only the changed-path check rejects it.
         expect(evalMerge(sub, without('--submodule=short'), subOpts)).toMatchObject({
-          outcome: 'base-merge', namedRisk: { guard: ['reverse'] },
+          ...changedDelta, detail: 'paths', reverseHits: ['docs/base.md'],
         });
 
         const blank = initRepo();
