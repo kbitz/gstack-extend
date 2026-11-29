@@ -10,6 +10,7 @@
       "tests/release-manifest.test.ts"
     ],
     ".gstack/pregate.json": [
+      "tests/claude-md-rules.test.ts",
       "tests/touchfiles.test.ts"
     ],
     ".gstack/secret-dispositions.json": [
@@ -20,6 +21,7 @@
     ],
     "CLAUDE.md": [
       "tests/bun-prereq.test.ts",
+      "tests/claude-md-rules.test.ts",
       "tests/full-suite-script.test.ts",
       "tests/release-manifest.test.ts",
       "tests/skill-protocols-plan-track.test.ts",

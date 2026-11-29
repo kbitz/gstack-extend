@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.133.0] - 2026-11-29
+
+### Added
+
+- Set `TOUCHFILES_INCLUDE_UNCOMMITTED=1` to include staged, unstaged, and untracked paths in test selection, while still keeping changed-file coverage. Selection reports name the active diff mode in `diffMode`. Runs that leave the variable unset behave as before.
+
 ## [0.132.0] - 2026-11-28
 
 ### Added
