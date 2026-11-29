@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.134.1] - 2026-11-29
+
+### Changed
+
+- New filings from `/review-and-prep`, `/pair-review`, and `/full-review` go to individual `docs/todos/` files with developer or worker provenance, through `bin/todo-file`.
+
+### Upgrade notes
+
+- `/pair-review` and `/full-review` now commit newly filed entries under `docs/todos/` rather than appending to `TODOS.md`; existing `TODOS.md` entries remain supported by `/roadmap`, but any workflow or script checking only `TODOS.md` for new entries from those skills should inspect `docs/todos/` too.
+
 ## [0.134.0] - 2026-11-29
 
 ### Added
