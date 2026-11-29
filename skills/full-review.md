@@ -597,12 +597,11 @@ before persistence, then follow On Approve.
 
 ### On Approve
 
-Mark all findings in this cluster for persistence. Update the cluster's triage
-decision to `approved` in `<SESSION_DIR>/clusters.md`. If the developer explicitly
-gave words to defer or keep an approved item, save the exact text in
-`<SESSION_DIR>/developer-deferrals.json` keyed by cluster and finding numbers.
-Populate that file only from developer responses. Ask for single-line wording
-if needed. Update `session.yaml` triage counts.
+Before marking the cluster approved in `clusters.md`, save any explicit
+developer keep/deferral words in `<SESSION_DIR>/developer-deferrals.json`.
+Use the same one-based positions as the filing receipts. Ask for single-line
+wording if needed. Clear words from any interrupted approval unless the
+developer confirms them. Then mark approved and update `session.yaml` counts.
 
 ### On Reject
 
@@ -655,7 +654,7 @@ File only approved findings without a receipt or pending match:
 
 ```bash
 # Start with the _EXTEND_ROOT=… line the preamble printed.
-"$_EXTEND_ROOT/bin/todo-file" "<repo-root>" \
+"$_EXTEND_ROOT/bin/todo-file" '<repo-root>' \
   --tag '[full-review:<severity>]' \
   --title '<finding title>' \
   --field 'Description: <DESCRIPTION text from the finding>' \
@@ -700,22 +699,21 @@ Omit `files=` when a path contains `[`, `]`, `,`, `;`, `|`, a backtick or `$(`
 
 File in severity order: critical first, then necessary, then nice-to-have.
 
-Use location and theme only to dedupe against pre-existing intake. Skip a
-finding when its `**Found in:**` and cluster theme (in `**Context:**`) both
-match a committed `full-review` intake record or `## Unprocessed` entry.
-Exclude this session's receipted records from that comparison so two distinct
-findings at one location can both be filed. Use the entire
+Against committed pre-existing full-review intake (including `## Unprocessed`),
+dedupe by `**Found in:**` and cluster theme in `**Context:**`. Exclude this
+session's receipted records. If multiple distinct findings match one old
+record, keep ambiguous matches pending. Use the entire
 `**Context:**` value as the theme in the current format. For the legacy
 `From /full-review cluster "<theme>" on branch <branch> (<date>).` format, extract
 the quoted cluster theme. Compare that theme and `**Found in:**` against the
 verbatim values in `clusters.md`, so a resumed run, including one an older version
 interrupted, matches even when it words the title differently.
 
-Redirect helper stdout to the private per-finding receipt from Step 2.
-On success, validate its
-`FILED <id> docs/todos/<id>.md` line before staging. On failure, surface
-the error and mark the finding unfiled with DONE_WITH_CONCERNS. Continue
-with remaining findings. Never fall back to a hand-written `TODOS.md` entry.
+Create the private `<SESSION_DIR>/intake/` directory first. Redirect stdout
+to the Step 2 receipt and validate its `FILED <id> docs/todos/<id>.md` line.
+Clear an empty receipt only after a confirmed no-write refusal, so it can
+be retried. On failure, report it with DONE_WITH_CONCERNS and continue with
+remaining findings. Never fall back to a hand-written `TODOS.md` entry.
 
 ### Step 4: Commit
 
@@ -735,8 +733,8 @@ fi
 ```
 
 If Git reports nothing to commit, continue only after confirming the records
-are already committed. Keep receipts available for retries. After Phase 6,
-use its exact recovery commands for a failed commit.
+are already committed. Keep receipts for retries and verify that failed
+commits leave no intake path staged. After Phase 6 use its recovery commands.
 Any other staging or commit failure makes the run DONE_WITH_CONCERNS. Phase 6 Step 2 gives the exact recovery: `git -C <repo root> add -- <paths>` and `git -C <repo root> commit -m "<message>" -- <paths>`.
 The captured `$_OUT` surfaces any real failure (pre-commit hook reject, missing
 `user.email`, detached HEAD, etc.) instead of swallowing it silently.
@@ -790,8 +788,9 @@ Commit: <short hash from session.yaml>
 Already in intake (skipped): <N>
 ```
 
-Add "Already in intake (skipped): <N>" for deduplicated entries. List any unfiled
-findings and their filing errors. For BLOCKED, add "Untriaged findings in raw-findings.md: <N>".
+Add "Already in intake (skipped): <N>" for deduplicated entries. List unfiled
+findings, filing errors, and any filed but uncommitted paths. For BLOCKED, add
+"Untriaged findings in raw-findings.md: <N>".
 
 Missing counts:
 - On a `status: BLOCKED` run, `clusters_total` and `edge_case_dropped` read "not applicable".

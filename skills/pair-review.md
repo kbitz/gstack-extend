@@ -547,6 +547,9 @@ checkpoint commits run `git add -u`. Persist a tracked-file blocker in
 automatically. Every checkpoint and fix commit refuses an unresolved blocker.
 Every observation also refuses while it is set, so a later detection cannot
 replace an unresolved blocker.
+Before any checkpoint or fix commit, including on resume, check pending
+intake receipts against the index. Hold if a pending intake path is staged
+and use the exact-path filing recovery before staging other work.
 To resolve it, show the affected paths and content changes, then ask the user
 to handle those files and explicitly confirm resolution. On that answer only,
 recheck the contents and status, establish the approved baseline and set
@@ -568,7 +571,7 @@ action.
 
 ### Present the next item
 
-Run `~/.gstack-extend/bin/preamble pair-review --ref conditional-triage-and-queue --expect 47457a02f04ad564` before resuming a recorded parked-bug fix or its pending verification or retest.
+Run `~/.gstack-extend/bin/preamble pair-review --ref conditional-triage-and-queue --expect b0c4e05b43aea58a` before resuming a recorded parked-bug fix or its pending verification or retest.
 
 Run `~/.gstack-extend/bin/preamble pair-review --ref conditional-fix-flow --expect 4b10d77803484a36` before resuming a recorded item fix or its pending verification or retest.
 
@@ -782,7 +785,7 @@ were noticed during the just-completed group. If none, skip triage silently.
 
 Present each parked bug with "Fix now (recommended)" first, "Send to TODOS.md", or "Stay parked". Fix now follows Prepare-the-item safety rules, checkpoint, reproduce, fix commit, rebuild, agent verification, and human retest. Send to TODOS.md files a `[pair-review:...]` intake record via `"$_EXTEND_ROOT/bin/todo-file"` and commits the new `docs/todos/<id>.md` file separately. Pass `--developer-words` for explicit developer deferrals and omit it for worker filings.
 
-Run `~/.gstack-extend/bin/preamble pair-review --ref conditional-triage-and-queue --expect 47457a02f04ad564` before triaging parked bugs at group completion when `parked-bugs.md` has PARKED entries from this group.
+Run `~/.gstack-extend/bin/preamble pair-review --ref conditional-triage-and-queue --expect b0c4e05b43aea58a` before triaging parked bugs at group completion when `parked-bugs.md` has PARKED entries from this group.
 
 ## Phase 2.5: Post-Testing Fix Queue
 
@@ -792,7 +795,7 @@ they were noticed during, including bugs parked before testing started).
 
 If none remain, skip to Phase 4.
 
-Run `~/.gstack-extend/bin/preamble pair-review --ref conditional-triage-and-queue --expect 47457a02f04ad564` before running Phase 2.5 when PARKED bugs remain after all groups complete.
+Run `~/.gstack-extend/bin/preamble pair-review --ref conditional-triage-and-queue --expect b0c4e05b43aea58a` before running Phase 2.5 when PARKED bugs remain after all groups complete.
 
 After all parked bugs are processed (or the user says to stop), proceed to Phase 4.
 

@@ -1053,7 +1053,8 @@ describe('Track 23D routing, archive callers and tag clauses', () => {
     expect(flatProse(groupTriage)).toContain('Before offering choices, reconcile any pending filing for the bug.');
     expect(flatProse(groupTriage)).toContain('Persist the verified path as `Intake:` on the bug\'s entry in `parked-bugs.md` before staging.');
     expect(flatProse(groupTriage)).toContain('`<SESSION_DIR>/intake/bug-<N>.txt`');
-    expect(flatProse(groupTriage)).toContain('A known refusal with no file is retryable.');
+    expect(flatProse(groupTriage)).toContain("A known no-write refusal is retryable after clearing that attempt's empty receipt.");
+    expect(flatProse(pairSkill)).toContain('Hold if a pending intake path is staged and use the exact-path filing recovery before staging other work.');
     expect(flatProse(groupTriage)).toContain('Pass substitutions as literal argv elements, never as shell source.');
   }, TIMEOUT_23D);
 
@@ -1085,14 +1086,14 @@ describe('Track 23D routing, archive callers and tag clauses', () => {
       expect(section).toContain('`FILED <id> docs/todos/<id>.md`');
       if (section !== groupTriage) {
         expect(flatProse(section)).toContain('File only if no pending record exists:');
-        expect(flatProse(section)).toContain('follow the separate pathspec commit above before updating `DEFERRED_TO_TODOS`');
+        expect(flatProse(section)).toContain('Follow the full group completion sequence for recording `Intake:`, committing the path, isolating residual staging and verifying HEAD before updating `DEFERRED_TO_TODOS`.');
       }
     }, TIMEOUT_23D);
 
     test(`the documented intake command writes both kinds of provenance: ${heading}`, () => {
       const section = skillSection(triageRef, refHeading);
       const command = extractFences(section).find(f => f.body.includes('"$_EXTEND_ROOT/bin/todo-file"'))?.body ?? '';
-      expect(command).toContain('"$_EXTEND_ROOT/bin/todo-file" "<repo-root>"');
+      expect(command).toContain(`"$_EXTEND_ROOT/bin/todo-file" '<repo-root>'`);
       const options = [...command.matchAll(/^\s*(--[a-z-]+) '([^']+)'(?: \\)?$/gm)];
       expect(options.map(([, flag]) => flag)).toEqual([
         '--tag', '--title', '--field', '--field', '--field', '--field', '--field', '--field', '--developer-words',

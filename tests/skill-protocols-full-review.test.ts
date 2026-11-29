@@ -245,7 +245,7 @@ const TODOS_CLAUSES: Clause[] = [
   {
     id: 'phase 5: skip entries matching Found in and theme',
     heading: '### Step 3: Write approved findings',
-    text: "Use location and theme only to dedupe against pre-existing intake. Skip a finding when its `**Found in:**` and cluster theme (in `**Context:**`) both match a committed `full-review` intake record or `## Unprocessed` entry. Exclude this session's receipted records from that comparison so two distinct findings at one location can both be filed.",
+    text: "Against committed pre-existing full-review intake (including `## Unprocessed`), dedupe by `**Found in:**` and cluster theme in `**Context:**`. Exclude this session's receipted records. If multiple distinct findings match one old record, keep ambiguous matches pending.",
   },
   {
     id: 'phase 5: legacy Context theme is extracted from the quotes',
@@ -270,12 +270,12 @@ const TODOS_CLAUSES: Clause[] = [
   {
     id: 'phase 5: helper refusal with no fallback',
     heading: '### Step 3: Write approved findings',
-    text: 'On failure, surface the error and mark the finding unfiled with DONE_WITH_CONCERNS. Continue with remaining findings. Never fall back to a hand-written `TODOS.md` entry.',
+    text: 'Clear an empty receipt only after a confirmed no-write refusal, so it can be retried. On failure, report it with DONE_WITH_CONCERNS and continue with remaining findings. Never fall back to a hand-written `TODOS.md` entry.',
   },
   {
     id: 'phase 5: nothing to commit continues',
     heading: '### Step 4: Commit',
-    text: 'If Git reports nothing to commit, continue only after confirming the records are already committed. Keep receipts available for retries.',
+    text: 'If Git reports nothing to commit, continue only after confirming the records are already committed. Keep receipts for retries and verify that failed commits leave no intake path staged.',
   },
   {
     id: 'phase 5: any other commit failure is DONE_WITH_CONCERNS with recovery',
@@ -343,7 +343,7 @@ describe('Track 22D full-review sections and run state', () => {
   test('documented full-review filing options produce intake with both provenance forms', () => {
     const step = skillSection(skill, '### Step 3: Write approved findings');
     const fences = extractFences(step);
-    const command = fences.find(({ body }) => /^"\$_EXTEND_ROOT\/bin\/todo-file" "<repo-root>" \\$/m.test(body));
+    const command = fences.find(({ body }) => /^"\$_EXTEND_ROOT\/bin\/todo-file" '<repo-root>' \\$/m.test(body));
     expect(command).toBeDefined();
     const options = [...command!.body.matchAll(/^ *--(tag|title|field) '([^'\n]+)'(?: \\)?$/gm)];
     expect(options.map((option) => option[1])).toEqual(['tag', 'title', 'field', 'field', 'field', 'field', 'field', 'field']);
@@ -372,7 +372,9 @@ describe('Track 22D full-review sections and run state', () => {
     ]);
     const temp = makeBaseTmp('full-review-intake-');
     try {
-      const repo = makeEmptyRepo(temp);
+      const fixtures = join(temp, "owner's $5 fixtures");
+      mkdirSync(fixtures);
+      const repo = makeEmptyRepo(fixtures);
       const developerWords = "Keep the owner's $5 example for the next roadmap pass";
       for (const defer of [false, true]) {
         const filingArgs = defer
@@ -401,7 +403,7 @@ describe('Track 22D full-review sections and run state', () => {
       const shellArgs = args.map((value) => value.startsWith('Description:') ? `Description: ${description}` : value);
       let argument = 0;
       const shell = command!.body
-        .replace('"<repo-root>"', shellQuote(repo))
+        .replace("'<repo-root>'", shellQuote(repo))
         .replace(/^ *--(?:tag|title|field) '[^'\n]+'(?: \\)?$/gm, (line) => {
           const [option, value] = shellArgs.slice(argument, argument + 2);
           argument += 2;

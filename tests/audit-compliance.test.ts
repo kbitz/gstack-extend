@@ -845,7 +845,7 @@ function filingOptions(skill: string) {
   for (const fence of section.matchAll(/^```bash\n([\s\S]*?)^```/gm)) {
     const body = fence[1]!;
     const base = start + fence.index + '```bash\n'.length;
-    if (/^"\$_EXTEND_ROOT\/bin\/todo-file" "<repo-root>" \\$/m.test(body)) {
+    if (/^"\$_EXTEND_ROOT\/bin\/todo-file" '<repo-root>' \\$/m.test(body)) {
       for (const field of body.matchAll(/^ *--field '([^:'\n]+): /gm)) {
         fields.push({ name: field[1]!, index: base + field.index });
       }

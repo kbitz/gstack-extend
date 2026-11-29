@@ -2016,15 +2016,15 @@ describe('review-and-prep behavior-changing repair review and repair-cycles=ligh
 test('review-and-prep assigns one named intake file per new record', () => {
   const scope = skillSection(coreText('review-and-prep'), '### Establish the approved implementation scope').replace(/\s+/g, ' ');
   expect(scope).toContain('After `_EXTEND_ROOT=…`, call');
-  expect(scope).toContain('"$_EXTEND_ROOT/bin/todo-file" "<repo-root>"');
+  expect(scope).toContain(`"$_EXTEND_ROOT/bin/todo-file" '<repo-root>'`);
   expect(scope).toContain("with `--tag '[review]'`, `--title` and `--field` (Description and Evidence).");
   expect(scope).toContain('Pass single-line, control-free literal argv.');
   expect(scope).toContain('Pass `--developer-words` verbatim only for explicit developer deferrals.');
   expect(scope).toContain('The helper writes ID first and defaults to `Filed by: worker`.');
-  expect(scope).toContain('Save `FILED <id> docs/todos/<id>.md` for retries. Commit only that path.');
+  expect(scope).toContain('Save `FILED <id> docs/todos/<id>.md`.');
   expect(scope).toContain('`--option=value` for leading `-`');
   expect(scope).toContain('Omit `ID`, `Deferred by` and `Filed by` fields.');
-  expect(scope).toContain('unstage only paths staged for this filing and verify they are unstaged. Keep the item pending.');
+  expect(scope).toContain('On failure roll back intake staging, report the error and keep the item pending.');
   expect(scope).toContain('Verify completion separately.');
   const repairs = REF_REPAIR_GAPS.replace(/\s+/g, ' ');
   expect(scope + repairs).not.toContain('bin/roadmap-id" mint');
@@ -2102,7 +2102,7 @@ describe('review-and-prep test-gaps=record', () => {
         { section: blocking, title: 'Base issue', keys: ['Base issue', 'Description', 'Evidence', 'Upstream severity', 'Found in', 'Context', 'Effort'] },
       ];
       for (const { section, title, keys } of cases) {
-        const fence = section.match(/```bash\n("\$_EXTEND_ROOT\/bin\/todo-file" "<repo-root>"[\s\S]*?)\n```/)![1]!;
+        const fence = section.match(/```bash\n("\$_EXTEND_ROOT\/bin\/todo-file" '<repo-root>'[\s\S]*?)\n```/)![1]!;
         expect(fence).not.toContain('--developer-words');
         expect(Array.from(fence.matchAll(/--field '([^:]+):/g), match => match[1])).toEqual(keys);
         const args = [...fence.matchAll(/^\s*(--[\w-]+) '([^']+)'(?: \\)?$/gm)].flatMap(([, flag, value]) => [

@@ -15,11 +15,12 @@ bugs.
 
 Before offering choices, reconcile any pending filing for the bug. Check
 `<SESSION_DIR>/intake/bug-<N>.txt` and its `Intake:` path in `parked-bugs.md`.
-Use either path and require agreement if both exist. Verify the path names
-a regular canonical record for the bug under real `docs/todos/` in this
-worktree. Retry its commit or verify the unchanged record in HEAD. On
-confirmation mark `DEFERRED_TO_TODOS` and move on. Keep unresolved cases
-parked. A known refusal with no file is retryable.
+Use either path and require agreement if both exist. Require real directories
+named exactly `docs/` and `docs/todos/` in the bound worktree and a regular
+canonical record matching the bug. Retry the commit or verify the unchanged
+record in HEAD. On confirmation mark `DEFERRED_TO_TODOS` and move on.
+Keep unresolved cases parked and skip their choices. A known no-write refusal
+is retryable after clearing that attempt's empty receipt.
 
 Behavior for each option:
 - **Fix now** — blocks upcoming groups or relates to current area.
@@ -75,12 +76,12 @@ Behavior for each option:
      only after agent verification and a passing human retest. A linked item's
      failed attempt stays; only a human retest of its own criteria can pass it.
 - **Send to TODOS.md** — cross-branch bug, fix on another branch later.
-  Use the preamble's `_EXTEND_ROOT=…` line in each fresh shell. Redirect
-  helper stdout to that private per-bug receipt. File only if no prior
-  filing is pending:
+  Use the preamble's `_EXTEND_ROOT=…` line in each fresh shell. Create the
+  private `<SESSION_DIR>/intake/` directory before redirecting helper stdout
+  to the per-bug receipt. File only if no prior filing is pending:
 
   ```bash
-  "$_EXTEND_ROOT/bin/todo-file" "<repo-root>" \
+  "$_EXTEND_ROOT/bin/todo-file" '<repo-root>' \
     --tag '[pair-review:group=<group-slug>,item=<item-index>]' \
     --title '<Bug title>' \
     --field 'Symptom: <Symptom field from parked-bugs.md>' \
@@ -113,7 +114,7 @@ Behavior for each option:
   they clicked that option. Omit `--developer-words` only if there was no
   explicit developer deferral. The helper then records `Filed by: worker`.
 
-  Read `FILED <id> docs/todos/<id>.md` from stdout. On a non-zero exit, report
+  Read `FILED <id> docs/todos/<id>.md` from the receipt. On a non-zero exit, report
   the refusal and keep the bug parked. Do not mark `DEFERRED_TO_TODOS` or write
   a hand-rolled `TODOS.md` fallback. Leave classification into Groups or Tracks
   to /roadmap triage.
@@ -156,10 +157,11 @@ pending filings using the per-bug receipt and `parked-bugs.md`.
 Behavior for each option:
 - **Fix now** — apply the Prepare-the-item safety rules throughout this parked-bug flow; checkpoint, reproduce per the bug's `Repro:` before fixing (a bug that does not reproduce is recorded as not reproduced and is not fixed), agent implements fix, commit, rebuild, verify after the rebuild, record both steps in the bug's `parked-bugs.md` entry, ask the user to verify only a verified fix, mark FIXED only after a passing human retest. Unavailable observation is not non-reproduction: keep the bug parked with its reason and any linked FAILED item unchanged.
 - **Send to TODOS.md** — cross-branch. Follow the group completion rules for
-  the preamble line and per-bug receipt. File only if no pending record exists:
+  the preamble line, directory creation and per-bug receipt. File only if
+  no pending record exists:
 
   ```bash
-  "$_EXTEND_ROOT/bin/todo-file" "<repo-root>" \
+  "$_EXTEND_ROOT/bin/todo-file" '<repo-root>' \
     --tag '[pair-review:group=<group-slug>,item=<item-index>]' \
     --title '<Bug title>' \
     --field 'Symptom: <Symptom field from parked-bugs.md>' \
@@ -185,8 +187,9 @@ Behavior for each option:
   Omit `--developer-words` only if there was no explicit developer deferral.
   On a non-zero exit, report the refusal, keep the bug parked, and skip
   `DEFERRED_TO_TODOS` and any hand-rolled `TODOS.md` fallback. On success,
-  use `FILED <id> docs/todos/<id>.md` and follow the separate pathspec commit
-  above before updating `DEFERRED_TO_TODOS`.
+  read `FILED <id> docs/todos/<id>.md` from the receipt. Follow the full group
+  completion sequence for recording `Intake:`, committing the path, isolating
+  residual staging and verifying HEAD before updating `DEFERRED_TO_TODOS`.
 - **Skip** — not worth fixing now, mark SKIPPED
 
 If a fix fails (build error), use the existing deploy error handling: present the

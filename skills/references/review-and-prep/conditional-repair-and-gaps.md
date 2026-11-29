@@ -68,7 +68,7 @@ implementation scope**. Omit `--developer-words` for auto-chosen deferrals,
 test gaps and base-only findings. The helper records `- **Filed by:** worker`.
 
 ```bash
-"$_EXTEND_ROOT/bin/todo-file" "<repo-root>" \
+"$_EXTEND_ROOT/bin/todo-file" '<repo-root>' \
   --tag '[review:files=<a.ts|b.ts>]' \
   --title 'Test gap: <short title>' \
   --field 'Test gap: no demonstrated defect; filed under `test-gaps=record`' \
@@ -81,12 +81,14 @@ test gaps and base-only findings. The helper records `- **Filed by:** worker`.
   --field 'Effort: ? (user triages in /roadmap)'
 ```
 
-Save helper stdout as `intake/<fingerprint-sha256>.txt` in private evidence. Verify its
+Create private evidence's `intake/` directory first. Save helper stdout as
+`intake/<fingerprint-sha256>.txt`. Verify its
 `FILED <id> docs/todos/<id>.md` line. On re-entry, verify that receipt and
 record before considering another filing. Commit only verified session-owned
 pending intake paths with explicit pathspecs. On a non-zero exit, report it,
 keep `todos=pending` and unstage only paths staged by this intake attempt.
-Verify they are unstaged before continuing. Keep an unowned match pending.
+Verify they are unstaged before continuing. Clear an empty receipt only
+after a confirmed no-write refusal. Keep unowned matches pending.
 Set `todos=<path and heading>` only for a matching record verified in HEAD,
 including a deduped legacy entry. Write the entries after
 the coverage audit and before the documentation audit. On a cap stop, write
@@ -157,7 +159,7 @@ Use `--tag '[review]'` when a path cannot form a `files=` value. Omit
 `--developer-words` (`Filed by: worker`).
 
 ```bash
-"$_EXTEND_ROOT/bin/todo-file" "<repo-root>" \
+"$_EXTEND_ROOT/bin/todo-file" '<repo-root>' \
   --tag '[review:files=<a.ts|b.ts>]' \
   --title 'Base issue: <short title>' \
   --field 'Base issue: present at merge base `<sha>`; filed under `blocking=shown`' \
