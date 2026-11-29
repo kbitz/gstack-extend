@@ -81,11 +81,12 @@ test gaps and base-only findings. The helper records `- **Filed by:** worker`.
   --field 'Effort: ? (user triages in /roadmap)'
 ```
 
-Save helper stdout in private evidence keyed by the finding. Verify its
+Save helper stdout as `intake/<fingerprint-sha256>.txt` in private evidence. Verify its
 `FILED <id> docs/todos/<id>.md` line. On re-entry, verify that receipt and
 record before considering another filing. Commit only verified session-owned
-pending intake paths with explicit pathspecs. On a non-zero exit, surface the
-error and keep `todos=pending`. Keep an unowned uncommitted match pending.
+pending intake paths with explicit pathspecs. On a non-zero exit, report it,
+keep `todos=pending` and unstage only paths staged by this intake attempt.
+Verify they are unstaged before continuing. Keep an unowned match pending.
 Set `todos=<path and heading>` only for a matching record verified in HEAD,
 including a deduped legacy entry. Write the entries after
 the coverage audit and before the documentation audit. On a cap stop, write

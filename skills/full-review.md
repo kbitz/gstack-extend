@@ -593,15 +593,16 @@ Present via AskUserQuestion:
 Offer a follow-up AskUserQuestion asking which severity the cluster should be
 written with (critical / necessary / nice-to-have). Edge-case is not an option —
 those are dropped at source before clustering. Update the cluster's severity
-before persistence.
+before persistence, then follow On Approve.
 
 ### On Approve
 
 Mark all findings in this cluster for persistence. Update the cluster's triage
 decision to `approved` in `<SESSION_DIR>/clusters.md`. If the developer explicitly
-gave words to defer an approved item into the backlog or keep it there, record
-those verbatim with the applicable findings in `clusters.md`. Update
-`session.yaml` triage counts.
+gave words to defer or keep an approved item, save the exact text in
+`<SESSION_DIR>/developer-deferrals.json` keyed by cluster and finding numbers.
+Populate that file only from developer responses. Ask for single-line wording
+if needed. Update `session.yaml` triage counts.
 
 ### On Reject
 
@@ -642,11 +643,11 @@ with DONE_WITH_CONCERNS.
 Read regular canonical `docs/todos/wi-*.md` records and `## Unprocessed` in any
 existing `docs/TODOS.md` or `TODOS.md`.
 
-Read this session's filing receipts before dedupe. Match each recorded path
-and record to its approved finding. Count an unchanged record already in
-HEAD as committed. Queue a verified session-owned uncommitted record for
-Step 4. Keep missing, mismatched or unowned uncommitted matches pending and
-report them with DONE_WITH_CONCERNS; leave their files and staging alone.
+Before dedupe, read `<SESSION_DIR>/intake/<cluster>-<finding>.txt` receipts
+keyed by one-based positions in `clusters.md`. Match each `FILED` path and
+record to its approved finding. Count an unchanged record in HEAD as committed.
+Queue verified session-owned uncommitted records for Step 4. Report missing,
+mismatched or unowned uncommitted matches as pending with DONE_WITH_CONCERNS.
 
 ### Step 3: Write approved findings
 
@@ -666,12 +667,13 @@ File only approved findings without a receipt or pending match:
 ```
 
 Pass substitutions as literal argv elements, never as shell source. Keep them
-single-line and control-free. Use `--option=value` for option-like values.
+single-line and control-free. In Bash, single-quote each substituted argument
+and encode any embedded apostrophe as `'\''`. Use `--option=value` for option-like values.
 For Evidence, use actual inspection or replay details. If there is no replay
 evidence, cite the reported location and say no reproduction was recorded.
 Omit `--developer-words` by default (`Filed by: worker`),
 including on bare cluster approvals. Pass `--developer-words '<verbatim words>'`
-only when the developer explicitly gave deferral or keep words in triage.
+only from that finding's explicit triage record in `developer-deferrals.json`.
 The helper writes ID and provenance. Never pass `ID`, `Deferred by` or `Filed by`
 as a `--field` key.
 
@@ -709,8 +711,8 @@ the quoted cluster theme. Compare that theme and `**Found in:**` against the
 verbatim values in `clusters.md`, so a resumed run, including one an older version
 interrupted, matches even when it words the title differently.
 
-Capture helper stdout in a private session receipt keyed by the approved
-finding's position in `clusters.md`. On success, validate its
+Redirect helper stdout to the private per-finding receipt from Step 2.
+On success, validate its
 `FILED <id> docs/todos/<id>.md` line before staging. On failure, surface
 the error and mark the finding unfiled with DONE_WITH_CONCERNS. Continue
 with remaining findings. Never fall back to a hand-written `TODOS.md` entry.
@@ -733,7 +735,8 @@ fi
 ```
 
 If Git reports nothing to commit, continue only after confirming the records
-are already committed. Keep receipts available for retries.
+are already committed. Keep receipts available for retries. After Phase 6,
+use its exact recovery commands for a failed commit.
 Any other staging or commit failure makes the run DONE_WITH_CONCERNS. Phase 6 Step 2 gives the exact recovery: `git -C <repo root> add -- <paths>` and `git -C <repo root> commit -m "<message>" -- <paths>`.
 The captured `$_OUT` surfaces any real failure (pre-commit hook reject, missing
 `user.email`, detached HEAD, etc.) instead of swallowing it silently.
@@ -921,7 +924,7 @@ outcomes to the session-level enum at session-done. Rollup rule, first match win
 
 - **NEEDS_CONTEXT** — on resume, `session.yaml` exists but is malformed (including a session at `clusters_complete` or later, not BLOCKED, with no `clusters_total`), or a phase is about to run without its input (`raw-findings.md` for Phase 2, `clusters.md` for Phases 3-5, and `clusters.md` for Phase 6 when `clusters_total` is above 0 and the status is not BLOCKED). Phase 6 does not run and nothing is marked complete. Show the GSTACK REVIEW REPORT table in chat only. The escalation RECOMMENDATION reads "Run /full-review and choose Start fresh. The old files move to an archive; nothing is deleted." A missing `session.yaml` keeps "No active review session".
 - **BLOCKED** — the run stopped before synthesis (Stop at an agent-failure prompt, or all three agents still failed after 3 retries).
-- **DONE_WITH_CONCERNS** — the run finished with one or two failed agents (named), a deferred cluster, `(unstructured)` output, an intake filing or staging failure, or a commit failure other than nothing to commit.
+- **DONE_WITH_CONCERNS** — the run finished with one or two failed agents (named), a deferred cluster, `(unstructured)` output, an invalid intake path, a pending intake match, or an intake filing, staging or commit failure. A confirmed already-committed record satisfies the nothing-to-commit case.
 - **DONE** — all three agents completed with structured output and the run finished with approved findings written, zero clusters, or every cluster rejected.
 
 <!-- SHARED:escalation-opener -->

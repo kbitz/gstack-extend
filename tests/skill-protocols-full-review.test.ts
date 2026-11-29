@@ -240,7 +240,7 @@ const TODOS_CLAUSES: Clause[] = [
   {
     id: 'phase 5: interrupted intake commit rejoins its own finding',
     heading: '### Step 2: Read existing content',
-    text: "Read this session's filing receipts before dedupe. Match each recorded path and record to its approved finding. Count an unchanged record already in HEAD as committed. Queue a verified session-owned uncommitted record for Step 4.",
+    text: 'Before dedupe, read `<SESSION_DIR>/intake/<cluster>-<finding>.txt` receipts keyed by one-based positions in `clusters.md`. Match each `FILED` path and record to its approved finding. Count an unchanged record in HEAD as committed. Queue verified session-owned uncommitted records for Step 4.',
   },
   {
     id: 'phase 5: skip entries matching Found in and theme',
@@ -260,7 +260,7 @@ const TODOS_CLAUSES: Clause[] = [
   {
     id: 'phase 5: explicit developer deferral or keep words only',
     heading: '### Step 3: Write approved findings',
-    text: "Omit `--developer-words` by default (`Filed by: worker`), including on bare cluster approvals. Pass `--developer-words '<verbatim words>'` only when the developer explicitly gave deferral or keep words in triage.",
+    text: "Omit `--developer-words` by default (`Filed by: worker`), including on bare cluster approvals. Pass `--developer-words '<verbatim words>'` only from that finding's explicit triage record in `developer-deferrals.json`.",
   },
   {
     id: 'phase 5: single-line option values and reserved keys',
@@ -329,7 +329,7 @@ const ROLLUP_DEFINITIONS: Array<[string, string]> = [
   ],
   [
     'DONE_WITH_CONCERNS',
-    'the run finished with one or two failed agents (named), a deferred cluster, `(unstructured)` output, an intake filing or staging failure, or a commit failure other than nothing to commit.',
+    'the run finished with one or two failed agents (named), a deferred cluster, `(unstructured)` output, an invalid intake path, a pending intake match, or an intake filing, staging or commit failure. A confirmed already-committed record satisfies the nothing-to-commit case.',
   ],
   [
     'DONE',
@@ -352,6 +352,8 @@ describe('Track 22D full-review sections and run state', () => {
     ]);
     expect(command!.body).not.toContain('--developer-words');
     expect(flatProse(step)).toContain('Pass substitutions as literal argv elements, never as shell source.');
+    const apostrophe = "'\\''";
+    expect(flatProse(step)).toContain(`encode any embedded apostrophe as \`${apostrophe}\``);
     const fileTag = fences.flatMap(({ body }) => [...body.matchAll(/^--tag '(\[full-review:<severity>,files=<path>\])'$/gm)])[0]?.[1];
     expect(fileTag).toBeDefined();
 
@@ -393,6 +395,29 @@ describe('Track 22D full-review sections and run state', () => {
           expect(record).not.toContain('- **Filed by:**');
         }
       }
+
+      const shellQuote = (value: string) => `'${value.replaceAll("'", apostrophe)}'`;
+      const description = "Preserve the owner's $5 example.";
+      const shellArgs = args.map((value) => value.startsWith('Description:') ? `Description: ${description}` : value);
+      let argument = 0;
+      const shell = command!.body
+        .replace('"<repo-root>"', shellQuote(repo))
+        .replace(/^ *--(?:tag|title|field) '[^'\n]+'(?: \\)?$/gm, (line) => {
+          const [option, value] = shellArgs.slice(argument, argument + 2);
+          argument += 2;
+          return `  ${option} ${shellQuote(value!)}${line.endsWith('\\') ? ' \\' : ''}`;
+        });
+      expect(argument).toBe(shellArgs.length);
+      const bash = Bun.spawnSync(['bash', '-ec', `${shell.trimEnd()} --developer-words ${shellQuote(developerWords)}`], {
+        cwd: repo,
+        env: { ...GIT_ENV, _EXTEND_ROOT: ROOT },
+      });
+      expect(bash.exitCode, bash.stderr.toString()).toBe(0);
+      const filed = /^FILED (wi-[0-9a-f]{4,8}) (docs\/todos\/\1\.md)\n$/.exec(bash.stdout.toString());
+      expect(filed).not.toBeNull();
+      const record = readFileSync(join(repo, filed![2]!), 'utf8');
+      expect(record).toContain(`- **Description:** ${description}\n`);
+      expect(record.match(/^- \*\*Deferred by:\*\* developer, \d{4}-\d{2}-\d{2}: "(.*)"$/m)?.[1]).toBe(developerWords);
     } finally {
       rmSync(temp, { recursive: true, force: true });
     }

@@ -13,6 +13,14 @@ bug via AskUserQuestion:
 Group that surfaced the bug. Use "Send to TODOS.md" for genuinely cross-branch
 bugs.
 
+Before offering choices, reconcile any pending filing for the bug. Check
+`<SESSION_DIR>/intake/bug-<N>.txt` and its `Intake:` path in `parked-bugs.md`.
+Use either path and require agreement if both exist. Verify the path names
+a regular canonical record for the bug under real `docs/todos/` in this
+worktree. Retry its commit or verify the unchanged record in HEAD. On
+confirmation mark `DEFERRED_TO_TODOS` and move on. Keep unresolved cases
+parked. A known refusal with no file is retryable.
+
 Behavior for each option:
 - **Fix now** — blocks upcoming groups or relates to current area.
   Apply the Prepare-the-item safety rules throughout this parked-bug flow.
@@ -67,12 +75,9 @@ Behavior for each option:
      only after agent verification and a passing human retest. A linked item's
      failed attempt stays; only a human retest of its own criteria can pass it.
 - **Send to TODOS.md** — cross-branch bug, fix on another branch later.
-  Use the preamble's `_EXTEND_ROOT=…` line in each fresh shell. Save helper
-  stdout directly in a private session receipt keyed by the parked bug number.
-  Before filing, check that receipt. Verify its path is a regular canonical
-  record under real `docs/todos/` in this worktree and matches this bug.
-  Retry its commit or verify that HEAD already has the unchanged record.
-  Do not refile. If verification fails, report it and keep the bug parked.
+  Use the preamble's `_EXTEND_ROOT=…` line in each fresh shell. Redirect
+  helper stdout to that private per-bug receipt. File only if no prior
+  filing is pending:
 
   ```bash
   "$_EXTEND_ROOT/bin/todo-file" "<repo-root>" \
@@ -98,8 +103,9 @@ Behavior for each option:
   it was parked before testing. Neither promises Roadmap Group routing.
 
   Pass substitutions as literal argv elements, never as shell source. Keep
-  values single-line and control-free. Keep Repro steps in order and use the
-  observed Symptom as Evidence when there is no separate agent evidence.
+  values single-line and control-free. In Bash, single-quote each substituted
+  argument and encode any embedded apostrophe as `'\''`. Keep Repro steps in
+  order and use the observed Symptom as Evidence when no other evidence exists.
   Use `--option=value` for option-like values.
   The helper supplies ID and filer provenance. Never pass `ID`, `Deferred by`,
   or `Filed by` as `--field` keys.
@@ -112,13 +118,14 @@ Behavior for each option:
   a hand-rolled `TODOS.md` fallback. Leave classification into Groups or Tracks
   to /roadmap triage.
 
-  Persist the verified filed path on the bug's entry in `parked-bugs.md` before
-  staging. Stage and commit only that path from the repository root:
+  Persist the verified path as `Intake:` on the bug's entry in `parked-bugs.md`
+  before staging. Use the validated ID in the commit subject. Stage and
+  commit only that path from the repository root:
 
   ```bash
   git add -- "docs/todos/<id>.md" || exit 1
   _RC=0
-  _OUT=$(git commit -m 'chore: file parked bug (<description>)' -- "docs/todos/<id>.md" 2>&1) || _RC=$?
+  _OUT=$(git commit -m 'chore: file parked bug (<id>)' -- "docs/todos/<id>.md" 2>&1) || _RC=$?
   if [ "$_RC" -ne 0 ]; then
     printf '%s\n' "$_OUT" >&2
     git restore --staged -- "docs/todos/<id>.md"
@@ -142,6 +149,9 @@ triage):
 
 - Question: "[Receipt from prior action if any]\n\n**Parked bug #N:** [Bug title]\n[Symptom from parked-bugs.md, one line]\nNoticed during: [group], item [item]\n\nRecommendation: [agent's classification]\n\n**Deferring this bug keeps it in the roadmap's closure debt for [group]. Fix now if it's on-branch or blocks the current Group's ship.**"
 - Options: ["Fix now (recommended for on-branch bugs)", "Send to TODOS.md", "Skip"]
+
+Before offering choices, apply the group completion rules for reconciling
+pending filings using the per-bug receipt and `parked-bugs.md`.
 
 Behavior for each option:
 - **Fix now** — apply the Prepare-the-item safety rules throughout this parked-bug flow; checkpoint, reproduce per the bug's `Repro:` before fixing (a bug that does not reproduce is recorded as not reproduced and is not fixed), agent implements fix, commit, rebuild, verify after the rebuild, record both steps in the bug's `parked-bugs.md` entry, ask the user to verify only a verified fix, mark FIXED only after a passing human retest. Unavailable observation is not non-reproduction: keep the bug parked with its reason and any linked FAILED item unchanged.

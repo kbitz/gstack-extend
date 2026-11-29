@@ -487,24 +487,23 @@ before requiring a fix. Severity and speculative scale alone do not enlarge
 scope. Required tests, security and data-protection defects in the reviewed
 change, and already-approved obligations remain binding; a spec cannot silently
 waive them. File unrelated work with evidence, a reason to wait and a revisit trigger.
-After `_EXTEND_ROOT=…`, use `"$_EXTEND_ROOT/bin/todo-file" "<repo-root>"` with
-`--tag '[review]'`, `--title` and `--field` (Description and Evidence; see `--help`).
-Pass control-free, single-line values as literal argv, never shell source.
-Use `--option=value` for leading `-`.
-Pass verbatim `--developer-words` only on explicit developer deferrals here.
-The helper writes ID first and provenance (`Filed by: worker` by default).
-Never pass `ID`, `Deferred by` or `Filed by` via `--field`. On
-`FILED <id> docs/todos/<id>.md`, save the receipt and commit only that path.
-Verify and reuse the receipt on retry. Report failures and keep the item pending.
+After `_EXTEND_ROOT=…`, call `"$_EXTEND_ROOT/bin/todo-file" "<repo-root>"`
+with `--tag '[review]'`, `--title` and `--field` (Description and Evidence).
+Pass single-line, control-free literal argv. In Bash, single-quote arguments
+and encode apostrophes as `'\''`. Use `--option=value` for leading `-`.
+Pass `--developer-words` verbatim only for explicit developer deferrals.
+The helper writes ID first and defaults to `Filed by: worker`. Omit `ID`,
+`Deferred by` and `Filed by` fields. Save `FILED <id> docs/todos/<id>.md`
+for retries. Commit only that path. On failure, report it, unstage only paths
+staged for this filing and verify they are unstaged. Keep the item pending.
 Record the SPEC release-policy path and checkpoint evidence in the PR receipt,
 not the handoff. Leave version selection to release.
 
 Find the approved plan in session references, project records, then `/review`
 discovery. Read it in full with accepted revisions and criteria. Record its
-path or durable link, SHA-256 and approval evidence. Approval sets scope.
-If a known plan is missing, unreadable, ambiguous or awaiting a decision,
-keep preparation incomplete and ask for the missing input. Never substitute
-commit messages for a known plan.
+path or durable link, SHA-256 and approval evidence. Verify completion separately.
+If the plan is missing, unreadable, ambiguous or awaiting a decision, hold
+and ask for the missing input. Never infer a known plan from commits.
 
 When no plan was ever created, use the agreed user task and acceptance criteria
 as the scope source. Capture that scope verbatim or as an accurate, complete
@@ -1050,7 +1049,7 @@ anchor changed (<which>)`, let the review and the coverage audit write tests as
 today, and edit no upstream file. A policy without the value records nothing
 here.
 
-Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-repair-and-gaps --expect 12bba5044829ede7` before recording unproven test gaps when `test-gaps: active` under `test-gaps=record`.
+Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-repair-and-gaps --expect 5b8c86db3ab82e2d` before recording unproven test gaps when `test-gaps: active` under `test-gaps=record`.
 
 ### Give review parts the settled decisions
 
@@ -1137,7 +1136,7 @@ the value records nothing here.
 
 Safety findings keep today's handling. When `blocking: active`, a non-safety finding blocks only if the host shows it on the reviewed candidate and it does not reproduce on the same reachable path at base. A finding from an attacker part needs the host's own showing attempt.
 
-Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-repair-and-gaps --expect 12bba5044829ede7` before evaluating shown findings when the review policy carries `blocking=shown`.
+Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-repair-and-gaps --expect 5b8c86db3ab82e2d` before evaluating shown findings when the review policy carries `blocking=shown`.
 
 ### Record cycle 1's full-review baseline
 

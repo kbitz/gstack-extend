@@ -1047,11 +1047,13 @@ describe('Track 23D routing, archive callers and tag clauses', () => {
     expect(pairSkill).toContain('filed via bin/todo-file under docs/todos/<id>.md');
     const commit = extractFences(groupTriage).find(f => f.body.includes('chore: file parked bug'))?.body;
     expect(commit).toContain('git add -- "docs/todos/<id>.md"');
-    expect(commit).toContain("_OUT=$(git commit -m 'chore: file parked bug (<description>)' -- \"docs/todos/<id>.md\" 2>&1) || _RC=$?");
+    expect(commit).toContain("_OUT=$(git commit -m 'chore: file parked bug (<id>)' -- \"docs/todos/<id>.md\" 2>&1) || _RC=$?");
     expect(commit).toContain('git restore --staged -- "docs/todos/<id>.md"');
     expect(commit).toContain('exit "$_RC"');
-    expect(flatProse(groupTriage)).toContain('Before filing, check that receipt.');
-    expect(flatProse(groupTriage)).toContain('Persist the verified filed path on the bug\'s entry in `parked-bugs.md` before staging.');
+    expect(flatProse(groupTriage)).toContain('Before offering choices, reconcile any pending filing for the bug.');
+    expect(flatProse(groupTriage)).toContain('Persist the verified path as `Intake:` on the bug\'s entry in `parked-bugs.md` before staging.');
+    expect(flatProse(groupTriage)).toContain('`<SESSION_DIR>/intake/bug-<N>.txt`');
+    expect(flatProse(groupTriage)).toContain('A known refusal with no file is retryable.');
     expect(flatProse(groupTriage)).toContain('Pass substitutions as literal argv elements, never as shell source.');
   }, TIMEOUT_23D);
 
