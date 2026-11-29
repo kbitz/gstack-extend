@@ -27,10 +27,11 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { RECEIPT_KEYS } from '../src/review-delegate/delegate.ts';
 import { composeGreptileValue, evalGrammar, FIELD_FMT, getActiveBinding, makeCtx, renderBlock, renderComment, renderDelegationPolicyLine, renderDisclosures, renderFinal, renderStageHandoffLine } from '../src/review-state/render.ts';
 import { ENUMS, validateStoredState, type ReviewRunState } from '../src/review-state/state.ts';
+import { GIT_ENV as FIXTURE_GIT_ENV } from './helpers/fixture-repo.ts';
 import { referenceText } from './helpers/skill-protocols.ts';
 
 const ROOT = join(import.meta.dir, '..');
@@ -4358,9 +4359,7 @@ describe('Track 110D verified external-gate base merge', () => {
   const localCommands = [...REF.matchAll(/`([^`\n]+)`/g)].map((match) => match[1]!);
   const BASE_REF = 'refs/heads/main';
   const GIT_ENV = {
-    ...process.env,
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: '/dev/null',
+    ...FIXTURE_GIT_ENV,
     GIT_AUTHOR_NAME: 'Handoff fixture',
     GIT_AUTHOR_EMAIL: 'handoff@example.test',
     GIT_COMMITTER_NAME: 'Handoff fixture',
@@ -4615,7 +4614,7 @@ describe('Track 110D verified external-gate base merge', () => {
         throw new Error(`dirty-tree ${labels.length} ${extractPaths(labels.map((entry) => entry.slice(3)))}`);
       }
       const mergeHead = checks('dirty-tree', producerCommand('git rev-parse --git-path MERGE_HEAD')).toString().trimEnd();
-      if (existsSync(join(cwd, mergeHead))) throw new Error('dirty-tree 0 MERGE_HEAD');
+      if (existsSync(resolve(cwd, mergeHead))) throw new Error('dirty-tree 0 MERGE_HEAD');
       const head = checks('merge-head', producerCommand('git rev-parse HEAD')).toString().trimEnd();
       if (head !== claim.merge) throw new Error(`merge-head live=${head}`);
       const tree = checks('merge-head', producerCommand('git rev-parse <merge>^{tree}'), { merge: claim.merge }).toString().trimEnd();
