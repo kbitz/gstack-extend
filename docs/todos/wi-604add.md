@@ -1,0 +1,12 @@
+### [review:files=skills/docs-ship.md|docs/docs-ship.md|tests/docs-ship.test.ts] Test gap: Pin the source of supplied-command outcome detail
+- **ID:** wi-604add
+- **Filed by:** worker
+- **Test gap:** no demonstrated defect. Filed under `test-gaps=record`.
+- **Description:** The suite checks separate output capture without testing which detail wins for a write error, stderr, stdout or empty output.
+- **Hypothesis (untested):** Cover detail precedence with distinct synthetic values, including the merged-head mismatch rule.
+- **Upstream severity:** INFORMATIONAL
+- **Found in:** skills/docs-ship.md:247
+- **Evidence:** The coverage audit inspected the repaired candidate at `67f2a87`. The focused protocol and contract suites passed.
+- **Context:** Filed by `/review-and-prep` on `mmm/b387e88a` on 2026-11-29.
+- **Revisit when:** A Track touches the affected skill, contract or tests.
+- **Effort:** ? (user triages in `/roadmap`)
