@@ -17,7 +17,8 @@ Before offering choices, reconcile any pending filing for the bug. Check
 `<SESSION_DIR>/intake/bug-<N>.txt` and its `Intake:` path in `parked-bugs.md`.
 Use either path and require agreement if both exist. Require real directories
 named exactly `docs/` and `docs/todos/` in the bound worktree and a regular
-canonical record matching the bug. Retry via the isolated commit and rollback
+canonical record matching the bug. Hold a changed HEAD record or any
+pre-existing staging on the path. Retry via the isolated commit and rollback
 under Send to TODOS.md, or verify the unchanged
 record in HEAD. On confirmation mark `DEFERRED_TO_TODOS`, refresh the parked counts and move on.
 Keep unresolved cases parked and skip their choices. A known no-write refusal
@@ -78,8 +79,9 @@ Behavior for each option:
      failed attempt stays; only a human retest of its own criteria can pass it.
 - **Send to TODOS.md** — cross-branch bug, fix on another branch later.
   Use the preamble's `_EXTEND_ROOT=…` line in each fresh shell. Create the
-  private `<SESSION_DIR>/intake/` directory before redirecting helper stdout
-  to the per-bug receipt. File only if no prior filing is pending:
+  private `<SESSION_DIR>/intake/` directory and persist the filing decision
+  and exact words on the bug before invoking the helper. Redirect stdout
+  exclusively to the receipt. Reuse that decision on confirmed no-write retry:
 
   ```bash
   "$_EXTEND_ROOT/bin/todo-file" '<repo-root>' \

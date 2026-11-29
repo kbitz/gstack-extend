@@ -7,5 +7,5 @@
 - **Upstream severity:** INFORMATIONAL
 - **Found in:** skills/full-review.md:643
 - **Evidence:** The review ran a native rejected-commit fixture and verified shell provenance. Protocol tests check the session receipts and dedupe rules in source. No remaining failure was demonstrated for the healthy multi-finding re-entry scenario.
-- **Context:** Filed by /review-and-prep during Track 109A before draft publication. Revisit when the receipt-based triage paths next change.
+- **Context:** Filed by /review-and-prep on https://github.com/kbitz/gstack-extend/pull/337 at d1d98b9 (2026-11-29). Revisit when the receipt-based triage paths next change.
 - **Effort:** ? (user triages in /roadmap)

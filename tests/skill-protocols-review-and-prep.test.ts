@@ -2023,13 +2023,13 @@ test('review-and-prep assigns one named intake file per new record', () => {
   expect(scope).toContain('The helper owns ID and provenance fields and defaults to `Filed by: worker`.');
   expect(scope).toContain('Bind each scope item to a private `intake/scope-<n>.txt` in evidence before filing.');
   expect(scope).toContain('`--option=value` for leading `-`');
-  expect(scope).toContain('Commit only the matching regular `FILED` path under real, exact worktree parents.');
+  expect(scope).toContain('Commit only the matching regular `FILED` path absent from HEAD without user staging, under real, exact parents.');
   expect(scope).toContain('Hold ambiguous receipts. Report failures and unstage only this attempt\'s path.');
   expect(scope).toContain('Verify completion separately.');
   const repairs = REF_REPAIR_GAPS.replace(/\s+/g, ' ');
   expect(scope + repairs).not.toContain('bin/roadmap-id" mint');
   expect(repairs).toContain('Never append machine-generated records to `docs/TODOS.md` or `TODOS.md`.');
-  expect(repairs).toContain('Commit only verified session-owned pending intake paths with explicit pathspecs.');
+  expect(repairs).toContain('Commit only verified session-owned pending intake paths absent from HEAD and free of user staging, with explicit pathspecs.');
   expect(repairs).toContain('Dedupe across canonical intake and `TODOS.md ## Unprocessed` (docs copy first).');
   expect(repairs).toContain('On a non-zero exit, report it, keep `todos=pending` and unstage only paths staged by this intake attempt.');
   expect(repairs).toContain('Set `todos=<path and heading>` only for a matching record verified in HEAD');

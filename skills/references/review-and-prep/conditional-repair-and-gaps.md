@@ -81,11 +81,12 @@ test gaps and base-only findings. The helper records `- **Filed by:** worker`.
   --field 'Effort: ? (user triages in /roadmap)'
 ```
 
-Create private evidence's `intake/` directory first. Redirect helper stdout to
+Create private `intake/` first. Redirect stdout to
 `intake/<fingerprint-sha256>.txt`. Verify its
 `FILED <id> docs/todos/<id>.md` line. On re-entry, verify that receipt and
-record before considering another filing. Commit only verified session-owned
-pending intake paths with explicit pathspecs. On a non-zero exit, report it,
+record before considering another filing. Hold any ambiguous receipt without
+overwriting it. Commit only verified session-owned pending intake paths absent
+from HEAD and free of user staging, with explicit pathspecs. On a non-zero exit, report it,
 keep `todos=pending` and unstage only paths staged by this intake attempt.
 Verify they are unstaged before continuing. Clear an empty receipt only
 after a confirmed no-write refusal. Keep unowned matches pending.

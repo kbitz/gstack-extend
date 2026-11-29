@@ -494,8 +494,9 @@ and encode apostrophes as `'\''`. Use `--option=value` for leading `-`.
 Use verbatim `--developer-words` only for explicit deferrals in this session.
 The helper owns ID and provenance fields and defaults to `Filed by: worker`.
 Bind each scope item to a private `intake/scope-<n>.txt` in evidence before
-filing. Create its parent, reconcile any receipt and redirect stdout there. Commit only the matching regular
-`FILED` path under real, exact worktree parents. Reuse unchanged HEAD records.
+filing. Create its parent, reconcile receipts and redirect stdout exclusively. Commit only the matching regular
+`FILED` path absent from HEAD without user staging, under real, exact parents.
+Reuse unchanged HEAD records. Clear empty receipts only on confirmed no-write.
 Hold ambiguous receipts. Report failures and unstage only this attempt's path.
 Record the SPEC release-policy path and checkpoint evidence in the PR receipt,
 not the handoff. Leave version selection to release.
@@ -1047,7 +1048,7 @@ anchor changed (<which>)`, let the review and the coverage audit write tests as
 today, and edit no upstream file. A policy without the value records nothing
 here.
 
-Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-repair-and-gaps --expect 22dd35110c6a4f93` before recording unproven test gaps when `test-gaps: active` under `test-gaps=record`.
+Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-repair-and-gaps --expect ad6df600cacec618` before recording unproven test gaps when `test-gaps: active` under `test-gaps=record`.
 
 ### Give review parts the settled decisions
 
@@ -1134,7 +1135,7 @@ the value records nothing here.
 
 Safety findings keep today's handling. When `blocking: active`, a non-safety finding blocks only if the host shows it on the reviewed candidate and it does not reproduce on the same reachable path at base. A finding from an attacker part needs the host's own showing attempt.
 
-Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-repair-and-gaps --expect 22dd35110c6a4f93` before evaluating shown findings when the review policy carries `blocking=shown`.
+Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-repair-and-gaps --expect ad6df600cacec618` before evaluating shown findings when the review policy carries `blocking=shown`.
 
 ### Record cycle 1's full-review baseline
 

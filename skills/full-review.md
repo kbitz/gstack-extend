@@ -636,8 +636,7 @@ If no cluster is approved, go to Phase 6.
 Before reading intake, require any existing `docs/` and `docs/todos/` to be
 real directories with exact on-disk names in the bound worktree. Require
 existing legacy inboxes to be regular non-symlink files in that worktree.
-On an invalid path, report it, mark the findings unfiled and go to Phase 6
-with DONE_WITH_CONCERNS.
+On an invalid path, report pending filings in Phase 6 with DONE_WITH_CONCERNS.
 
 ### Step 2: Read existing content
 
@@ -647,7 +646,7 @@ existing `docs/TODOS.md` or `TODOS.md`.
 Before dedupe, read `<SESSION_DIR>/intake/<cluster>-<finding>.txt` receipts
 keyed by one-based positions in `clusters.md`. Match each `FILED` path and
 record to its approved finding. Count an unchanged record in HEAD as committed.
-Queue verified session-owned uncommitted records for Step 4.
+Queue owned records absent from HEAD without user staging.
 Hold filing with DONE_WITH_CONCERNS if saved developer words are unreadable
 or invalid. Report missing,
 mismatched or unowned uncommitted matches as pending with DONE_WITH_CONCERNS.
@@ -709,13 +708,12 @@ session's receipted records. Keep matches pending when findings cannot be paired
 `**Context:**` value as the theme in the current format. For the legacy
 `From /full-review cluster "<theme>" on branch <branch> (<date>).` format, extract
 the quoted cluster theme. Compare that theme and `**Found in:**` against the
-verbatim values in `clusters.md` even when the titles differ. Report pending
-paths for operator reconciliation.
+verbatim values in `clusters.md` even when the titles differ. Report uncommitted legacy or mismatched paths as pending.
 
 Create the private `<SESSION_DIR>/intake/` directory first. Redirect stdout
-to the Step 2 receipt and validate its `FILED <id> docs/todos/<id>.md` line.
+exclusively to the Step 2 receipt and validate its `FILED <id> docs/todos/<id>.md` line.
 Clear an empty receipt only after a confirmed no-write refusal, so it can
-be retried. On failure, report it with DONE_WITH_CONCERNS and continue with
+be retried. On failure, mark pending with DONE_WITH_CONCERNS and continue with
 remaining findings. Never fall back to a hand-written `TODOS.md` entry.
 
 ### Step 4: Commit
@@ -802,15 +800,15 @@ Missing counts:
 
 Update `session.yaml`: keep `triage_complete` for pending approved filings,
 otherwise set `phase: complete`. Set `status: <STATUS>`. For pending filings,
-report the failed paths and offer `/full-review resume` after repair.
+offer `/full-review resume` and stay out of /roadmap.
 
 ### Step 2: Handoff
 
 Present completion summary via AskUserQuestion. The header is "**Full review stopped.**" when the status is BLOCKED, and "**Full review complete.**" otherwise. Name the failed agents for BLOCKED and DONE_WITH_CONCERNS.
 
-- **Question:** "[Action receipt]\n\n**Full review complete.**\n- Status: <STATUS>\n- Report: <SESSION_DIR>/report.md\n- Agents: [N]/3 completed\n- Findings: [N] total, [M] clusters\n- Triage: [A] approved, [R] rejected, [D] deferred\n- Committed under docs/todos/: [N] items ([paths])\n\n[If BLOCKED, header is '**Full review stopped.**' instead, name the failed agents, and show: 'Run /full-review again; the stopped session is archived automatically. If it fails again, the agent errors above are the cause.']\n[If DONE_WITH_CONCERNS, list the concerns, including any failed agents or pending filings.]\n[If staging or committing the intake files failed: `git -C '<repo root>' add -- <paths>` and `git -C '<repo root>' commit -m '<message>' -- <paths>`.]\n[If committed > 0: 'Run /roadmap to organize these findings into your execution topology.']\n[If every agent returned `NO_FINDINGS`: 'No findings from 3/3 agents.']\n[If findings existed but all were edge-case and dropped: 'No retained findings (<N> edge-case findings dropped).']"
+- **Question:** "[Action receipt]\n\n**Full review complete.**\n- Status: <STATUS>\n- Report: <SESSION_DIR>/report.md\n- Agents: [N]/3 completed\n- Findings: [N] total, [M] clusters\n- Triage: [A] approved, [R] rejected, [D] deferred\n- Committed under docs/todos/: [N] items ([paths])\n\n[If BLOCKED, header is '**Full review stopped.**' instead, name the failed agents, and show: 'Run /full-review again; the stopped session is archived automatically. If it fails again, the agent errors above are the cause.']\n[If DONE_WITH_CONCERNS, list the concerns, including any failed agents or pending filings.]\n[If staging or committing the intake files failed: `git -C '<repo root>' add -- <paths>` and `git -C '<repo root>' commit -m '<message>' -- <paths>`.]\n[If complete and committed > 0: 'Run /roadmap to organize these findings into your execution topology.']\n[If every agent returned `NO_FINDINGS`: 'No findings from 3/3 agents.']\n[If findings existed but all were edge-case and dropped: 'No retained findings (<N> edge-case findings dropped).']"
 - **Options** vary:
-  - If this session committed intake items (including recovered commits): ["Continue to /roadmap", "Done for now"]
+  - If complete with committed intake (including recovered commits): ["Continue to /roadmap", "Done for now"]
   - Otherwise: ["Done"]
 
 End the text before the AskUserQuestion with the stage line from Step 3.
@@ -823,7 +821,8 @@ Stage handoff: stage-handoff/v1; stage: full-review; next: <roadmap|full-review|
 
 For each exit ([stage-handoff contract](https://github.com/kbitz/gstack-extend/blob/main/docs/workflow-handoffs.md), `docs/workflow-handoffs.md`):
 
-- **Phase 6 finish:** `next: roadmap` when this session committed intake items under `docs/todos/`, else `none`; `status: done` or `done-with-concerns` from the rollup; `head` the reviewed commit (`session.yaml`'s `commit` expanded with `git rev-parse --verify "<commit>^{commit}"`); `plan-sha256: none`.
+- **Phase 6 pending filings:** `next: full-review`, `status: paused`, reviewed head, `plan-sha256: none`.
+- **Phase 6 finish:** `next: roadmap` when complete with committed intake, else `none`; `status: done` or `done-with-concerns` from the rollup; `head` the reviewed commit (`session.yaml`'s `commit` expanded with `git rev-parse --verify "<commit>^{commit}"`); `plan-sha256: none`.
 - **PAUSE:** `next: full-review`, `status: paused`, `head` the reviewed commit (`session.yaml`'s `commit` expanded with `git rev-parse --verify "<commit>^{commit}"`), `plan-sha256: none`.
 - **BLOCKED (Phase 6 after a stop) or NEEDS_CONTEXT:** `next: none`, `status: blocked` or `needs-context`, `head` the reviewed commit (or `none` when the session records no commit or it does not resolve), `plan-sha256: none`.
 

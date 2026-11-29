@@ -240,7 +240,7 @@ const TODOS_CLAUSES: Clause[] = [
   {
     id: 'phase 5: interrupted intake commit rejoins its own finding',
     heading: '### Step 2: Read existing content',
-    text: 'Before dedupe, read `<SESSION_DIR>/intake/<cluster>-<finding>.txt` receipts keyed by one-based positions in `clusters.md`. Match each `FILED` path and record to its approved finding. Count an unchanged record in HEAD as committed. Queue verified session-owned uncommitted records for Step 4.',
+    text: 'Before dedupe, read `<SESSION_DIR>/intake/<cluster>-<finding>.txt` receipts keyed by one-based positions in `clusters.md`. Match each `FILED` path and record to its approved finding. Count an unchanged record in HEAD as committed. Queue owned records absent from HEAD without user staging.',
   },
   {
     id: 'phase 5: skip entries matching Found in and theme',
@@ -270,7 +270,7 @@ const TODOS_CLAUSES: Clause[] = [
   {
     id: 'phase 5: helper refusal with no fallback',
     heading: '### Step 3: Write approved findings',
-    text: 'Clear an empty receipt only after a confirmed no-write refusal, so it can be retried. On failure, report it with DONE_WITH_CONCERNS and continue with remaining findings. Never fall back to a hand-written `TODOS.md` entry.',
+    text: 'Clear an empty receipt only after a confirmed no-write refusal, so it can be retried. On failure, mark pending with DONE_WITH_CONCERNS and continue with remaining findings. Never fall back to a hand-written `TODOS.md` entry.',
   },
   {
     id: 'phase 5: nothing to commit continues',
@@ -313,7 +313,7 @@ const HANDOFF_CLAUSES: Clause[] = [
   {
     id: 'phase 6: roadmap options depend on committed items',
     heading: '### Step 2: Handoff',
-    text: '- If this session committed intake items (including recovered commits): ["Continue to /roadmap", "Done for now"]',
+    text: '- If complete with committed intake (including recovered commits): ["Continue to /roadmap", "Done for now"]',
   },
 ];
 
@@ -807,7 +807,7 @@ describe('full-review stage line', () => {
     );
     for (const clause of [
       'End the text before the AskUserQuestion with the stage line from Step 3.',
-      '- **Phase 6 finish:** `next: roadmap` when this session committed intake items under `docs/todos/`, else `none`; `status: done` or `done-with-concerns` from the rollup; `head` the reviewed commit (`session.yaml`\'s `commit` expanded with `git rev-parse --verify "<commit>^{commit}"`); `plan-sha256: none`.',
+      '- **Phase 6 finish:** `next: roadmap` when complete with committed intake, else `none`; `status: done` or `done-with-concerns` from the rollup; `head` the reviewed commit (`session.yaml`\'s `commit` expanded with `git rev-parse --verify "<commit>^{commit}"`); `plan-sha256: none`.',
       '- **PAUSE:** `next: full-review`, `status: paused`, `head` the reviewed commit (`session.yaml`\'s `commit` expanded with `git rev-parse --verify "<commit>^{commit}"`), `plan-sha256: none`.',
       '- **BLOCKED (Phase 6 after a stop) or NEEDS_CONTEXT:** `next: none`, `status: blocked` or `needs-context`, `head` the reviewed commit (or `none` when the session records no commit or it does not resolve), `plan-sha256: none`.',
       'End the PAUSE message with the stage line (`next: full-review; status: paused`).',
