@@ -250,9 +250,9 @@ The message carrying the verdict ends with one line a caller can parse (put outc
 Docs ship: docs-ship/v1; verdict: <PASS|CHANGES|HANDED-BACK>; pr: <number>; head: <40-hex SHA>; base: <40-hex SHA>; body-sha256: <64-hex>
 ```
 
-- `PASS` includes `Merge when ready:` and the exact merge command
-  (`gh pr merge <number> --<method> --match-head-commit <head>`). The skill
-  runs it only on the user's word; see [Merge question](#merge-question).
+- `PASS` includes `Merge when ready:` and the command for a manual merge
+  (`gh pr merge <number> --<method> --match-head-commit <head>`). On the
+  user's word, the skill follows the route in [Merge question](#merge-question).
 - `CHANGES` includes one `- <file>:<line> — <what is wrong> — fix: <fix>`
   line per finding.
 - `HANDED-BACK` includes the `/review-and-prep` handoff.
@@ -287,11 +287,39 @@ method. Any conditional or altered answer merges nothing and ends with
 invocation's arguments and earlier approvals never count. Any other answer
 merges nothing and ends with `Not merged.`.
 
-On the word the skill runs `gh pr merge <number> --<method> --match-head-commit <head>`
+On the word, without a supplied merge command, the skill runs `gh pr merge <number> --<method> --match-head-commit <head>`
 once, with the head frozen at the receipt. It never adds `--admin`, `--auto` or
 `--delete-branch`, never drops `--match-head-commit` and never retries; branches
-and worktrees stay with the host. It then ends with one outcome line after the
-result line, whose bytes do not change:
+and worktrees stay with the host.
+
+**Supplied merge command.** Set `GSTACK_EXTEND_MERGE_COMMAND` to the absolute
+path of an executable regular file outside the reviewed checkout. The caller
+is responsible for that location. Unset or empty keeps `gh pr merge`.
+Any other value that fails the absolute-path, regular-file or executable check
+runs no merge command. On an `OPEN` PR this reports `refused` with
+`detail: merge command unusable`.
+
+On the user's word the skill writes the answer verbatim to a file in its
+per-invocation scratch directory, keeping it out of shell command text. If
+the write fails, the skill retains the error and skips the merge attempt.
+After a successful write the skill runs
+`<command> --pr <number> --head <40-hex SHA> --method <merge|squash|rebase> --words-file <path> </dev/null`
+once in the PR checkout with stdin closed, the head frozen at the receipt,
+and no other option. Exit 0 means the command merged or queued that head.
+The skill treats a tool timeout as a non-zero exit. It captures stdout and
+stderr in separate files, retains the exit status and relays the command's
+output verbatim in quoted code blocks. Prefix every line of those blocks with
+`> `. The skill does not retry or fall back to `gh pr merge`,
+regardless of the command's exit or output. An unusable value also precludes
+fallback. The command must merge only the passed head with the passed method,
+or refuse. It must not bypass branch protection or required checks
+(`--admin`), arm auto-merge (`--auto`) or delete the branch (`--delete-branch`).
+It should return promptly and report acceptance when it has queued the head.
+Only the user's word authorizes a merge. Setting the variable routes that
+approved merge.
+
+The skill reads PR state after route selection and any merge attempt, then
+ends with one outcome line after the result line, whose bytes do not change:
 
 ```text
 Docs ship merge: <merged|queued|refused|failed>; pr: <number>; head: <40-hex SHA>; detail: <gh's first error line, observed head, unreadable head, or none>
@@ -300,17 +328,22 @@ Docs ship merge: <merged|queued|refused|failed>; pr: <number>; head: <40-hex SHA
 `merged` means the PR state is `MERGED` and its observed `headRefOid` equals
 the frozen head. For `MERGED` with a different or unreadable `headRefOid`,
 report `failed` and put the observed head or `unreadable head` in `detail`.
-`queued` means `gh` exited 0 and the PR is still `OPEN`, as on a merge-queue branch. `refused` means `gh` exited non-zero
-and the PR is still `OPEN`. `failed` is anything else, including an unreadable
-state. The outcome line is not a `docs-ship/v1` field; a v1 reader ignores it.
+`queued` means `gh` or the supplied command exited 0 and the PR is still
+`OPEN`, as on a merge-queue branch. `refused` means `gh` or the supplied
+command exited non-zero or the value was unusable, and the PR is still
+`OPEN`. `failed` is anything else, including an unreadable state. On the
+command route, use the words-file write error or the first non-empty stderr
+line (else the first non-empty stdout line or `none`) in `detail`, except when
+reporting a different or unreadable merged head. The outcome line is not a
+`docs-ship/v1` field; a v1 reader ignores it.
 Because it follows the result line, a reader that takes the last line of the
-message finds it only when the run did not ask the question; match the result
-line anywhere in the output instead.
+message finds it only when the run did not ask the question; match the top-level
+result line anywhere in the output instead.
 
 Skill text is not enforcement. A caller whose questions are answered by anything
 but the user must set `GSTACK_SESSION_KIND=spawned` or ask for no questions, and
 a caller that must never merge should deny `gh pr merge` in its own permission
-layer.
+layer and leave `GSTACK_EXTEND_MERGE_COMMAND` unset or have its command refuse.
 
 ## Limits
 

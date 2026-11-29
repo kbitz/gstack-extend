@@ -1443,8 +1443,94 @@ describe('skill and contract text', () => {
     // why_new=existing command lock does not bind the complete attempt sequence; seam=none;
     // no_claim=actual stale-head refusal or exclusive authorship of observed merged state
     test('the attempt uses the frozen head without bypasses then reads PR state', () => {
-      expect(flat(step12)).toContain('run `gh pr merge <n> --<method> --match-head-commit <head>` once, using the head frozen in step 10. Never add `--admin`, `--auto` or `--delete-branch`, never drop `--match-head-commit`, never retry. Then read `gh pr view <n> --json state,headRefOid`, run Telemetry finish with `--outcome success` and end with this outcome line');
+      const attempt = 'Run `gh pr merge <n> --<method> --match-head-commit <head>` once, using the head frozen in step 10. Never add `--admin`, `--auto` or `--delete-branch`, never drop `--match-head-commit`, never retry.';
+      const stateRead = 'read `gh pr view <n> --json state,headRefOid`, run Telemetry finish with `--outcome success` and end with this outcome line';
+      const text = flat(step12);
+      expect(text).toContain(attempt);
+      expect(text.indexOf(stateRead)).toBeGreaterThan(text.indexOf(attempt) + attempt.length);
       expect(flat(question)).toContain('once, with the head frozen at the receipt. It never adds `--admin`, `--auto` or `--delete-branch`, never drops `--match-head-commit` and never retries;');
+    });
+
+    // Value: protects=route selection and path privacy; fails_when=invalid paths select a merge route or output exposes the value;
+    // why_new=the optional signal introduces a shell route check; seam=none; no_claim=execution of either merge attempt
+    test('the route fence classifies the supplied value without printing it', () => {
+      const block = /```bash\n(\w+="\$\{GSTACK_EXTEND_MERGE_COMMAND:-\}"\n[\s\S]*?)\n```/.exec(step12)?.[1];
+      expect(block).toBeDefined();
+      const inherited = { ...process.env };
+      delete inherited.GSTACK_EXTEND_MERGE_COMMAND;
+      const executable = join(TMP, 'executable merge command');
+      const nonExecutable = join(TMP, 'non-executable merge command');
+      writeFileSync(executable, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      writeFileSync(nonExecutable, '#!/bin/sh\nexit 0\n', { mode: 0o644 });
+
+      for (const [value, route] of [
+        [undefined, 'gh'],
+        ['', 'gh'],
+        [' ', 'unusable'],
+        ['./executable merge command', 'unusable'],
+        [join(TMP, 'missing merge command'), 'unusable'],
+        [TMP, 'unusable'],
+        [nonExecutable, 'unusable'],
+        [executable, 'command'],
+      ] as const) {
+        const env = value === undefined ? inherited : { ...inherited, GSTACK_EXTEND_MERGE_COMMAND: value };
+        const result = spawnSync('bash', ['-c', block!], { cwd: TMP, encoding: 'utf8', env });
+        expect([value, result.status, result.stdout, result.stderr]).toEqual([value, 0, `MERGE_ROUTE: ${route}\n`, '']);
+      }
+    });
+
+    // Value: protects=both route attempts follow the check and precede the state read, with command argv matching the contract;
+    // fails_when=an attempt moves outside that order or changes the argv; why_new=the supplied command adds a second route;
+    // seam=none; no_claim=installed-agent execution of the branches
+    test('both merge routes precede the same PR state read', () => {
+      const routeCheck = step12.indexOf('```bash\n_MC="${GSTACK_EXTEND_MERGE_COMMAND:-}"');
+      const ghAttempt = step12.indexOf('**`MERGE_ROUTE: gh`.** Run `gh pr merge <n> --<method> --match-head-commit <head>` once, using the head frozen in step 10.');
+      const commandAttempt = /`"\$GSTACK_EXTEND_MERGE_COMMAND" (.*?)` once/.exec(step12);
+      const documentedAttempt = /`<command> (.*?)`/.exec(question);
+      const stateRead = step12.indexOf('read `gh pr view <n> --json state,headRefOid`');
+      expect(routeCheck).toBeGreaterThan(wordAt);
+      expect(ghAttempt).toBeGreaterThan(routeCheck);
+      expect(commandAttempt?.index).toBeGreaterThan(ghAttempt);
+      expect(stateRead).toBeGreaterThan(commandAttempt!.index);
+      const shape = (argv: string) => argv.replace(/<[^>]+>/g, '<>');
+      expect(shape(commandAttempt![1])).toBe('--pr <> --head <> --method <> --words-file <> </dev/null');
+      expect(shape(documentedAttempt![1])).toBe(shape(commandAttempt![1]));
+    });
+
+    // Value: protects=one attempt, verbatim output and refusal without fallback;
+    // fails_when=a supplied command can retry, fail over or omit its refusal message; why_new=the CLI-only lock cannot cover the command route;
+    // seam=none; no_claim=a live command or GitHub refusal
+    test('a refusal or unusable command never falls back to gh pr merge', () => {
+      const commandRoute = step12.slice(step12.indexOf('- **`MERGE_ROUTE: command`'), step12.indexOf('- **Then, on every route**'));
+      for (const text of [flat(commandRoute), flat(question)]) {
+        expect(text).toMatch(/(?:Relay|relays) the command's output verbatim[^.]*quoted code blocks/);
+        expect(text).toContain('Prefix every line of those blocks with `> `.');
+        expect(text).toMatch(/(?:Do|does) not retry or fall back to `gh pr merge`, regardless of the command's exit or output/);
+      }
+      expect(flat(commandRoute)).toContain('**`MERGE_ROUTE: unusable`.** Run no merge command. Do not fall back to `gh pr merge`.');
+      expect(flat(question)).toContain('check runs no merge command.');
+      expect(flat(question)).toContain('An unusable value also precludes fallback.');
+      for (const text of [flat(step12), flat(question)]) {
+        expect(text).toMatch(/`refused`[^.]*the supplied command exited non-zero or the value was unusable[^.]*`OPEN`/);
+        expect(text).toContain('merge command unusable');
+      }
+    });
+
+    // Value: protects=head and method binding, permission limits and live human approval;
+    // fails_when=the command can substitute a head or method, bypass checks, automate or delete, or supply approval;
+    // why_new=gh flags do not constrain a caller executable; seam=none; no_claim=enforcement by the executable
+    test('the supplied command carries the approval words and only the approved head and method', () => {
+      const commandRoute = step12.slice(step12.indexOf('- **`MERGE_ROUTE: command`'), step12.indexOf('- **`MERGE_ROUTE: unusable`'));
+      expect(commandRoute).toContain("Write the developer's answer verbatim (the option label `Merge` or the typed text) to `<files dir>/merge-words.txt`.");
+      expect(commandRoute).toContain('Keep the answer out of shell command text. If the write fails, retain the error and skip the merge attempt.');
+      expect(commandRoute).toContain('After a successful write, run');
+      expect(commandRoute).toContain('once in the PR checkout, using the head frozen in step 10.');
+      expect(commandRoute).toContain('Pass no other option.');
+      expect(commandRoute).toContain('Redirect stdout and stderr to separate files in `<files dir>` and retain the exit status.');
+      expect(step12).toContain('The supplied command is subject to § Merge question.');
+      expect(flat(question)).toContain('The command must merge only the passed head with the passed method, or refuse.');
+      expect(flat(question)).toContain('It must not bypass branch protection or required checks (`--admin`), arm auto-merge (`--auto`) or delete the branch (`--delete-branch`).');
+      expect(flat(question)).toContain("Only the user's word authorizes a merge. Setting the variable routes that approved merge.");
     });
 
     test('the merge outcome line is separate from the docs-ship/v1 line', () => {
