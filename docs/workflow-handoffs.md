@@ -112,6 +112,7 @@ classifier reports, with the expected and actual values.
 | <a id="a-duplicate-label"></a>`A-DUPLICATE-LABEL` | H-A | `Branch: <current branch>; target base: <base ref>; HEAD: <full SHA>` | FULL_CHECK_REQUIRED | `malformed`: duplicate `Branch` label | Run `/review-and-prep` in the same workspace and branch; it rebuilds the completion matrix from the live plan and diff; do not pick the first or last duplicate | yes |
 | <a id="a-missing-field"></a>`A-MISSING-FIELD` | H-A | `Checks run: <exact targeted commands, cwd, outcomes, reasons; or none targeted and why>` | FULL_CHECK_REQUIRED | `malformed`: required `Checks run` label missing | Run `/review-and-prep` in the same workspace and branch; it rebuilds the completion matrix from the live plan and diff; treat the checks as not run | yes |
 | <a id="a-verification-filled"></a>`A-VERIFICATION-FILLED` | H-A | `Could not verify:` | FULL_CHECK_REQUIRED | none; both `Ran` and `Could not verify` list concrete items | Run `/review-and-prep` in the same workspace and branch; it rebuilds the completion matrix from the live plan and diff and targets each `Could not verify` entry first in cycle 1 | yes |
+| <a id="a-verification-ran-none"></a>`A-VERIFICATION-RAN-NONE` | H-A | `Could not verify:` | FULL_CHECK_REQUIRED | none; `Ran` reports `none` and `Could not verify` lists concrete items | Run `/review-and-prep` in the same workspace and branch to rebuild the completion matrix and target each `Could not verify` entry first in cycle 1 | yes |
 | <a id="a-verification-none"></a>`A-VERIFICATION-NONE` | H-A | `Verification:` | FULL_CHECK_REQUIRED | none; both `Ran` and `Could not verify` report `none` | Run `/review-and-prep` in the same workspace and branch; it rebuilds the completion matrix from the live plan and diff | yes |
 | <a id="a-verification-absent"></a>`A-VERIFICATION-ABSENT` | H-A | `Verification:` | FULL_CHECK_REQUIRED | none; older H-A handoffs without a `Verification` block remain valid context | Run `/review-and-prep` in the same workspace and branch; it rebuilds the completion matrix from the live plan and diff | yes |
 | <a id="a-verification-malformed"></a>`A-VERIFICATION-MALFORMED` | H-A | `Verification:` | FULL_CHECK_REQUIRED | `malformed`: `Verification` block is missing a sub-list, out of order, empty, or mixes `none` with other entries | Run `/review-and-prep` in the same workspace and branch; it rebuilds the completion matrix from the live plan and diff and ignores the malformed `Verification` block | yes |
@@ -1167,6 +1168,8 @@ authorizes a continuation. `auto` turns on all three additions together — the
 `undocumented-internal` class, qualifying clean base merges and one extra
 documentation audit attempt when the pull request edits no SPEC — and later
 values may narrow them, so a caller matches the exact value, not the key.
+The [mechanical merge named risk](#doc-audit-named-risk) extends the second
+addition to qualifying mechanical base merges that fail the two-way guard.
 Under active `doc-audit-gap=auto`, `/review-and-prep` applies one
 classification rule at three entry points:
 
@@ -1232,7 +1235,8 @@ fallback walk carries the accepted audit and failure detail with zero commit
 rows. When a fresh accepted audit covers the final binding and no later trigger
 applies, the receipt preserves the latest decline as `doc-audit-gap:`, records
 `post-audit: not applied — fresh audit covers current binding` and emits zero
-current `Post-audit change:` rows. Every superseded row stays in evidence.
+current `Post-audit change:` rows. Superseded change rows and named-risk lines
+stay in evidence.
 
 The extra-audit allowance belongs to one invocation and its resumes (the counter
 file `doc-audit-extra.txt` in its evidence directory); a continuation
@@ -1255,8 +1259,11 @@ and the prepared H-B handoff still emits `review: COMPLETE`.
 
 Receipt parsers note: `Post-audit change:` `class=` gains `undocumented-internal`
 and `base-merge` only under `doc-audit-gap=auto` (with `full-suite=external` and
-`post-audit=classify`). The quickstart gives the three capability checks, a
-policy line and excerpts from separate receipts.
+`post-audit=classify`). Clean and named-risk reuse both record
+`doc-audit-gap: active; reuse=applied`. Look for a `Doc-audit named risk:` line
+in the full receipt or the `accept a named risk` veto option, which H-F
+consumers can also use to identify named-risk reuse. The quickstart gives the
+three capability checks, a policy line and excerpts from separate receipts.
 
 ```sh
 grep -F 'full-suite=external' "<installed skill dir>/SKILL.md"
@@ -1283,6 +1290,52 @@ doc-audit-gap: not applied — post-audit-absent post-audit=classify; evidence=i
 doc-audit-gap: active; reuse=not-applied git-too-old git version 2.35.1 (needs Git 2.36+); evidence=inv-1/remerge-diff.txt
 ```
 
+<a id="doc-audit-named-risk"></a>
+
+**Mechanical merge named risk.** With active `doc-audit-gap=auto`, a merge
+can carry the accepted audit when only the two-way merge guard fails. It must
+have two parents, a second parent reachable from the fetched base tip, and an
+empty `--remerge-diff`. Git 2.39+ must show an unchanged PR delta across the
+merge. A SPEC path on the base side, the PR side against the fetched base tip,
+or in the merge-local PR delta bars reuse. The whole walk must still qualify.
+The policy accepts the risk without asking the owner.
+
+With an Overlap failure, the audit carries without re-reading a merged file
+both sides changed. With a Forward or Reverse failure, it carries without
+re-reading a document that names a path or contract changed on the other side.
+For example, the PR adds a guide that names `src/settings.ts` and states a
+default the base merge changes.
+
+```text
+# Mechanical base merge carried with a named risk
+doc-audit-gap: active; reuse=applied
+Post-audit change: 9f8e7d6c5b4a39281706f5e4d3c2b1a098765432; paths=1; class=base-merge; owner=not-needed; carried-audit=docs-1 2222222222222222222222222222222222222222222222222222222222222222; reason=pre-attempt named risk forward; evidence=inv-1/named-risk-9f8e7d6c5b4a-1/inputs.txt
+Doc-audit named risk: merge=9f8e7d6c5b4a39281706f5e4d3c2b1a098765432; guard=forward; paths=docs/guide.md; pr-delta=1111111111111111111111111111111111111111; carried-audit=docs-1 2222222222222222222222222222222222222222222222222222222222222222; evidence=inv-1/named-risk-9f8e7d6c5b4a-1/inputs.txt
+Auto-chosen (veto by replying on this PR): documentation audit gap (blocked recovery's owner question) → accept a named risk docs-1; classes: base-merge; merges: 9f8e7d6c5b4a forward; offered: continue on the carried audit, run the extra audit, stop for repair, accept a named risk
+```
+
+If the merge changes the PR delta, reuse still declines. The merge-specific
+evidence locator identifies the recorded inputs and command outputs.
+
+```text
+doc-audit-gap: active; reuse=not-applied merge-guard-failed forward docs/guide.md; named-risk: pr-delta-changed; evidence=inv-1/named-risk-9f8e7d6c5b4a-1/inputs.txt
+```
+
+Check whether an installation supports this reuse with
+`grep -F 'Doc-audit named risk:' "<installed skill dir>/SKILL.md"`.
+See the [installation paths](installation.md#installation) for the skill
+directory. Exit 0 means the installation can carry a qualifying guard-failed
+merge with a named risk. An older installation without the marker declines
+those merges. This probe is informational and adds no gate to sending
+`doc-audit-gap=auto`.
+
+Veto the decision on the PR to block readiness until a fresh audit covers
+the change or the owner resolves the veto. Omitting `doc-audit-gap=auto`
+restores the guard's decline and disables the policy's other reuse cases.
+
+Try the merge cases from a checkout with
+`bun test --timeout 30000 tests/skill-protocols-review-and-prep.test.ts -t E16`.
+
 <a id="doc-audit-gap-reasons"></a>
 
 | Token | Status line form | Meaning | Caller fix |
@@ -1294,7 +1347,7 @@ doc-audit-gap: active; reuse=not-applied git-too-old git version 2.35.1 (needs G
 | `dirty-tree` | `doc-audit-gap: active; reuse=not-applied dirty-tree <context>; evidence=<evidence locator>` | `git status --porcelain=v1 -z --untracked-files=all --ignore-submodules=none` found pending changes at the trigger | Resolve pending changes before the freshness check. Preserve any partial edits from a stopped child for recovery |
 | `base-fetch-failed` | `doc-audit-gap: active; reuse=not-applied base-fetch-failed <context>; evidence=<evidence locator>` | Fetching the verified base remote's tip failed at the trigger (also prevents the extra audit) | Restore remote access or repository fetch state and rerun |
 | `merge-unqualified` | `doc-audit-gap: active; reuse=not-applied merge-unqualified <context>; evidence=<evidence locator>` | A merge on `S..HEAD` is not a two-parent commit whose second parent is an ancestor of the fetched base tip with an empty `--remerge-diff` | Avoid edits inside merge commits, or let the extra audit or owner stop review the merge |
-| `merge-guard-failed` | `doc-audit-gap: active; reuse=not-applied merge-guard-failed <context>; evidence=<evidence locator>` | The sides share a changed path, a changed PR doc names a changed base-side path, or a changed base-side doc names a changed PR path or one of its contracts (up to three paths named) | Let the extra audit or owner stop verify the interacting documentation |
+| `merge-guard-failed` | `doc-audit-gap: active; reuse=not-applied merge-guard-failed <context>; evidence=<evidence locator>` | The sides share a changed path, a changed PR doc names a changed base-side path, or a changed base-side doc names a changed PR path or one of its contracts (up to three paths named), unless the mechanical merge named risk applies | Let the extra audit or owner stop verify the interacting documentation, or upgrade Git to 2.39+ when the context names it |
 | `git-too-old` | `doc-audit-gap: active; reuse=not-applied git-too-old <context>; evidence=<evidence locator>` | `git log --remerge-diff` failed because Git is older than 2.36 (context names `git --version` and `needs Git 2.36+`) | Upgrade Git on the worker machine to 2.36 or later |
 | `docs-roots-unreadable` | `doc-audit-gap: active; reuse=not-applied docs-roots-unreadable <context>; evidence=<evidence locator>` | `doc-roots-<audit_id>.txt` or the accepted audit's snapshot `docs` list is missing or unreadable | Let Prepare record the roots in a fresh audit or let the extra audit or owner stop handle the gap |
 | `command-failed` | `doc-audit-gap: active; reuse=not-applied command-failed <context>; evidence=<evidence locator>` | A git command or the NUL-split script failed unexpectedly (context names the command and exit status, with no stderr text or remote URL) | Inspect the referenced evidence file in the invocation's evidence directory and fix the command error |
@@ -1309,7 +1362,7 @@ doc-audit-gap: active; reuse=not-applied git-too-old git version 2.35.1 (needs G
 | `documents unchanged` | The full walk qualifies for reuse. Each non-merge change is `owner=not-needed` with no 1(a) protected path change (except `todos-only`) and no 1(c) user-visible text change. For `undocumented-internal`, 1(b) must also pass. | Reuse `S` with no question. Pre-attempt leaves the remaining re-audit unspent and records `REUSE` when `GX_CAPTURE=1`. | `post-audit: active`, `Post-audit change:` with class, `carried-audit=<S>` and trigger in `reason=`, plus `doc-audit-gap: active; reuse=applied`. Compact `- documentation: not-run` when no audit matches the final binding. |
 | `an audited document changed` | A 1(a) protected path changed, except `todos-only`. This includes `mechanical-correction` pre-attempt or on blocked/failed fallback. | Pre-attempt: decline reuse and spend the remaining upstream re-audit. Fallback or exhaustion: use the eligible extra attempt or existing stop. After exhaustion only, `mechanical-correction` still qualifies when the last attempt neither blocked nor failed. | On decline, record `Post-audit change:` with `class=documented-behavior; owner=needed` and `doc-audit-gap: active; reuse=not-applied classify-not-applied <reason>; evidence=<evidence locator>` and `Doc-audit extra:` if evaluated. On mechanical-correction reuse, record `class=mechanical-correction; owner=not-needed` and `doc-audit-gap: active; reuse=applied`. |
 | `user-visible text changed` | A 1(c) surface changed. Give doubt, an unreadable diff and other `documented-behavior` (including changed behavior that makes a documented claim false) the same outcome. | Decline reuse. Pre-attempt: spend the remaining upstream re-audit. Fallback or exhaustion: use the eligible extra attempt or existing stop. | `Post-audit change:` with `class=documented-behavior; owner=needed`, `doc-audit-gap: active; reuse=not-applied classify-not-applied <reason>; evidence=<evidence locator>`, plus `Doc-audit extra:` if evaluated. |
-| `a base merge` | Two parents, second parent an ancestor of the fetched base tip, empty `--remerge-diff` on Git 2.36+, and the two-way merge guard passes against the current PR diff. | A qualifying merge is `owner=not-needed`; the whole walk still has to qualify. An unqualified merge or failed precondition declines reuse. Before dispatch require a verified base fetch and clean tree; then take the remaining upstream re-audit, eligible extra attempt or existing stop. | Qualifying merge: `Post-audit change:` with `class=base-merge; owner=not-needed; carried-audit=<S>`. On reuse record `post-audit: active` and `doc-audit-gap: active; reuse=applied`. On decline record `post-audit: not applied — <reason>` and `doc-audit-gap: active; reuse=not-applied <token> <context>; evidence=<evidence locator>`. |
+| `a base merge` | Two parents, second parent an ancestor of the fetched base tip, empty `--remerge-diff` on Git 2.36+, and either the two-way merge guard passes against the current PR diff or the mechanical merge named risk applies. | A qualifying merge is `owner=not-needed`; the whole walk still has to qualify. An unqualified merge or failed precondition declines reuse. Before dispatch require a verified base fetch and clean tree; then take the remaining upstream re-audit, eligible extra attempt or existing stop. | Qualifying merge: `Post-audit change:` with `class=base-merge; owner=not-needed; carried-audit=<S>`. Add `Doc-audit named risk:` for each named-risk merge. On reuse record `post-audit: active` and `doc-audit-gap: active; reuse=applied`. On decline record `post-audit: not applied — <reason>` and `doc-audit-gap: active; reuse=not-applied <token> <context>; evidence=<evidence locator>`. |
 | `a blocked re-audit` | Upstream attempt 2 or the extra attempt returned `blocked`. Verify the stopped child and all fallback prerequisites first. | Apply the same rule to `S..HEAD`. A qualifying unchanged walk reuses `S` with no question and no extra attempt. On decline, take the eligible extra attempt or existing stop. A non-waivable failure stops recovery. | `post-audit: active` and `doc-audit-gap: active; reuse=applied` on reuse, with `Post-audit change:` rows for any commits, `carried-audit=<S>` and `blocked-re-audit` in `reason=`. Keep the attempt's actual result, `audit_id` and child-stop proof in the full `Ship gates` detail and evidence. On decline record `reuse=not-applied` and `Doc-audit extra:` if evaluated. |
 | `a failed re-audit` | Upstream attempt 2 or the extra attempt failed to complete or validate. Includes timeout, missing output, `DOCS_RESULT_INVALID` after any allowed format repair, exit 3 refusal, or failed validation or freshness. Verify the stopped child and all fallback prerequisites first. | Apply the same rule to `S..HEAD`. A qualifying unchanged walk reuses `S` with no question and no extra attempt. On decline, take the eligible extra attempt or existing stop. A non-waivable failure stops recovery. | `post-audit: active` and `doc-audit-gap: active; reuse=applied` on reuse, with `Post-audit change:` rows for any commits, `carried-audit=<S>` and `failed-re-audit` in `reason=`. Keep the attempt's actual failure code, `audit_id` and child-stop proof in the full `Ship gates` detail and evidence. On decline record `reuse=not-applied` and `Doc-audit extra:` if evaluated. |
 
@@ -1973,6 +2026,7 @@ Release note: This fenced copy is not a disclosure.
 | `Documentation scope:` and `Documentation re-audit scope:` lines | receipt-present | published in the receipt under `documentation-scope=contracts`; they never authorize a stage or merge |
 | `post-audit:` status and `Post-audit change:` lines | receipt-present | published in the full receipt under `post-audit=classify`, one line per post-audit change naming why it did or did not need the owner; the documentation status they accompany stays the accepted audit's own and a blocked audit is never upgraded; the lines never authorize a stage or merge |
 | `doc-audit-gap:` status and `Doc-audit extra:` lines, and `Post-audit change:` classes `undocumented-internal` and `base-merge` | receipt-present | with `doc-audit-gap=auto`, the full receipt reports the latest reuse decision (pre-attempt reuse, blocked/failed re-audit fallback without upgrading the blocked/failed attempt, or post-exhaustion) or why the value was inactive. The extra-audit lines and the two new classes require both companions. The change line names the reused audit on `carried-audit=`. Reuse writes no new `record audit`. The compact receipt's `- documentation:` line is `not-run` when no audit matches the final binding. The lines never authorize a stage or merge. On fallback the full documentation detail preserves the rejected re-audit's id, actual failure and child-stop evidence. The existing `reason=` field names the trigger, such as `pre-attempt`, `blocked-re-audit` or `failed-re-audit`. |
+| `Doc-audit named risk:` lines | receipt-present | one line per qualifying mechanical merge whose named risk the current reuse relies on, in first-parent order oldest first. Each line records the failed guard legs, up to three paths, the PR delta patch ID, the carried audit and the evidence locator. The PR veto option identifies the policy's acceptance, including in H-F. |
 | `Review overlap:` line | receipt-present | published in the receipt under `first-cycle=overlap`; never authorizes a stage or merge |
 | `Refresh:` line | receipt-present | published in the full receipt, body summary, and final message on a base-move refresh (H-G); never a binding and never authorizes a stage or merge |
 
