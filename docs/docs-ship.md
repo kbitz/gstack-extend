@@ -293,18 +293,23 @@ once, with the head frozen at the receipt. It never adds `--admin`, `--auto` or
 and worktrees stay with the host.
 
 **Supplied merge command.** Set `GSTACK_EXTEND_MERGE_COMMAND` to the absolute
-path of an executable regular file outside the reviewed checkout. Unset or
-empty keeps `gh pr merge`. Any other value that fails the absolute-path,
-regular-file or executable check runs no merge command. On an `OPEN` PR this
-reports `refused` with `detail: merge command unusable`.
+path of an executable regular file outside the reviewed checkout. The caller
+is responsible for that location. Unset or empty keeps `gh pr merge`.
+Any other value that fails the absolute-path, regular-file or executable check
+runs no merge command. On an `OPEN` PR this reports `refused` with
+`detail: merge command unusable`.
 
 On the user's word the skill writes the answer verbatim to a file in its
-per-invocation scratch directory and runs
+per-invocation scratch directory, keeping it out of shell command text. If
+the write fails, the skill retains the error and skips the merge attempt.
+After a successful write the skill runs
 `<command> --pr <number> --head <40-hex SHA> --method <merge|squash|rebase> --words-file <path> </dev/null`
 once in the PR checkout with stdin closed, the head frozen at the receipt,
 and no other option. Exit 0 means the command merged or queued that head.
-A non-zero exit or a tool timeout means refusal. The skill relays the
-command's output verbatim. It does not retry or fall back to `gh pr merge`,
+A non-zero exit or a tool timeout means refusal. The skill captures stdout and
+stderr in separate files, retains the exit status and relays the command's
+output verbatim in quoted code blocks. Prefix every line of those blocks with
+`> `. The skill does not retry or fall back to `gh pr merge`,
 regardless of the command's exit or output. An unusable value also precludes
 fallback. The command must merge only the passed head with the passed method,
 or refuse. It must not bypass branch protection or required checks
@@ -327,13 +332,13 @@ report `failed` and put the observed head or `unreadable head` in `detail`.
 `OPEN`, as on a merge-queue branch. `refused` means `gh` or the supplied
 command exited non-zero or the value was unusable, and the PR is still
 `OPEN`. `failed` is anything else, including an unreadable state. On the
-command route, use the first non-empty stderr line (else the first non-empty
-stdout line or `none`) in `detail`, except when reporting a different or
-unreadable merged head. The outcome line is not a `docs-ship/v1` field; a v1
-reader ignores it.
+command route, use the words-file write error or the first non-empty stderr
+line (else the first non-empty stdout line or `none`) in `detail`, except when
+reporting a different or unreadable merged head. The outcome line is not a
+`docs-ship/v1` field; a v1 reader ignores it.
 Because it follows the result line, a reader that takes the last line of the
-message finds it only when the run did not ask the question; match the result
-line anywhere in the output instead.
+message finds it only when the run did not ask the question; match the top-level
+result line anywhere in the output instead.
 
 Skill text is not enforcement. A caller whose questions are answered by anything
 but the user must set `GSTACK_SESSION_KIND=spawned` or ask for no questions, and

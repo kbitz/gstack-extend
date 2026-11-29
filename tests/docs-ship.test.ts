@@ -1467,14 +1467,14 @@ describe('skill and contract text', () => {
         [undefined, 'gh'],
         ['', 'gh'],
         [' ', 'unusable'],
-        ['./merge-command', 'unusable'],
+        ['./executable merge command', 'unusable'],
         [join(TMP, 'missing merge command'), 'unusable'],
         [TMP, 'unusable'],
         [nonExecutable, 'unusable'],
         [executable, 'command'],
       ] as const) {
         const env = value === undefined ? inherited : { ...inherited, GSTACK_EXTEND_MERGE_COMMAND: value };
-        const result = spawnSync('bash', ['-c', block!], { encoding: 'utf8', env });
+        const result = spawnSync('bash', ['-c', block!], { cwd: TMP, encoding: 'utf8', env });
         expect([value, result.status, result.stdout, result.stderr]).toEqual([value, 0, `MERGE_ROUTE: ${route}\n`, '']);
       }
     });
@@ -1503,7 +1503,8 @@ describe('skill and contract text', () => {
     test('a refusal or unusable command never falls back to gh pr merge', () => {
       const commandRoute = step12.slice(step12.indexOf('- **`MERGE_ROUTE: command`'), step12.indexOf('- **Then, on every route**'));
       for (const text of [flat(commandRoute), flat(question)]) {
-        expect(text).toMatch(/(?:Relay|relays) the command's output verbatim/);
+        expect(text).toMatch(/(?:Relay|relays) the command's output verbatim[^.]*quoted code blocks/);
+        expect(text).toContain('Prefix every line of those blocks with `> `.');
         expect(text).toMatch(/(?:Do|does) not retry or fall back to `gh pr merge`, regardless of the command's exit or output/);
       }
       expect(flat(commandRoute)).toContain('**`MERGE_ROUTE: unusable`.** Run no merge command. Do not fall back to `gh pr merge`.');
@@ -1521,9 +1522,11 @@ describe('skill and contract text', () => {
     test('the supplied command carries the approval words and only the approved head and method', () => {
       const commandRoute = step12.slice(step12.indexOf('- **`MERGE_ROUTE: command`'), step12.indexOf('- **`MERGE_ROUTE: unusable`'));
       expect(commandRoute).toContain("Write the developer's answer verbatim (the option label `Merge` or the typed text) to `<files dir>/merge-words.txt`.");
-      expect(commandRoute).toContain('In the PR checkout, run');
-      expect(commandRoute).toContain('once, using the head frozen in step 10.');
+      expect(commandRoute).toContain('Keep the answer out of shell command text. If the write fails, retain the error and skip the merge attempt.');
+      expect(commandRoute).toContain('After a successful write, run');
+      expect(commandRoute).toContain('once in the PR checkout, using the head frozen in step 10.');
       expect(commandRoute).toContain('Pass no other option.');
+      expect(commandRoute).toContain('Redirect stdout and stderr to separate files in `<files dir>` and retain the exit status.');
       expect(step12).toContain('The supplied command is subject to § Merge question.');
       expect(flat(question)).toContain('The command must merge only the passed head with the passed method, or refuse.');
       expect(flat(question)).toContain('It must not bypass branch protection or required checks (`--admin`), arm auto-merge (`--auto`) or delete the branch (`--delete-branch`).');
