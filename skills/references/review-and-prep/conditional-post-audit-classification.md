@@ -56,7 +56,8 @@ this invocation keeps its recorded line; a later commit gets its own line.
 - `base-merge` (available only under `doc-audit-gap=auto` with
   `full-suite=external` and `post-audit=classify`; absent without it): a clean
   two-parent merge of the fetched base that meets the ancestry, empty
-  remerge-diff and two-way guard checks in **Under `doc-audit-gap=auto`** below
+  remerge-diff and two-way guard checks (or qualifies under **Mechanical merge
+  named risk**) in **Under `doc-audit-gap=auto`** below
   (`owner=not-needed`);
 - `documented-behavior`: everything else. Any doubt counts as
   `documented-behavior`.
@@ -92,5 +93,57 @@ exhausted-audit freshness check was reached, record
 Write these lines in the receipt and beside the documentation section, never
 inside it: the section stays the child's unchanged text, so its SHA-256 still
 matches.
+
+**Mechanical merge named risk receipt.** When the whole walk qualifies and
+current reuse relies on a named-risk merge, keep `doc-audit-gap: active; reuse=applied`. Use the
+`Post-audit change:` template in re-audit item 4 with `class=base-merge`,
+`owner=not-needed` and `reason=<trigger phase> named risk <failed legs>`. Beside
+the documentation section, add one line per named-risk merge in first-parent
+walk order, oldest first:
+
+`Doc-audit named risk: merge=<full SHA>; guard=<legs>; paths=<up to three repository-relative paths>; pr-delta=<patch ID>; carried-audit=<audit_id> <section-sha256>; evidence=<evidence locator>`
+
+- `guard=` lists failed legs in overlap, forward, reverse order, comma-separated
+  with no spaces. For `paths=`, take shared paths, Forward PR documents, then Reverse base
+  documents, in the diff's name-only output order within each leg. Deduplicate
+  at the first leg that reports each path. Keep the first three, comma-separated
+  with no spaces. `pr-delta=` takes the first whitespace-delimited field of the
+  patch-id line.
+- In receipt lines, decline context and the PR body, replace any path reported
+  by this rule or the guard with `[unsafe path]` if it contains a semicolon,
+  comma, equals sign, pipe, backtick, angle bracket or Unicode Cc or Cf
+  character. Use code spans for paths in the PR body.
+- Use a fresh `named-risk-<12-char merge SHA>-<n>/` in the invocation's evidence
+  directory per evaluation. Write the trigger, audit ID, HEAD, fetched base tip
+  and full merge SHA in `inputs.txt`. Capture `.out`, `.err` and `.status` for
+  each of `merge-base`, `before.diff`, `after.diff`, `patch-id-before`,
+  `patch-id-after`, `merge-local-paths` and `merge-result-paths`. Patch-id reads
+  only the diff's `.out` file. Point `evidence=` at `inputs.txt` on the merge row, named-risk
+  line and any named-risk decline. Append only the first failed condition to
+  the existing decline context and apply the path display rule.
+- Recheck when the trigger, HEAD, audit or fetched base changes. If the earlier
+  decision is superseded, move both its merge row and named-risk line to
+  evidence only and use the latest reuse decision for the status line.
+  If the whole walk declines, keep named-risk qualifications in evidence only
+  and emit no named-risk acceptance line or veto option for that walk.
+- Use the veto option that covers the current binding. When current reuse
+  relies on any named-risk merge, including reuse of an accepted extra audit,
+  select `accept a named risk <audit_id>`. An extra audit accepted after the
+  named-risk decision supersedes it and selects `extra audit <audit_id>`.
+  Otherwise the existing choice applies. For reuse with a named-risk merge,
+  append the details in this order:
+  1. `; classes: ` followed by the gap classes relied on (`undocumented-internal`,
+     `base-merge`), comma-separated with no spaces.
+  2. `; merges: ` followed by up to three entries joined by ` | `. List named-risk
+     merges first as `<12-char SHA> <legs>` and guard-passing merges as
+     `<12-char SHA> guard-pass`, oldest first in each group. Use no paths. Append
+     ` | +<n> more` when entries remain. List fewer merges and increase the
+     omitted count as needed to fit 500 characters, keeping the classes and
+     offered options.
+  3. `; offered: continue on the carried audit, run the extra audit, stop for repair, accept a named risk`.
+- In the PR body's risks line, name up to three Forward or Reverse document hits
+  as “`<doc>` may describe behavior the other side changed” and up to three
+  Overlap paths as “both sides changed `<path>`”. Those documents and shared
+  paths may go unread against the merged code.
 
 <!-- end of skills/references/review-and-prep/conditional-post-audit-classification.md -->

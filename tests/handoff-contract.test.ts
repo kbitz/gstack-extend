@@ -1392,6 +1392,24 @@ describe('(C) doc and producers agree', () => {
     expect(verdict.verification).toBeNull();
   });
 
+  test.each([
+    ['top-level Verification block', 'Risks/context:', 'Verification:\n  Ran:\n  - none\n  Could not verify:\n  - none\nRisks/context:'],
+    ['indented Ran heading', '  Could not verify:', '  Ran:\n  Could not verify:'],
+  ])('wi-d363bd: rejects a duplicate %s', (_label, before, after) => {
+    const verdict = run('A-VERIFICATION-FILLED', { edits: [[before, after]] });
+    expect(verdict.mismatches.map((m) => m.binding)).toContain('malformed');
+    expect(verdict.verification).toBeNull();
+  });
+
+  test('wi-e3e13e: keeps pending verification independent of populated verification targets', () => {
+    const verdict = run('A-VERIFICATION-FILLED');
+    const pending = 'Confirm webhook retries once a staging endpoint is available';
+    expect(verdict.pending).toEqual([pending]);
+    expect(verdict.verification).toEqual(FIX.cases['A-VERIFICATION-FILLED'].expect!.verification);
+    expect(verdict.verification!.ran).not.toContain(pending);
+    expect(verdict.verification!.couldNotVerify).not.toContain(pending);
+  });
+
   test('the legacy anchors are verbatim in their producer and in the doc', () => {
     for (const a of ANCHORS) {
       for (const s of a.skills) expect(has(squash(SKILLS[s]), squash(a.text)), `${s}: ${a.text}`).toBe(true);
@@ -3947,7 +3965,7 @@ describe('(R) doc-audit-gap=auto', () => {
       ['documents unchanged', ['Reuse `S` with no question', '`REUSE`', '`post-audit: active`', '`carried-audit=<S>`', '`- documentation: not-run`']],
       ['an audited document changed', ['Pre-attempt: decline reuse and spend the remaining upstream re-audit', '`mechanical-correction` pre-attempt or on blocked/failed fallback', '`class=documented-behavior; owner=needed`', 'reuse=not-applied classify-not-applied', '`Doc-audit extra:`']],
       ['user-visible text changed', ['Decline reuse', '`class=documented-behavior; owner=needed`', 'makes a documented claim false', 'reuse=not-applied classify-not-applied']],
-      ['a base merge', ['the whole walk still has to qualify', '`class=base-merge; owner=not-needed; carried-audit=<S>`', '`doc-audit-gap: active; reuse=applied`', '`doc-audit-gap: active; reuse=not-applied <token>']],
+      ['a base merge', ['the whole walk still has to qualify', '`class=base-merge; owner=not-needed; carried-audit=<S>`', '`doc-audit-gap: active; reuse=applied`', '`doc-audit-gap: active; reuse=not-applied <token>', 'or the mechanical merge named risk applies', 'On reuse add `Doc-audit named risk:` per named-risk merge']],
       ['a blocked re-audit', ['reuses `S` with no question and no extra attempt', 'A non-waivable failure stops recovery', '`blocked-re-audit`', 'child-stop proof']],
       ['a failed re-audit', ['reuses `S` with no question and no extra attempt', 'A non-waivable failure stops recovery', '`failed-re-audit`', 'actual failure code']],
     ] as const) {
@@ -3989,6 +4007,52 @@ describe('(R) doc-audit-gap=auto', () => {
     expect(qLines[6]).toMatch(
       /^doc-audit-gap: active; reuse=not-applied (?:walk-missed-snapshot|dirty-tree|base-fetch-failed|merge-unqualified|merge-guard-failed|git-too-old|docs-roots-unreadable|command-failed|classify-not-applied) .+; evidence=\S+\/\S+$/,
     );
+  });
+
+  test('mechanical merge named risk documents the probe, refusal and published receipt fields', () => {
+    const skillPath = join(ROOT, 'skills', 'review-and-prep.md');
+    expect(spawnSync('grep', ['-F', 'Doc-audit named risk:', skillPath]).status).toBe(0);
+    const namedRisk = DOC.slice(DOC.indexOf('<a id="doc-audit-named-risk"></a>'), DOC.indexOf('<a id="doc-audit-gap-reasons"></a>'));
+    expect(namedRisk).toContain(`grep -F 'Doc-audit named risk:' "<installed skill dir>/SKILL.md"`);
+    expect(namedRisk).toContain('(installation.md#installation)');
+    expect(namedRisk).toContain('This probe is informational and adds no gate');
+    expect(namedRisk).toContain('bun test --timeout 30000 tests/skill-protocols-review-and-prep.test.ts -t E16');
+    expect(namedRisk).toMatch(/^doc-audit-gap: active; reuse=not-applied merge-guard-failed .+; named-risk: pr-delta-changed; evidence=\S+\/named-risk-[0-9a-f]{12}-\d+\/inputs\.txt$/m);
+    expect(DOC).toContain('or upgrade Git to 2.39+ when the context names it');
+    expect(doc).toContain('Clean and named-risk reuse both record `doc-audit-gap: active; reuse=applied`. Look for a `Doc-audit named risk:` line in the full receipt or the chosen `→ accept a named risk <audit_id>` veto option in H-F.');
+    expect(DOC).toContain('| `Doc-audit named risk:` lines | receipt-present |');
+    expect(PREP_POLICY_ROWS).toMatch(/\|[^|\n]*`Post-audit change:`[^|\n]*`Doc-audit named risk:`[^|\n]*\|[^|\n]*\| yes \| yes \| yes \|/);
+  });
+
+  test('the mechanical merge named-risk receipt example matches the producer templates', () => {
+    const reuse = referenceText('review-and-prep', 'conditional-post-audit-reuse');
+    const reaudit = squash(referenceText('review-and-prep', 'conditional-post-audit-reaudit'));
+    const classification = squash(referenceText('review-and-prep', 'conditional-post-audit-classification'));
+    const baseMergeRow = (text: string) => text.split('\n').find((line) => line.startsWith('| `a base merge` |'));
+    expect(baseMergeRow(DOC)).toBe(baseMergeRow(reuse));
+
+    const lines = /^```text\n# Mechanical base merge carried with a named risk\n([\s\S]*?)\n```$/m.exec(DOC)?.[1]?.split('\n');
+    expect(lines).toHaveLength(4);
+    const [status, change, namedRisk, veto] = lines!;
+    expect(status).toBe('doc-audit-gap: active; reuse=applied');
+    expect(reaudit).toContain(`\`${status}\``);
+
+    const changeFields = /^Post-audit change: ([0-9a-f]{40}); paths=1; class=base-merge; owner=not-needed; carried-audit=(\S+) ([0-9a-f]{64}); reason=pre-attempt named risk forward; evidence=(\S+\/inputs\.txt)$/.exec(change!);
+    expect(changeFields).not.toBeNull();
+    const [, merge, auditId, auditHash, evidence] = changeFields!;
+    expect(reaudit).toMatch(/`Post-audit change: <full commit SHA>; paths=<n>; class=<[^`>]*\bbase-merge\b[^`>]*>; owner=<not-needed\|needed>; carried-audit=<audit_id> <section-sha256>; reason=<one line>; evidence=<reference>`/);
+
+    expect(classification).toContain('`Doc-audit named risk: merge=<full SHA>; guard=<legs>; paths=<up to three repository-relative paths>; pr-delta=<patch ID>; carried-audit=<audit_id> <section-sha256>; evidence=<evidence locator>`');
+    const patchId = /; pr-delta=([0-9a-f]{40});/.exec(namedRisk!)?.[1];
+    expect(patchId).toBeDefined();
+    expect(evidence!.endsWith(`/named-risk-${merge!.slice(0, 12)}-1/inputs.txt`)).toBe(true);
+    expect(namedRisk).toBe(`Doc-audit named risk: merge=${merge}; guard=forward; paths=docs/guide.md; pr-delta=${patchId}; carried-audit=${auditId} ${auditHash}; evidence=${evidence}`);
+
+    const vetoPrefix = "Auto-chosen (veto by replying on this PR): documentation audit gap (blocked recovery's owner question) → ";
+    expect(reaudit).toContain(`\`${vetoPrefix}<continue on carried audit <audit_id>|extra audit <audit_id>|accept a named risk <audit_id>>\``);
+    const offered = 'continue on the carried audit, run the extra audit, stop for repair, accept a named risk';
+    expect(classification).toContain(offered);
+    expect(veto).toBe(`${vetoPrefix}accept a named risk ${auditId}; classes: base-merge; merges: ${merge!.slice(0, 12)} forward; offered: ${offered}`);
   });
 });
 

@@ -61,7 +61,7 @@
      (`git diff --no-renames --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --name-only -z <merge>^1...<merge>^2`)
      and the pull request's own changed paths
      (`git diff --no-renames --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --name-only -z <fetched base tip>...HEAD`);
-     any failure is `merge-guard-failed`:
+     any failure is `merge-guard-failed` unless **Mechanical merge named risk** applies:
      (1) **Overlap:** the base side's changed paths share none with the pull
      request's own changed paths;
      (2) **Forward:** no documentation file among the pull request's own changed
@@ -111,7 +111,7 @@
      project instructions name as the product spec; because the list uses
      `--no-renames`, a deleted, added or renamed spec (old and new names) all
      count. This predicate also matches source basenames such as `spec.ts` or
-     `spec.test.ts` for the extra-attempt decision only.
+     `spec.test.ts` for the extra-attempt and named-risk decisions only.
    When an authorization condition or step 2's condition fails, record
    `Doc-audit extra: action=today` with that reason and `result=none`, then take
    the owner stop. Before launching the extra attempt,
@@ -196,11 +196,12 @@
    documentation section) and append to `doc-audit-extra.txt`:
    `Doc-audit extra: action=<extra-audit|result|today>; audit=<carried audit_id> <section-sha256>|none; new-audit=<audit_id|none>; result=<accepted|blocked|invalid|refused|interrupted|none>; head=<full SHA>; reason=<one line>; evidence=<evidence locator>`
    (`audit=none` when this invocation has no accepted audit). When the value
-   continues past a gap (any `undocumented-internal` or `base-merge` line, or an
-   accepted extra audit), the receipt and the PR body carry one veto line under
+   continues past a gap (reuse relying on `undocumented-internal` or `base-merge`,
+   or an accepted extra audit), the receipt and the PR body carry one veto line under
    **Take recommended fix-scope options without asking**:
-   `Auto-chosen (veto by replying on this PR): documentation audit gap (blocked recovery's owner question) → <continue on carried audit <audit_id>|extra audit <audit_id>>`
-   Append the classes used, any qualifying merge and the offered options as
+   `Auto-chosen (veto by replying on this PR): documentation audit gap (blocked recovery's owner question) → <continue on carried audit <audit_id>|extra audit <audit_id>|accept a named risk <audit_id>>`
+   See **Mechanical merge named risk receipt** for named-risk recording and veto details.
+   Otherwise append the classes used, any qualifying merge and the offered options as
    plain-text details after the chosen option on the same line. The offered
    options are continue on the carried audit, run the extra audit, stop for
    repair, accept a named risk.
