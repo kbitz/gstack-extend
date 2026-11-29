@@ -5,7 +5,7 @@ import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, 
 import { hostname } from 'node:os';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import { PART_KEYS, PARTS } from '../src/review-delegate/delegate.ts';
-import { BUILD_COMMANDS, buildHelp, buildRequest, FLAG_TABLES, parseDelegationLine, PASS_STATE_FLAGS, PASS_STATES, rubricForPart } from '../src/review-state/build.ts';
+import { ADVISORY_REFUSALS, BUILD_COMMANDS, buildHelp, buildRequest, checkAdvisoryOnlyWarnRecord, FLAG_TABLES, NARROWED_PREGATE_FIXES, parseDelegationLine, PASS_STATE_FLAGS, PASS_STATES, PREGATE_ADVISORY_PAIRS, rubricForPart, type AdvisoryRefusal } from '../src/review-state/build.ts';
 import { main } from '../src/review-state/cli.ts';
 import { EXPORT_SCHEMA, NAMESPACE, projectState, uuidv5, type ReviewStateExport } from '../src/review-state/export.ts';
 import { allocateExclusiveFile, FIELD_FMT, isFreshForBinding, makeCtx, RENDER_EXAMPLES, RENDER_SCHEMA, RENDER_SHAPES, renderDelegationPolicyLine, tilde, unresolvedFindings, wirePart, type RenderCtx } from '../src/review-state/render.ts';
@@ -21,6 +21,17 @@ const BIN_PATH = join(REPO_ROOT, 'bin', 'review-state');
 const DESIGN_PATH = join(REPO_ROOT, 'docs', 'designs', 'review-run-state.md');
 
 const sha256 = (s: string | Buffer) => createHash('sha256').update(s).digest('hex');
+const pregateCheck = (id: string, status = 'pass', code = 'OK', stage = 'preflight') => ({ id, stage, status, code });
+const advisoryPregate = {
+  schema_version: 1, verdict: 'warn', requires_remote: [],
+  checks: [
+    pregateCheck('secrets', 'warn', 'PREGATE_SECRETS'),
+    ...['regen', 'strays', 'literals', 'policy-floor', 'timing', 'guards'].map((id) => pregateCheck(id)),
+  ],
+};
+const narrowedOverride = {
+  flag: '--result', sent: 'narrowed', used: 'passed', rule: 'narrowed-pregate-recorded-as-passed',
+};
 const uid = (n: number) =>
   [8, 4, 4, 4, 12].map((len, i) => (i === 2 ? '7' : i === 3 ? '8' : '') + n.toString(16).padStart(i === 2 || i === 3 ? len - 1 : len, '0')).join('-');
 
@@ -5170,11 +5181,12 @@ describe('bin/review-state', () => {
     const shFences = [...callsDoc.matchAll(/```sh\n([\s\S]*?)\n```/g)].map((m) =>
       m[1]!.split('\n').map((l) => l.trim()).filter((l) => l.length > 0 && !l.startsWith('#')),
     );
-    expect(shFences.length).toBeGreaterThanOrEqual(4);
+    expect(shFences.length).toBeGreaterThanOrEqual(5);
     const seqLines = shFences[0]!;
     const stoppedLines = shFences[1]!;
     const escalatedLines = shFences[2]!;
     const blockedLines = shFences[3]!;
+    const narrowedLines = shFences[4]!;
 
     const exCommit = '0123456789abcdef0123456789abcdef01234567';
     const exBase = '89abcdef0123456789abcdef0123456789abcdef';
@@ -5208,6 +5220,7 @@ describe('bin/review-state', () => {
       });
       writeFileSync(join(dir, 'probe-0123456789ab.json'), '{"outcome":"passed"}\n');
       writeFileSync(join(dir, 'pregate.json'), '{"verdict":"PASS"}\n');
+      writeJson(dir, 'pregate-preflight.json', advisoryPregate);
       writeFileSync(join(dir, 'documentation.md'), '### Documentation\nPassed.\n');
     };
 
@@ -5274,6 +5287,15 @@ describe('bin/review-state', () => {
     }
     const blockedState = JSON.parse(readFileSync(join(dBlocked, 'review-run-state.json'), 'utf8')) as ReviewRunState;
     expect(blockedState.finish?.outcome).toBe('blocked');
+
+    const dNarrowed = newDir();
+    prepFiles(dNarrowed);
+    const [startNarrowed, recordNarrowed] = narrowedLines;
+    expect(narrowedLines).toHaveLength(2);
+    expect(runCli(subLine(startNarrowed!, dNarrowed)).json.reason).toBe('recorded');
+    expect(runCli(subLine(recordNarrowed!, dNarrowed)).json).toMatchObject({
+      reason: 'recorded', detail: { overrides: [narrowedOverride] },
+    });
 
     const gitInfo: GitInfo = {
       repo: '/fixture/.git',
@@ -8538,10 +8560,12 @@ describe('review-state refusal replays', () => {
     ]) {
       const refusal = build(dir, 'record gate', ...flags, ...badFlags);
       expect(refusal.json).toMatchObject({
-        reason: 'invalid-input', detail: { violations: [{
+        reason: 'invalid-input', fix: NARROWED_PREGATE_FIXES.flags, detail: { violations: [{
           path: '--result', rule: 'invalid-value', expected: 'narrowed-requires-pass-verdicts-and-skipped-lane',
         }] },
       });
+      expect(refusal.err.split('\n')[1]).toBe(`FIX: ${NARROWED_PREGATE_FIXES.flags}`);
+      expect(existsSync(join(dir, 'build-overrides.jsonl'))).toBe(false);
       expect(readFileSync(statePath, 'utf8')).toBe(before);
       expect(readdirSync(dir).filter((name) => name.startsWith('request-record-gate-'))).toEqual([]);
     }
@@ -8565,6 +8589,143 @@ describe('review-state refusal replays', () => {
     expect(raw.json).toMatchObject({
       reason: 'invalid-input', detail: { violations: [{ path: 'result', rule: 'invalid-enum' }] },
     });
+    const alternate = build(dir, 'record gate', '--gate-id', uid(1522), ...flags.slice(2),
+      '--pregate-raw-verdict', 'PASSED', '--pregate-wrapper-verdict', 'PASS', '--skipped-lane', 'local-selection');
+    expect(alternate.json).toMatchObject({ reason: 'recorded', detail: { overrides: [narrowedOverride] } });
+    expect(readState(dir).gates[1]).toMatchObject({
+      result: 'passed', reason: 'local selection skipped on continuation',
+      details: { raw_verdict: 'PASSED', wrapper_verdict: 'PASS', record_sha256: recordSha },
+    });
+  });
+
+  const warnRecordPath = 'pregate-preflight.json';
+  const warnReason = 'local selection skipped after preflight';
+  const narrowedFlags = () => [
+    '--gate-id', uid(1523), '--name', 'pregate', '--result', 'narrowed',
+    '--commit', headSha, '--base', baseSha, '--wtree', 'wt:clean',
+    '--pregate-policy', 'base', '--reason', warnReason,
+  ];
+  test("replays PR #331's advisory-only narrowed pregate and renders both verdicts", () => {
+    const timing = pregateCheck('timing', 'warn', 'PREGATE_TIMING_ASSERTION');
+    const both = { ...advisoryPregate, checks: advisoryPregate.checks.map((check) => check.id === 'timing' ? timing : check) };
+    const timingOnly = { ...both, checks: both.checks.map((check) => check.id === 'secrets' ? pregateCheck('secrets') : check) };
+    for (const [raw, fixture] of [['warn', advisoryPregate], ['WARN', advisoryPregate], ['warn', timingOnly], ['warn', both]] as const) {
+      const dir = newDir();
+      expect(callCmd(dir, 'start', mkStart(1, { wtree: 'wt:clean' })).json.reason).toBe('recorded');
+      const bytes = readFileSync(writeJson(dir, warnRecordPath, fixture));
+      const gate = () => build(dir, 'record gate', ...narrowedFlags(), '--pregate-raw-verdict', raw,
+        '--pregate-wrapper-verdict', 'pass', '--pregate-record', warnRecordPath, '--skipped-lane', 'local-selection');
+      expect(gate().json).toMatchObject({ reason: 'recorded', detail: { overrides: [narrowedOverride] } });
+      expect(readState(dir).gates[0]).toMatchObject({ result: 'passed', reason: warnReason, details: {
+        raw_verdict: raw, wrapper_verdict: 'pass', policy: 'base', record_path: warnRecordPath,
+        record_sha256: sha256(bytes), skipped_lanes: ['local-selection'],
+      } });
+      if (raw !== 'warn' || fixture !== advisoryPregate) continue;
+      const before = readFileSync(join(dir, stateFile), 'utf8');
+      expect(gate().json.reason).toBe('replayed');
+      expect(readFileSync(join(dir, stateFile), 'utf8')).toBe(before);
+      expect(build(dir, 'record gate', '--gate-id', uid(1524), '--name', 'greptile', '--result', 'not-run',
+        '--commit', headSha, '--base', baseSha, '--greptile-value', 'skipped — no root configuration').json.reason).toBe('recorded');
+      expect(callCmd(dir, 'checkpoint', {
+        checkpoint_id: uid(1525), kind: 'ready', base: baseSha, wtree: 'wt:clean',
+      }).json.reason).toBe('recorded');
+      const rendered = callCmd(dir, 'render', { output: 'full-receipt' });
+      expect(rendered.code, rendered.out).toBe(0);
+      const receipt = readFileSync(rendered.json.files[0].path, 'utf8');
+      expect(receipt).toMatch(/^Ship gates: .*\n- pregate: warn; wrapper: pass; policy: base;/m);
+    }
+  });
+
+  test('refuses ineligible narrowed pregates in order without writing or exposing evidence', () => {
+    const dir = newDir();
+    expect(callCmd(dir, 'start', mkStart()).json.reason).toBe('recorded');
+    const before = readFileSync(join(dir, stateFile), 'utf8');
+    const marker = 'SYNTHETIC_PRIVATE_PREGATE_MARKER';
+    const fixture = { ...advisoryPregate, checks: advisoryPregate.checks.map((check) =>
+      ({ ...check, detail: marker, lines: [marker], fix: marker })) };
+    const bytes = (data: unknown) => Buffer.from(JSON.stringify(data));
+    const assertRefusal = (flags: string[], fix: string, path = '--result') => {
+      const result = build(dir, 'record gate', ...narrowedFlags(), ...flags);
+      const violation = path === '--result'
+        ? { path, rule: 'invalid-value', expected: 'narrowed-requires-pass-verdicts-and-skipped-lane' }
+        : { path, rule: 'evidence-outside-dir', expected: 'valid-evidence-file-in-dir' };
+      expect(result.json).toMatchObject({ reason: 'invalid-input', fix, detail: { violations: [violation] } });
+      expect(result.err.split('\n')[1]).toBe(`FIX: ${fix}`);
+      expect(result.out + result.err).not.toContain(marker);
+      expect(readFileSync(join(dir, stateFile), 'utf8')).toBe(before);
+      expect(readdirSync(dir).filter((name) => name.startsWith('request-record-gate-'))).toEqual([]);
+      expect(existsSync(join(dir, 'build-overrides.jsonl'))).toBe(false);
+    };
+    writeFileSync(join(dir, warnRecordPath), bytes(fixture));
+    const verdicts = ['--pregate-raw-verdict', 'warn', '--pregate-wrapper-verdict', 'pass'];
+    const skipped = ['--skipped-lane', 'local-selection'];
+    const record = ['--pregate-record', warnRecordPath];
+    const outside = ['--pregate-record', '../outside.json'];
+    assertRefusal([...verdicts, ...skipped], NARROWED_PREGATE_FIXES.missingRecord);
+    assertRefusal([...verdicts, ...skipped, ...outside], NARROWED_PREGATE_FIXES.recordPath, '--pregate-record');
+    assertRefusal([...verdicts, ...outside], NARROWED_PREGATE_FIXES.flags);
+    assertRefusal([...verdicts, ...record], NARROWED_PREGATE_FIXES.flags);
+    assertRefusal(['--pregate-raw-verdict', 'warn', '--pregate-wrapper-verdict', 'failed', ...skipped, ...record], NARROWED_PREGATE_FIXES.flags);
+    assertRefusal(['--pregate-raw-verdict', 'fail', '--pregate-wrapper-verdict', 'pass', ...skipped, ...record], NARROWED_PREGATE_FIXES.flags);
+
+    const secrets = fixture.checks[0]!;
+    const changeSecret = (change: Record<string, unknown>) => ({ ...fixture, checks: [{ ...secrets, ...change }, ...fixture.checks.slice(1)] });
+    const append = (check: unknown) => ({ ...fixture, checks: [...fixture.checks, check] });
+    const precedence = append(pregateCheck('lanes', 'pass', 'OK', 'tests'));
+    precedence.checks[0] = { ...secrets, status: 'fail' };
+    const cases: [AdvisoryRefusal, Buffer, string?, string?][] = [
+      ['not-utf8-json', Buffer.concat([Buffer.from('!'), bytes(fixture)])],
+      ['not-utf8-json', Buffer.concat([Buffer.from([0xff]), bytes(fixture)])],
+      ['not-utf8-json', Buffer.concat([Buffer.from('\uFEFF'), bytes(fixture)])],
+      ['not-object', bytes([fixture])],
+      ['schema-version', bytes({ ...fixture, schema_version: 2 })],
+      ['verdict', bytes({ ...fixture, verdict: 'pass' })],
+      ['checks-shape', bytes({ ...fixture, checks: [] })],
+      ['checks-shape', bytes({ ...fixture, checks: undefined })],
+      ['checks-shape', bytes(append(null))],
+      ['checks-shape', bytes(changeSecret({ id: 1 }))],
+      ['checks-shape', bytes(changeSecret({ status: undefined }))],
+      ['stage', bytes(changeSecret({ stage: undefined })), 'secrets', 'PREGATE_SECRETS'],
+      ['stage', bytes(changeSecret({ stage: 1 })), 'secrets', 'PREGATE_SECRETS'],
+      ['stage', bytes(append(pregateCheck('lanes', 'warn', 'PREGATE_NO_LANE', 'tests'))), 'lanes', 'PREGATE_NO_LANE'],
+      ['stage', bytes(append(pregateCheck('lanes', 'pass', 'OK', 'tests'))), 'lanes', 'OK'],
+      ['stage', bytes(precedence), 'lanes', 'OK'],
+      ['duplicate-id', bytes(append(secrets)), 'secrets', 'PREGATE_SECRETS'],
+      ['duplicate-id', bytes(append(fixture.checks[1])), 'regen', 'OK'],
+      ...(['fail', 'incomplete', 'not_installed', 'WARN'] as const).map((status) =>
+        ['status', bytes(changeSecret({ status })), 'secrets', 'PREGATE_SECRETS'] as [AdvisoryRefusal, Buffer, string, string]),
+      ['no-warn', bytes(changeSecret({ status: 'pass' }))],
+      ['non-advisory-warn', bytes(changeSecret({ code: 'pregate_secrets' })), 'secrets', 'invalid'],
+      ['non-advisory-warn', bytes(changeSecret({ id: marker + ' id', code: marker + ' code' })), 'invalid', 'invalid'],
+      ['requires-remote', bytes({ ...fixture, requires_remote: [{}] })],
+      ['requires-remote', bytes({ ...fixture, requires_remote: [{ cleared: true }] })],
+      ['requires-remote', bytes({ ...fixture, requires_remote: null })],
+    ];
+    for (const [id, code] of [['strays', 'PREGATE_STRAYS'], ['timing', 'OTHER_TIMING'],
+      ['policy-floor', 'STABLE_RELEASE_UNKNOWN'], ['literals', 'PREGATE_LITERALS']] as const) {
+      // In particular, a literals downgrade alongside the secrets advisory still refuses.
+      const checks = fixture.checks.map((check) => check.id === id ? { ...check, status: 'warn', code } : check);
+      cases.push(['non-advisory-warn', bytes({ ...fixture, checks }), id, code]);
+    }
+    for (const reason of ADVISORY_REFUSALS) {
+      expect(cases.some(([expectedReason]) => expectedReason === reason), reason).toBe(true);
+    }
+    for (const [reason, input, check, code] of cases) {
+      expect(checkAdvisoryOnlyWarnRecord(input)).toEqual({ ok: false, reason, ...(check === undefined ? {} : { check, code }) });
+      writeFileSync(join(dir, warnRecordPath), input);
+      const tokens = check === undefined ? '' : `; check ${check} ${code}`;
+      const fix = NARROWED_PREGATE_FIXES.recordContent.replace('<AdvisoryRefusal>[; check <check> <code>]', reason + tokens);
+      assertRefusal([...verdicts, ...skipped, ...record], fix);
+    }
+    expect(checkAdvisoryOnlyWarnRecord(bytes({ ...fixture, extra: marker }))).toEqual({ ok: true });
+    expect(checkAdvisoryOnlyWarnRecord(bytes({ ...fixture, requires_remote: undefined }))).toEqual({ ok: true });
+  });
+
+  test('the narrowed pregate calls documentation matches the fix texts and advisory pairs', () => {
+    const doc = readFileSync(join(REPO_ROOT, 'docs', 'review-run-state-calls.md'), 'utf8');
+    const section = doc.split('### Narrowed pregate credit\n')[1]!.split('\n## Example calls')[0]!;
+    for (const fix of Object.values(NARROWED_PREGATE_FIXES)) expect(section).toContain(fix);
+    for (const [id, code] of PREGATE_ADVISORY_PAIRS) expect(section).toContain(`| \`${id}\` | \`${code}\` |`);
   });
 
   test("replays PR #322's open cycle-1 pass at finish (C25): closes the pass and retries finish", () => {

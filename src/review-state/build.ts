@@ -217,7 +217,7 @@ export function buildHelp(): string {
     fmtTable('start', START_FLAGS),
     ...PASS_STATES.map((st) => fmtTable(`record pass (--state ${st})`, PASS_STATE_FLAGS[st])),
     fmtTable('record correction', CORRECTION_FLAGS),
-    fmtTable('record gate', GATE_FLAGS),
+    fmtTable('record gate', GATE_FLAGS) + '\n  narrowed pregate: --result narrowed needs --skipped-lane, a pass/passed wrapper verdict and a raw verdict of pass/passed, or warn with an advisory-only --pregate-record (docs/review-run-state-calls.md#narrowed-pregate-credit)',
     fmtTable('record audit', AUDIT_FLAGS),
     fmtTable('checkpoint', CHECKPOINT_FLAGS),
     fmtTable('finish', FINISH_FLAGS),
@@ -229,13 +229,85 @@ export type BuildOverride = { flag: string; sent: string | string[]; used: strin
 export type BuildDerived = { flag: string; used: string; rule: string };
 export type BuildRequestResult =
   | { ok: true; request: Record<string, unknown>; overrides: BuildOverride[]; derived?: BuildDerived[] }
-  | { ok: false; reason: 'usage' | 'invalid-input'; detail: Record<string, unknown> };
+  | { ok: false; reason: 'usage' | 'invalid-input'; detail: Record<string, unknown>; fix?: string };
 
 const toIntOrString = (v: string): number | string => (/^\d+$/.test(v) && Number.isSafeInteger(Number(v)) ? Number(v) : v);
 const toNumberOrString = (v: string): number | string => (v.trim() !== '' && /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(v) && Number.isFinite(Number(v)) ? Number(v) : v);
 
-function failInvalid(path: string, rule: string, expected: string): BuildRequestResult {
-  return { ok: false, reason: 'invalid-input', detail: { violations: [{ path, rule, expected }] } };
+function failInvalid(path: string, rule: string, expected: string, fix?: string): BuildRequestResult {
+  return { ok: false, reason: 'invalid-input', detail: { violations: [{ path, rule, expected }] }, ...(fix === undefined ? {} : { fix }) };
+}
+
+export const PREGATE_ADVISORY_PAIRS = [
+  ['secrets', 'PREGATE_SECRETS'],
+  ['timing', 'PREGATE_TIMING_ASSERTION'],
+] as const;
+
+const NARROWED_PREGATE_DOC = 'See docs/review-run-state-calls.md#narrowed-pregate-credit.';
+export const NARROWED_PREGATE_FIXES = {
+  flags: `A narrowed pregate needs --skipped-lane, a pass or passed --pregate-wrapper-verdict, and a raw verdict of pass, passed or warn. Send the verdicts the preflight and wrapper produced; never change one to pass this check. If they are as produced, record no narrowed gate and follow the calls document's Degraded path. ${NARROWED_PREGATE_DOC}`,
+  missingRecord: `Raw verdict warn needs --pregate-record naming the preflight record copied into --dir; rerun with it. ${NARROWED_PREGATE_DOC}`,
+  recordPath: `--pregate-record must name a regular file inside --dir: the copied preflight record. ${NARROWED_PREGATE_DOC}`,
+  recordContent: `--pregate-record is not a preflight record whose only warnings are the secrets or timing advisories (reason: <AdvisoryRefusal>[; check <check> <code>]). Only those warnings are credited; never edit the record or the verdict to pass this check. Record no narrowed gate and follow the calls document's Degraded path. ${NARROWED_PREGATE_DOC}`,
+} as const;
+
+export const ADVISORY_REFUSALS = [
+  'not-utf8-json', 'not-object', 'schema-version', 'verdict', 'checks-shape',
+  'stage', 'duplicate-id', 'status', 'no-warn', 'non-advisory-warn', 'requires-remote',
+] as const;
+export type AdvisoryRefusal = (typeof ADVISORY_REFUSALS)[number];
+
+export function checkAdvisoryOnlyWarnRecord(bytes: Buffer):
+  { ok: true } | { ok: false; reason: AdvisoryRefusal; check?: string; code?: string } {
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch (err) {
+    if (!(err instanceof TypeError)) throw err;
+    return { ok: false, reason: 'not-utf8-json' };
+  }
+  let record: unknown;
+  try {
+    record = JSON.parse(text);
+  } catch (err) {
+    if (!(err instanceof SyntaxError)) throw err;
+    return { ok: false, reason: 'not-utf8-json' };
+  }
+  if (!isObj(record)) return { ok: false, reason: 'not-object' };
+  if (record.schema_version !== 1) return { ok: false, reason: 'schema-version' };
+  if (record.verdict !== 'warn') return { ok: false, reason: 'verdict' };
+
+  type Check = Record<string, unknown> & { id: string; status: string };
+  const checks: unknown = record.checks;
+  if (!Array.isArray(checks) || checks.length === 0 || !checks.every((check): check is Check =>
+    isObj(check) && typeof check.id === 'string' && typeof check.status === 'string'
+  )) return { ok: false, reason: 'checks-shape' };
+
+  const refuseCheck = (reason: AdvisoryRefusal, { id, code }: Check) => ({
+    ok: false as const,
+    reason,
+    check: /^[a-z0-9-]{1,32}$/.test(id) ? id : 'invalid',
+    code: isStr(code, 1, 64) && /^[A-Z0-9_]{1,64}$/.test(code) ? code : 'invalid',
+  });
+  const wrongStage = checks.find((check) => check.stage !== 'preflight');
+  if (wrongStage) return refuseCheck('stage', wrongStage);
+  const ids = new Set<string>();
+  for (const check of checks) {
+    if (ids.has(check.id)) return refuseCheck('duplicate-id', check);
+    ids.add(check.id);
+  }
+  const wrongStatus = checks.find((check) => check.status !== 'pass' && check.status !== 'warn');
+  if (wrongStatus) return refuseCheck('status', wrongStatus);
+  const warnings = checks.filter((check) => check.status === 'warn');
+  if (warnings.length === 0) return { ok: false, reason: 'no-warn' };
+  const otherWarning = warnings.find((check) =>
+    !PREGATE_ADVISORY_PAIRS.some(([id, code]) => check.id === id && check.code === code));
+  if (otherWarning) return refuseCheck('non-advisory-warn', otherWarning);
+  const remote = record.requires_remote;
+  if (remote !== undefined && !(Array.isArray(remote) && remote.length === 0)) {
+    return { ok: false, reason: 'requires-remote' };
+  }
+  return { ok: true };
 }
 
 function parseTableArgs(
@@ -591,6 +663,7 @@ export function buildRequest(command: CommandName, args: readonly string[], real
     let result = scalars.get('--result')!;
     let reason = scalars.get('--reason');
     const derived: BuildDerived[] = [];
+    let warnRecord: Extract<ReturnType<typeof checkDirFile>, { ok: true }> | undefined;
     if (name.startsWith('probe-') && (result === 'reproduced' || result === 'inconclusive')) {
       const outcome = result;
       const rule = 'probe-outcome-to-gate-result';
@@ -603,8 +676,22 @@ export function buildRequest(command: CommandName, args: readonly string[], real
     } else if (name === 'pregate' && result === 'narrowed') {
       const raw = scalars.get('--pregate-raw-verdict')?.toLowerCase();
       const wrapper = scalars.get('--pregate-wrapper-verdict')?.toLowerCase();
-      if (!lists.get('--skipped-lane')?.length || (raw !== 'pass' && raw !== 'passed') || (wrapper !== 'pass' && wrapper !== 'passed')) {
-        return failInvalid('--result', 'invalid-value', 'narrowed-requires-pass-verdicts-and-skipped-lane');
+      const refuseNarrowed = (fix: string) =>
+        failInvalid('--result', 'invalid-value', 'narrowed-requires-pass-verdicts-and-skipped-lane', fix);
+      if (!lists.get('--skipped-lane')?.length || (raw !== 'pass' && raw !== 'passed' && raw !== 'warn') || (wrapper !== 'pass' && wrapper !== 'passed')) {
+        return refuseNarrowed(NARROWED_PREGATE_FIXES.flags);
+      }
+      if (raw === 'warn') {
+        const recPath = scalars.get('--pregate-record');
+        if (recPath === undefined) return refuseNarrowed(NARROWED_PREGATE_FIXES.missingRecord);
+        const check = checkDirFile(realDir, recPath);
+        if (!check.ok) return failInvalid('--pregate-record', check.error, 'valid-evidence-file-in-dir', NARROWED_PREGATE_FIXES.recordPath);
+        const advisory = checkAdvisoryOnlyWarnRecord(check.bytes);
+        if (!advisory.ok) {
+          const tokens = advisory.check === undefined ? '' : `; check ${advisory.check} ${advisory.code}`;
+          return refuseNarrowed(NARROWED_PREGATE_FIXES.recordContent.replace('<AdvisoryRefusal>[; check <check> <code>]', advisory.reason + tokens));
+        }
+        warnRecord = check;
       }
       result = 'passed';
       over('--result', 'narrowed', result, 'narrowed-pregate-recorded-as-passed');
@@ -623,7 +710,7 @@ export function buildRequest(command: CommandName, args: readonly string[], real
     if (keep(scalars, '--pregate-policy', name !== 'pregate', 'pregate-gate-only')) details!.policy = scalars.get('--pregate-policy')!;
     if (keep(scalars, '--pregate-record', name !== 'pregate', 'pregate-gate-only')) {
       const recPath = scalars.get('--pregate-record')!;
-      const check = checkDirFile(realDir, recPath);
+      const check = warnRecord ?? checkDirFile(realDir, recPath);
       if (!check.ok) return failInvalid('--pregate-record', check.error, 'valid-evidence-file-in-dir');
       details!.record_path = recPath;
       details!.record_sha256 = check.sha256;
@@ -822,7 +909,7 @@ export function executeBuild(
 
   const built = buildRequest(validCommand, flagArgs, realDir);
   if (!built.ok) {
-    return makeEnvelope(validCommand, built.reason, built.detail, validStatePath, null, undefined, helperVersion);
+    return makeEnvelope(validCommand, built.reason, built.detail, validStatePath, null, built.fix, helperVersion);
   }
 
   const bytes = Buffer.from(`${JSON.stringify(built.request)}\n`, 'utf8');

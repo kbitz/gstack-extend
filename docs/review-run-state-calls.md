@@ -23,7 +23,7 @@ Active by default when (1) the skill preamble printed an `EXTEND_ROOT:` line, (2
 Other commands:
 - `record correction`: `--correction-id`, `--pass-id`, `--voice-id`, `--attempt-id`, `--finding-id`, and the changed `--adjudication`, `--resolution`, `--receipt-class` and `--fixed-in` flags. To update `Unresolved:`, find the latest pass whose selected attempts reported the finding. Target one of those reports. The receipt applies a valid correction on any of them to the whole finding. When triage reaffirms a receipt class after a finding is reported again, record it on a selected report in that pass.
   Correction validation and `--supersedes` use the exact report named by the target tuple. Omit `--supersedes` to use that report's latest earlier correction (none for its first correction). A contradicting `--supersedes` is replaced and reported as an override. To fix a previously rejected report, pass `--adjudication accepted` with `--resolution fixed`. With `--adjudication rejected`, omit `--resolution`: the helper writes `unknown`, and any other `--resolution` is replaced with `unknown` and reported as an override.
-- `record gate`: `--gate-id`, `--name`, `--result`, optional `--reason`, `--commit`, optional `--base` and `--wtree`, repeated `--evidence <relative path>`, plus `--greptile-value` and optional `--greptile-run` for `greptile`, or `--pregate-raw-verdict`, `--pregate-wrapper-verdict`, `--pregate-policy`, `--pregate-record <relative path>` and repeated `--skipped-lane` (defaulting to none) for `pregate`. On a `probe-*` gate, `build` maps `reproduced` to `failed` and `inconclusive` to `blocked` with override rule `probe-outcome-to-gate-result`, and derives `--reason` from the probe outcome under the same rule when omitted. On `pregate`, `build` maps `narrowed` to `passed` with override rule `narrowed-pregate-recorded-as-passed` only when both verdicts are `pass` or `passed` (case-insensitive) and at least one `--skipped-lane` is supplied. Otherwise it refuses `--result` with `narrowed-requires-pass-verdicts-and-skipped-lane`. The stored skipped lanes distinguish a narrowed pregate from a full pregate.
+- `record gate`: `--gate-id`, `--name`, `--result`, optional `--reason`, `--commit`, optional `--base` and `--wtree`, repeated `--evidence <relative path>`, plus `--greptile-value` and optional `--greptile-run` for `greptile`, or `--pregate-raw-verdict`, `--pregate-wrapper-verdict`, `--pregate-policy`, `--pregate-record <relative path>` and repeated `--skipped-lane` (defaulting to none) for `pregate`. On a `probe-*` gate, `build` maps `reproduced` to `failed` and `inconclusive` to `blocked` with override rule `probe-outcome-to-gate-result`, and derives `--reason` from the probe outcome under the same rule when omitted. On `pregate`, a passing wrapper and at least one skipped lane allow `narrowed` with raw `pass` or `passed`, or with raw `warn` backed by an advisory-only preflight record. See [Narrowed pregate credit](#narrowed-pregate-credit) for evidence, refusals and recovery. The stored skipped lanes distinguish a narrowed pregate from a full pregate.
 - `record audit`: `--audit-id`, `--name` (`coverage` or `documentation`), `--result`, `--commit`, optional `--base` and `--wtree`, repeated `--evidence <relative path>`, plus optional `--coverage-pct` (number or `null`, default `null`) and optional `--coverage-threshold` for `coverage`, or `--report-id` and `--section <relative path>` for `documentation`. For `coverage`, `--coverage-threshold` is the threshold decision: the threshold percentage as a number or a label of at most 64 characters, never an explanation; it is required when `--coverage-pct` is a number and omitted when the audit has no percentage, in which case the helper writes `"n/a"`. A waiver, skip or other explanation goes in `--result` (at most 200 characters), the receipt's `<status or waiver>` slot: a skipped or not-applicable audit sends `--result "skipped — <reason>"` with neither coverage flag. When a non-numeric `--coverage-threshold` is longer than 64 characters and `<result> — <text>` fits within 200 characters, `build` moves the text into `result` as `<result> — <text>`, writes `"see result"` as the threshold, and reports both `--coverage-threshold` and `--result` as overrides with rule `threshold-explanation-in-result`.
 - `checkpoint`: `--checkpoint-id`, `--kind`, optional `--base`, `--wtree`, `--session-id`, and repeated `--evidence <relative path>`.
 - `finish`: `--outcome`, `--base`, optional `--stop-reason`, `--delta-base`, `--stop-count`, `--wtree`, `--review-restriction-resolved` (presence flag), `--readiness-confirmed-at`, repeated `--user-facing-change`, repeated `--evidence <relative path>`, and either `--full-review-commit`, `--full-review-tree` and `--full-review-source` (available) or `--full-review-unavailable <reason>` (unavailable).
@@ -31,6 +31,47 @@ Other commands:
 When a flag contradicts a value the helper sets from another flag or the run state (for example `--resolution open` on a rejecting correction, `--supersedes` naming an earlier correction than the latest, `--delta-from` with `--coverage full`, or `--session-id` on a checkpoint other than `resume`), `build` uses the helper's value, prints one `WARNING BUILD_OVERRIDE:` line per such flag on stderr, lists it in the result's `detail.overrides`, appends it to `build-overrides.jsonl` in `--dir`, and still records; continue without a retry. Missing caller facts and flags that conflict where neither side is determined are still refused. Design D13's **Builder coverage of cross-field rules** lists every rule.
 
 For compatibility with successful older requests, an omitted `--resolution` stays omitted when the targeted report's effective resolution is already `unknown`. A read-only lookup of the validated run state preserves that omission on new corrections and preserves each existing correction's recorded resolution shape on replay; otherwise the helper derives `unknown`. Explicit `--resolution unknown` still writes `unknown`; a contradicting resolution uses the same request shape as omission, with override `used: null` when the key stays omitted. The recorder remains authoritative under its state lock; the lookup never changes the validator, stored format or `--input` behavior.
+
+### Narrowed pregate credit
+
+For `record gate --name pregate --result narrowed`, verdict flags are case-insensitive. On success, the gate records as `passed` with override `narrowed-pregate-recorded-as-passed`. The gate preserves both verdict flags and the reason verbatim.
+
+| Raw verdict | Wrapper verdict | Skipped lanes | Record | Outcome |
+| --- | --- | --- | --- | --- |
+| Other than `pass`, `passed` or `warn` | Any | Any | Unopened | Refusal A |
+| `pass`, `passed` or `warn` | Other than `pass` or `passed` | Any | Unopened | Refusal A |
+| `pass`, `passed` or `warn` | `pass` or `passed` | None | Unopened | Refusal A |
+| `warn` | `pass` or `passed` | At least one | Flag omitted | Refusal B |
+| `warn` | `pass` or `passed` | At least one | Named file missing, outside `--dir` or not a regular file | Refusal C |
+| `warn` | `pass` or `passed` | At least one | Valid path, content fails the advisory rule | Refusal D |
+| `warn` | `pass` or `passed` | At least one | Valid path and advisory-only content | Recorded with the override |
+| `pass` or `passed` | `pass` or `passed` | At least one | Required by the recorder. The builder hashes a supplied record without classifying its content. Invalid paths still get the existing evidence-file refusal. | Recorded with the override when evidence is valid |
+
+The builder checks A through D in order. All four refusals use `invalid-input`. A, B and D use `--result`, `invalid-value` and `narrowed-requires-pass-verdicts-and-skipped-lane`. C uses `--pregate-record`, the evidence-file rule (for example `evidence-outside-dir`), and `valid-evidence-file-in-dir`. Paths are resolved through symlinks and must lead to a regular file inside `--dir`. Builder refusals write no request, state or override-log entry.
+
+| Refusal | Fix |
+| --- | --- |
+| A | `A narrowed pregate needs --skipped-lane, a pass or passed --pregate-wrapper-verdict, and a raw verdict of pass, passed or warn. Send the verdicts the preflight and wrapper produced; never change one to pass this check. If they are as produced, record no narrowed gate and follow the calls document's Degraded path. See docs/review-run-state-calls.md#narrowed-pregate-credit.` |
+| B | `Raw verdict warn needs --pregate-record naming the preflight record copied into --dir; rerun with it. See docs/review-run-state-calls.md#narrowed-pregate-credit.` |
+| C | `--pregate-record must name a regular file inside --dir: the copied preflight record. See docs/review-run-state-calls.md#narrowed-pregate-credit.` |
+| D | `--pregate-record is not a preflight record whose only warnings are the secrets or timing advisories (reason: <AdvisoryRefusal>[; check <check> <code>]). Only those warnings are credited; never edit the record or the verdict to pass this check. Record no narrowed gate and follow the calls document's Degraded path. See docs/review-run-state-calls.md#narrowed-pregate-credit.` |
+
+For D, the builder checks each rule across the entire record before moving to the next. It requires strict UTF-8 JSON without a BOM, a JSON object, numeric `schema_version` of 1, and `verdict` of `warn`. It then requires a nonempty `checks` array of objects with string IDs and statuses, all stages exactly `preflight`, unique check IDs, and every status exactly `pass` or `warn`. At least one check must warn. Each warning must match one of these exact case-sensitive ID and code pairs.
+
+| Check ID | Code |
+| --- | --- |
+| `secrets` | `PREGATE_SECRETS` |
+| `timing` | `PREGATE_TIMING_ASSERTION` |
+
+Finally, `requires_remote` must be absent or an empty array. Even a cleared obligation is refused because this record must describe a preflight without lanes. Extra fields are allowed. The builder ignores free-form check text and uses only the structured refusal reason and safe check tokens in the fix.
+
+Credit relies on upstream's advisory classification. In gstack 1.104.2.0, `secrets` cannot be downgraded and its only `warn` is its advisory branch. The `timing` warning code is advisory and cannot come from a downgraded failure. Warnings from `strays` or `policy-floor`, and warnings carrying a downgraded failure code, receive no credit.
+
+The wrapper verdict is the caller's attestation that `bin/secret-dispositions --stage preflight` passed on the same record bytes. The wrapper pass does not establish that anyone reviewed the advisories. Before calling, compare the saved evaluation's `raw_sha256` with the SHA-256 of the copy named by `--pregate-record`. If they differ, evaluate that copy before sending a passing wrapper verdict. The builder, recorder and skill leave this comparison to the caller. The builder also leaves the record's head, tree and base unbound to `--commit`.
+
+The classifier uses the same bytes the builder hashes. For a new gate, the recorder rehashes before locking and checks path, file identity, size and modification time under the lock. An identical replay returns before those new-gate checks. The credit rule helps callers catch mistakes. A direct `--result passed` skips the credit rule even with skipped lanes and a raw warning, and misreporting a warning as a raw pass also skips classification.
+
+On refusal during `/review-and-prep`, follow the [Degraded path](#degraded-path-design-d1). Keep the actual verdicts and record intact. A failed preflight never records as narrowed. An older helper without this rule refuses raw `warn` with the generic `--input` fix and no `#narrowed-pregate-credit` anchor. Follow the Degraded path for this invocation and upgrade before the next run.
 
 ## Example calls
 
@@ -71,6 +112,13 @@ Separate merge-stage BLOCKED example. Here the base is the last committed merge'
 
 ```sh
 "<extend-root>/bin/review-state" build finish --dir <evidence directory> --outcome blocked --base 89abcdef0123456789abcdef0123456789abcdef --stop-reason merge-blocked
+```
+
+Narrowed pregate after an advisory-only preflight:
+
+```sh
+"<extend-root>/bin/review-state" build start --dir <evidence directory> --run-id 019315e0-0000-7000-8000-000000000021 --base 89abcdef0123456789abcdef0123456789abcdef --plan-ref plan.md --plan-sha256 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --policy-source "none supplied" --max-continuations 2
+"<extend-root>/bin/review-state" build record gate --dir <evidence directory> --gate-id 019315e0-0000-7000-8000-000000000022 --name pregate --result narrowed --commit 0123456789abcdef0123456789abcdef01234567 --base 89abcdef0123456789abcdef0123456789abcdef --pregate-raw-verdict warn --pregate-wrapper-verdict pass --pregate-policy base --pregate-record pregate-preflight.json --skipped-lane local-selection
 ```
 
 ## Fixed points
