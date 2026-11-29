@@ -8854,6 +8854,19 @@ describe('cross-cycle finding identity', () => {
   };
   const imports = (dir: string, id: number, bytes: Buffer, stops = 1) =>
     start(dir, id, { continuation: continued(stops), prior_state: copyPrior(dir, bytes) });
+  const buildRecorded = (dir: string, args: string[]) => {
+    const result = spawnWithFileOutput(BIN_PATH, ['build', ...args, '--dir', dir], { cwd: repo, env: GIT_ENV, encoding: 'utf8' });
+    expect(result.status, result.stderr || result.stdout).toBe(0);
+    expect(JSON.parse(result.stdout).reason).toBe('recorded');
+  };
+  const buildStart = (dir: string, id: number, ...flags: string[]) =>
+    buildRecorded(dir, ['start', '--run-id', uid(id), '--base', baseSha, '--plan-ref', 'docs/plan.md',
+      '--plan-sha256', sha256('plan-bytes'), '--policy-source', 'none supplied', '--max-continuations', '3', ...flags]);
+  const buildPass = (dir: string, id: number, state: string, ...flags: string[]) =>
+    buildRecorded(dir, ['record', 'pass', '--pass-id', uid(id), '--state', state, ...flags]);
+  const buildBegin = (dir: string, pass: number, ...voices: string[]) =>
+    buildPass(dir, pass, 'started', '--scope', 'local', '--cycle', '1', '--coverage', 'full',
+      '--commit', headSha, '--base', baseSha, ...voices.flatMap((voice) => ['--voice', voice]));
   const render = (dir: string, input: unknown) => {
     const result = callCmd(dir, 'render', input);
     expect(result.code, result.out).toBe(0);
@@ -9468,6 +9481,52 @@ describe('cross-cycle finding identity', () => {
     const wrong = start(wrongSameHead, 1330, { continuation: continued(), prior_state: { ...wrongPrior, sha256: prior.sha256 } });
     expect(wrong.json).toMatchObject({ reason: 'recorded', detail: { prior_findings: { status: 'unavailable', reason: 'digest-mismatch' } } });
     expect(wrong.err).toContain('WARNING PRIOR_IMPORT_UNAVAILABLE');
+  });
+
+  test('imports a known finding key from a partially observed stop and counts it as carried', () => {
+    const source = newDir(), continuation = newDir();
+    const frozen = snapshot('known finding anchor\n');
+    const selectFinding = (dir: string, pass: number, findingId: string) => {
+      writeFileSync(join(dir, identityFile), `${findingId} correctness file.txt 1\n`);
+      buildPass(dir, pass, 'attempt', '--voice-id', 'core', '--part', 'core', '--attempt-id', uid(pass + 1),
+        '--outcome', 'completed', '--finding', `${findingId},P1,core`, '--anchor-commit', frozen,
+        '--finding-identity-file', identityFile);
+      buildPass(dir, pass, 'voice-complete', '--voice-id', 'core', '--selected-attempt-id', uid(pass + 1));
+      buildPass(dir, pass, 'completed');
+    };
+
+    buildStart(source, 1560);
+    buildBegin(source, 1561, 'core', 'outside:structured');
+    selectFinding(source, 1561, 'F-prior');
+    buildRecorded(source, ['finish', '--outcome', 'stopped', '--base', baseSha,
+      '--stop-reason', 'cycle cap', '--delta-base', headSha, '--stop-count', '1']);
+    const key = readState(source).passes[0]?.voices[0]?.attempts[0]?.findings?.[0]?.identity?.key;
+    expect(key).toMatch(/^fk1:[0-9a-f]{16}$/);
+    const prior = copyPrior(continuation, readFileSync(join(source, stateFile)));
+    buildStart(continuation, 1563, '--prior-stops', '1', '--continues', headSha,
+      '--prior-state-file', prior.path, '--prior-state-sha256', prior.sha256);
+    expect(show(continuation).finding_prior).toBe('partial');
+    expect(readState(continuation).continuation.prior_findings).toMatchObject({
+      status: 'imported', complete: false, entries: [{ key }],
+    });
+
+    buildBegin(continuation, 1564, 'core');
+    selectFinding(continuation, 1564, 'F-current');
+    expect(show(continuation).finding_cycles).toMatchObject([{ cycle: 1, new: 0, carried: 1, prior: 'partial' }]);
+  });
+
+  test.each([
+    ['missing', 'partial'],
+    ['not-applicable', 'complete'],
+  ])('reports a completed pass with a %s required voice as %s', (voiceStatus, observed) => {
+    const dir = newDir();
+    buildStart(dir, 1570);
+    buildBegin(dir, 1571, 'core');
+    if (voiceStatus === 'not-applicable') {
+      buildPass(dir, 1571, 'voice-complete', '--voice-id', 'core', '--not-applicable', voiceStatus);
+    }
+    buildPass(dir, 1571, 'completed');
+    expect(show(dir).finding_cycles).toMatchObject([{ cycle: 1, observed }]);
   });
 
   // Value: protects=precise advisory errors and legacy stop compatibility; fails_when=bad or unrelated copy blocks start, reserved names are read as input, or undigested/legacy evidence is called complete; why_new=102A E4/E6; seam=start

@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.134.2] - 2026-11-29
+
+### Upgrade notes
+
+- This release only adds tests for partial review finding cycles and does not change any skill, command, or file you use.
+
 ## [0.134.1] - 2026-11-29
 
 ### Changed
