@@ -381,8 +381,8 @@ function checkCapabilityGrepLinesLock(text: string): string[] {
   const violations: string[] = [];
   const lines = text.split('\n');
   const flat = text.replace(/\s+/g, ' ');
-  if (CAPABILITY_EXEMPTIONS.length !== 17) {
-    violations.push(`expected 17 capability exemptions, got ${CAPABILITY_EXEMPTIONS.length}`);
+  if (CAPABILITY_EXEMPTIONS.length !== 18) {
+    violations.push(`expected 18 capability exemptions, got ${CAPABILITY_EXEMPTIONS.length}`);
   }
   for (const entry of CAPABILITY_EXEMPTIONS) {
     const matches = lines.filter((l) => l.includes(entry.includes));
@@ -1169,6 +1169,14 @@ function checkDocAuditGapAutoLock(
   ]) {
     if (!under.includes(required)) violations.push(`Under doc-audit-gap=auto missing: ${required}`);
   }
+  const namedRisk = under.match(/\*\*Mechanical merge named risk\.\*\* (.*?) A named-risk merge/)?.[1] ?? '';
+  for (const [rule, clause] of [
+    ['whole patch-id lines', 'byte-identical single lines from `git patch-id --verbatim`'],
+    ['raw NUL path lists', 'byte-identical output with `--name-only -z` on both pairs'],
+    ['base-side, current PR and merge-local SPEC paths', 'Bar any SPEC (re-audit item 3) across both guard lists and those paths.'],
+  ] as const) {
+    if (!namedRisk.includes(clause)) violations.push('Mechanical merge named risk missing: ' + rule);
+  }
   if (!postAudit.includes('remerge-diff and two-way guard checks (or qualifies under **Mechanical merge named risk**)')) {
     violations.push('base-merge definition must include the named-risk exception');
   }
@@ -1427,7 +1435,7 @@ describe('review-and-prep repeated-review cuts', () => {
     expect(checkPolicyGrammarLock(prep)).toEqual([]);
   });
 
-  // Value: protects=all 17 EXEMPTIONS capability lines exist once in the skill; fails_when=a capability grep -F line is dropped, duplicated or wrapped; why_new=Track 86B T3 static capability lock; seam=src/upstream-check/cli.ts EXEMPTIONS
+  // Value: protects=all 18 EXEMPTIONS capability lines exist once in the skill; fails_when=a capability grep -F line is dropped, duplicated or wrapped; why_new=Track 86B T3 static capability lock; seam=src/upstream-check/cli.ts EXEMPTIONS
   test('each EXEMPTIONS capability entry matches exactly one grep -F skill line', () => {
     expect(checkCapabilityGrepLinesLock(prep)).toEqual([]);
   });
@@ -2780,10 +2788,10 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
     const commit = (cwd: string, message: string): void => {
       git(cwd, ['commit', '--quiet', '-m', message]);
     };
-    function lateMerge(cwd: string, updatePr: () => void, updateBase: () => void) {
+    function lateMerge(cwd: string, updatePr: () => void, updateBase: () => void, allowEmptyPr = false) {
       git(cwd, ['checkout', '--quiet', '-b', 'feature']);
       updatePr();
-      commit(cwd, 'change PR');
+      git(cwd, ['commit', '--quiet', ...(allowEmptyPr ? ['--allow-empty'] : []), '-m', 'change PR']);
       const s = head(cwd);
       git(cwd, ['checkout', '--quiet', 'main']);
       updateBase();
@@ -2801,6 +2809,22 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
       );
       return { cwd, opts };
     }
+
+    // Value: protects=distinct declines for empty before and after deltas; fails_when=either reason or comparison order drifts; why_new=wi-63bfe8; seam=E16 extracted Git commands
+    test.each(['before', 'after'] as const)('E16 distinguishes an empty %s delta', (empty) => {
+      const cwd = initRepo();
+      const sameChange = 'export const pr = 2;\n';
+      const opts = lateMerge(cwd, () => {
+        if (empty === 'after') put(cwd, 'src/pr.ts', sameChange);
+      }, () => put(cwd, 'src/pr.ts', sameChange), empty === 'before');
+      put(cwd, 'src/pr.ts', 'export const pr = 3;\n');
+      commit(cwd, 'later PR change trips the overlap guard');
+      expect(evalMerge(cwd, extractMergeCommands(postAuditRaw), opts)).toMatchObject({
+        outcome: 'merge-guard-failed',
+        context: empty === 'before' ? 'named-risk: empty-delta' : 'named-risk: pr-delta-changed',
+        overlap: ['src/pr.ts'],
+      });
+    });
 
     // Value: protects=the documented patch comparison is independent of Git context and hunk alignment settings; fails_when=removing either pin carries a changed PR delta; why_new=Track 108A review reproduced both settings changing the verdict; seam=E16 extracted delta command
     test.each(['GIT_DIFF_OPTS=', '--indent-heuristic'])('E16 refuses a changed PR delta with ambient %s overridden', (pin) => {
@@ -3650,6 +3674,31 @@ describe('review-and-prep settled decisions', () => {
 
 describe('kept contract locks fail on mutation', () => {
   const prep = readFileSync(join(ROOT, 'skills', 'review-and-prep.md'), 'utf8');
+
+  // Value: protects=both named-risk equality tests and all three SPEC sources despite digest refresh; fails_when=one condition is removed; why_new=wi-0be3be and wi-b83fc4; seam=owning reuse reference
+  const specSources = ['base-side', 'current PR', 'merge-local'];
+  test.each([
+    ['whole patch-id lines', 'byte-identical single lines from `git patch-id --verbatim`', 'matching hashes from `git patch-id --verbatim`'],
+    ['raw NUL path lists', 'byte-identical\n   output with `--name-only -z` on both pairs', 'matching patch IDs'],
+    ...specSources.map((omitted) => [
+      'base-side, current PR and merge-local SPEC paths',
+      'across both guard lists and those paths',
+      'across the ' + specSources.filter((source) => source !== omitted).join(' and ') + ' paths',
+    ]),
+  ])('refuses a fresh-digest mutation of %s (%#)', (rule, before, after) => {
+    const digest = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 16);
+    expect(checkDocAuditGapAutoLock(prep)).toEqual([]);
+    const changed = REF_POST_AUDIT_REUSE.replace(before!, after!);
+    expect(changed).not.toBe(REF_POST_AUDIT_REUSE);
+    const oldBinding = '--ref conditional-post-audit-reuse --expect ' + digest(REF_POST_AUDIT_REUSE);
+    const newBinding = '--ref conditional-post-audit-reuse --expect ' + digest(changed);
+    expect(prep).toContain(oldBinding);
+    const rebound = prep.replaceAll(oldBinding, newBinding);
+    expect(checkDocAuditGapAutoLock(
+      rebound, REF_POST_AUDIT_CLASS, REF_POST_AUDIT_REAUDIT, REF_DOC_AUDIT_GATES,
+      REF_POLICY_VALUES, REF_DOC_GATE_REUSE, changed,
+    )).toContain('Mechanical merge named risk missing: ' + rule);
+  });
 
   const MUTATION_ROWS: ReadonlyArray<{
     name: string;
@@ -4767,5 +4816,137 @@ describe('defensive context paragraph and base-move refresh (H-G)', () => {
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
+  });
+});
+
+describe('H-F verified base merge readiness', () => {
+  const prep = readFileSync(join(ROOT, 'skills', 'review-and-prep.md'), 'utf8');
+  const resume = referenceText('review-and-prep', 'conditional-external-resume');
+  const flat = (text: string) => text.replace(/\s+/g, ' ');
+  const core = flat(skillSection(prep, '### Readiness'));
+  const ref = flat(resume);
+  const clauses = [
+    ['core', 'Under `full-suite=external`, **Verified base merge** also covers the accepted merge alone.'],
+    ['core', 'Apply **Verified base merge** to the locally reviewed base.'],
+    ['reference', 'Only under `full-suite=external`, re-verify the acceptance records from evidence and checkpoint history, never from the prompt.'],
+    ['reference', "Apply the history checks to each record's own head and tree, using its verified pause and evidence bindings."],
+    ['reference', 'The latest verified record on that walk supplies the locally reviewed base at that point. Apply live head, tree and fetched base checks to the final candidate only.'],
+  ] as const;
+  const missing = (coreText: string, refText: string) => clauses.filter(([file, clause]) =>
+    !(file === 'core' ? coreText : refText).includes(clause),
+  ).map(([, clause]) => clause);
+
+  // Value: protects=external first-parent review credit; fails_when=any readiness hook or historical clause is removed; why_new=Track 110D; seam=core and reference readiness
+  test('requires both core hooks and historical checks with failing mutations', () => {
+    expect(missing(core, ref)).toEqual([]);
+    for (const [file, clause] of clauses) {
+      expect(missing(file === 'core' ? core.replace(clause, '') : core,
+        file === 'reference' ? ref.replace(clause, '') : ref)).toContain(clause);
+    }
+  });
+});
+
+
+describe('H-F base merge Git recipe and resume protocol', () => {
+  const resume = referenceText('review-and-prep', 'conditional-external-resume');
+  const refresh = referenceText('review-and-prep', 'conditional-base-move-refresh');
+  const doc = readFileSync(join(ROOT, 'docs', 'workflow-handoffs.md'), 'utf8');
+  const caller = skillSection(doc, '#### Verified base merge');
+
+  // Value: protects=the variant shares the named-risk Git recipe; fails_when=an owning option or a v1 config pin drifts; why_new=Track 110D; seam=published recipe and quickstart
+  test('uses the owning commands with the v1 diff pins', () => {
+    for (const command of ['git rev-parse <merge>^@',
+      'git log -1 --remerge-diff --no-renames --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --no-show-signature --format= --name-only -z <merge>']) {
+      for (const source of [REF_POST_AUDIT_REAUDIT, resume]) expect(source).toContain('`' + command + '`');
+    }
+    for (const command of ['git merge-base --all <merge>^1 <merge>^2', 'git patch-id --verbatim', '--name-only -z']) {
+      for (const source of [REF_POST_AUDIT_REUSE, resume, caller]) expect(source).toContain('`' + command + '`');
+    }
+    const diff = (text: string) => text.match(/`(GIT_DIFF_OPTS=[^`]* <old> <new>)`/)?.[1];
+    const owner = diff(REF_POST_AUDIT_REUSE);
+    expect(owner).toBeDefined();
+    const quickstart = caller.match(/^```sh\n([\s\S]*?)^```/m)![1]!;
+    const shellDiff = quickstart.match(/^\s*(GIT_DIFF_OPTS=[^\n]* "\$@")$/m)?.[1]?.replace('"$@"', '<old> <new>');
+    for (const copy of [diff(resume), diff(caller), shellDiff]) {
+      expect(copy).toBeDefined();
+      let unpinned = copy!;
+      for (const pin of ['GIT_ATTR_NOSYSTEM=1', '-c core.quotePath=true', '-c core.attributesFile=/dev/null', '--src-prefix=a/', '--dst-prefix=b/']) {
+        expect(unpinned).toContain(pin + ' ');
+        unpinned = unpinned.replace(pin + ' ', '');
+      }
+      expect(unpinned).toBe(owner!);
+    }
+  });
+
+  // Value: protects=journal commit point, refusal fallback and audit outcomes; fails_when=gates and the acceptance record are reordered, or audit credit changes; why_new=Track 110D; seam=resume reference
+  test('preserves the resume and documentation-audit rules', () => {
+    const ref = resume.replace(/\s+/g, ' ');
+    const ordered = [
+      'verify its evidence hashes', '### Verified base merge',
+      ...['base-merge-line', 'refresh-checkpoint', 'dirty-tree', 'merge-head', 'parents=<n>',
+        'first-parent', 'base-tip', 'remerge-diff', 'patch-id', 'behavior-impact'].map((token) => '**`' + token + '`'),
+      '**Refusal.**', '**Acceptance.**', "a. Use check g's fetch", 'b. Rerun each touched gate',
+      'c. Record `git rev-parse HEAD`', 'd. Run **Preflight**', 'e. Write the acceptance once',
+      'Write no `checkpoint pause` or pause line.', 'Proceed to the gate slot',
+      'a pass on the paused head stays history', 'If any step a–d moves the head, skip step e.',
+      'Print no refusal line in this case.', 'An acceptance reaching readiness adds no line to H-B.',
+      'Revalidate changed or missing evidence through its existing gates before reaching the gate slot.',
+    ];
+    const firstOutOfOrder = (text: string) => {
+      let at = -1;
+      return ordered.find((clause) => {
+        const next = text.indexOf(clause, at + 1);
+        if (next < 0) return true;
+        at = next;
+        return false;
+      });
+    };
+    expect(firstOutOfOrder(ref)).toBeUndefined();
+    for (const clause of ["b. Rerun each touched gate", "d. Run **Preflight**", "e. Write the acceptance once",
+      "Write no `checkpoint pause` or pause line.", "If any step a–d moves the head, skip step e."]) {
+      expect(firstOutOfOrder(ref.replace(clause, ''))).toBe(clause);
+    }
+    for (const clause of [
+      'This attempt grants no result credit. Ordinary BLOCKED stops still apply.',
+      'Acceptance neither grants nor skips the documentation-audit rules.',
+      'Under active `doc-audit-gap=auto`, apply the `a base merge` row (its guard or named risk and the SPEC bar).',
+      'Under `post-audit=classify` alone, the base change makes classification not apply.',
+      'Without either option the base change makes the accepted audit stale as today.',
+      'Recheck c–i against its recorded paused head and paused base.',
+      'Without that record, run all checks and acceptance steps again.',
+      'R is the paused head.', '`merge-base..R` is the before diff.',
+      'Base-only paths are paths on `<merge>^1...<merge>^2` outside the PR delta.',
+      "The approved scope and user-test clauses use this invocation's scope and recorded user tests.",
+      'Escalate means refuse with `behavior-impact`',
+    ]) expect(ref).toContain(clause);
+    const quickstart = caller.match(/^```sh\n([\s\S]*?)^```/m)![1]!;
+    const sharedOrder = [
+      'clean_status\nstep merge-head head', 'step merge-head head', 'step parents parents',
+      'self_check "first-parent expected=', 'self_check "base-tip second-parent=',
+      'step remerge-diff remerge', 'step patch-id bases',
+    ];
+    let offset = quickstart.indexOf('# c–g.');
+    expect(offset).toBeGreaterThan(-1);
+    for (const clause of sharedOrder) {
+      const next = quickstart.indexOf(clause, offset + 1);
+      expect(next, clause).toBeGreaterThan(offset);
+      offset = next;
+    }
+    const impact = refresh.split('\n').find((line) => line.startsWith('Evaluate base-only behavior impact'))!;
+    expect(resume.split('\n').map((line) => line.trim())).toContain(impact);
+    expect(resume).not.toContain('[fork]');
+  });
+
+  // Value: protects=the thirteen refusal tokens agree across producer and caller; fails_when=a token is added or dropped independently; why_new=Track 110D; seam=refusal table
+  test('locks the closed H-F refusal vocabulary', () => {
+    const docTokens = [...caller.matchAll(/^\| `([a-z=-]+)` \|/gm)].map((m) => m[1]!.replace(/=$/, ''));
+    const checks = resume.slice(resume.indexOf('Take the first'), resume.indexOf('**Refusal.**'));
+    const producerTokens = [
+      ...[...checks.matchAll(/^[a-j]\. \*\*(.*?)\*\*/gm)].flatMap((m) =>
+        [...m[1]!.matchAll(/`([a-z-]+)(?:=<n>)?`/g)].map((token) => token[1]!)),
+      ...[...checks.matchAll(/`(git-too-old|command-failed) <step token>/g)].map((m) => m[1]!),
+    ];
+    expect(docTokens).toHaveLength(13);
+    expect(producerTokens.sort()).toEqual(docTokens.sort());
   });
 });

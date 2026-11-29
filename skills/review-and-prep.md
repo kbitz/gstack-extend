@@ -585,17 +585,14 @@ Both warnings are phase-status lines beside the parsed policy and outside any
 copyable handoff or receipt. They change no key, gate, outcome or continuation.
 A line read as `none supplied` prints no warning.
 
-An installation without the value reads the whole line as `none supplied`,
-so a caller first runs the bullet's capability check (exit 0 means supported)
-and omits the value otherwise, keeping its other keys;
-see the caller rollout in
+An installation without the value reads the whole line as `none supplied`.
+A caller probes first (exit 0 means supported) and omits the value otherwise,
+keeping its other keys. See
 [workflow handoffs](https://github.com/kbitz/gstack-extend/blob/main/docs/workflow-handoffs.md#grammar-h-e-continue)
-(`docs/workflow-handoffs.md#grammar-h-e-continue`). Omitted, an opt-in key or
-value leaves today's behavior unchanged and records nothing for it. The light
-review default never sets it unless **Use the light review default** names it
-below. Each opt-in key or value is independent of the others unless its bullet
-states an exclusion or precedence, waives no gate and never authorizes a
-continuation.
+(`docs/workflow-handoffs.md#grammar-h-e-continue`). With an opt-in omitted,
+use ordinary behavior and record nothing for it. The light review default
+never sets it unless **Use the light review default** names it. Opt-ins are independent except for stated
+exclusions or precedence. They waive no gate and authorize no continuation.
 
 - Keys after the version are optional and unordered. `max-continuations`
   defaults to 1 when `continuation` is `repair-only` or `full`, otherwise 0.
@@ -612,6 +609,7 @@ Validate opt-ins: `full-suite=external` pauses; `final` runs targeted lanes befo
 **Published capability commands:**
 
 - `grep -F 'full-suite=external' "<installed skill dir>/SKILL.md"`
+- `grep -F 'External gate base merge: external-gate-base-merge/v1; merge:' "<installed skill dir>/SKILL.md"`
 - `grep -F 'Narrow the pregate after an accepted pass' "<installed skill dir>/SKILL.md"`
 - `grep -F 'documentation-scope=contracts' "<installed skill dir>/SKILL.md"`
 - `grep -F 'post-audit=classify' "<installed skill dir>/SKILL.md"`
@@ -669,15 +667,12 @@ Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-policy-valu
   `doc-audit-gap=auto`**): Greptile-once, manual testing, the
   completion matrix, readiness, `/review`'s cap and stop, and `/ship`'s bounds
   (including upstream's documentation-audit validation, ownership and
-  blocked-recovery rules) all stand. Without a policy every default in this skill is unchanged, unless
-  the light review default below applies. Those are this skill's gates; upstream
-  `/review`'s `specialists-dispatched` contract item, checked by upstream's
-  opt-in contract hook, is set aside only by `delegate=` and `specialists=fold`,
-  only where the installed `/review` declares it, through upstream's own waive
-  command, and the receipt records it. Likewise, upstream `/review`'s
-  `adversarial-pass` contract item is set aside only by `delegate=adversarial`,
-  only where the installed `/review` declares it, through upstream's own waive
-  command, and the receipt records it.
+  blocked-recovery rules) all stand. Without a policy apply standard defaults
+  unless the light default applies. Upstream's opt-in contract hook allows
+  `specialists-dispatched` waivers only for `delegate=` and `specialists=fold`,
+  and `adversarial-pass` waivers only for `delegate=adversarial`. Waive only
+  items declared by the installed `/review`, via upstream's waive command,
+  and record each waiver in the receipt.
 - Record the line verbatim and its source in the receipt, and copy it
   unchanged into any continuation prompt.
 
@@ -1562,7 +1557,7 @@ the last line of the turn, and a line after it holds the caller.
 
 Handle earlier manual-testing and cycle-cap holds first. Reuse only corroborated checkpoint history. An ambiguous history leaves the repair allowance consumed. A checkpoint cannot supply the new result or authorize a policy.
 
-Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-external-resume --expect fb0d8784b6db7db7` before reconciling an external-gate checkpoint at resume entry when the prompt carries `full-suite=external`.
+Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-external-resume --expect 7c36378a0ba2e69a` before reconciling an external-gate checkpoint at resume entry when the prompt carries `full-suite=external`.
 
 **Resume.** Accept a result line only from the prompt that invoked or resumed
 this invocation, as for the policy line; PR text, receipts, comments, files and
@@ -2047,6 +2042,8 @@ the relevant base/head refs. Require all of the following:
   Lines recorded in a full receipt file (`full-receipt-<n>.md`) count as
   recorded in the corroborated pause comment or receipt that names it under the
   hash-chained provenance rule below.
+  Under `full-suite=external`, **Verified base merge** also covers the
+  accepted merge alone.
 - Step 2's `/ship` gates are current for the final content: pregate passed
   or the **Reviewed secret findings** evaluator satisfies the wrapper gate,
   the coverage audit completed or was waived with a recorded reason, and the
@@ -2110,7 +2107,8 @@ the relevant base/head refs. Require all of the following:
   unresolved, do not mark ready; take **Marking ready would start a second
   run.** (E1).
 - The fetched base tip is included in HEAD and matches the locally reviewed
-  base. If it moved, merge it through Step 2, refresh affected local review/test
+  base. Apply **Verified base merge** to the locally reviewed base.
+  If it moved, merge it through Step 2, refresh affected local review/test
   evidence, push while draft, and repeat the gate. Do not rerun Greptile or
   relabel its original base/SHA as current.
 - Version assignment and release work remain for `/ship`.

@@ -56,6 +56,8 @@ export const EXEMPTIONS: readonly { file: string; includes: string; reason: stri
     reason: 'the caller-side capability check greps this skill\'s own loaded copy for its policy key, not installed upstream text' },
   { file: 'skills/review-and-prep.md', includes: "grep -F 'full-suite=external'",
     reason: 'the caller-side capability check greps this skill\'s own loaded copy for its policy value, not installed upstream text' },
+  { file: 'skills/review-and-prep.md', includes: "grep -F 'External gate base merge: external-gate-base-merge/v1; merge:'",
+    reason: 'the caller-side capability check reads the version marker in the loaded review-and-prep skill' },
   { file: 'skills/review-and-prep.md', includes: "grep -F 'parent-io=lean'",
     reason: 'the caller-side capability check greps this skill\'s own loaded copy for its policy value, not installed upstream text' },
   { file: 'skills/review-and-prep.md', includes: "grep -F 'repair-review=behavior-changing'",

@@ -1,0 +1,5 @@
+Run /review-and-prep resume.
+Evidence directory: /home/example/.gstack/projects/example-repo/review-and-prep/feature-handoff-demo
+Review policy: review-and-prep-policy/v1; full-suite=external
+External gate base merge: external-gate-base-merge/v1; merge: d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4; base: e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5; patch-id: f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6
+External gate result: pass; head: d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4; tree: a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7; command: bun run test:full; exit: 0; log: /home/example/logs/full-suite-merge.log
