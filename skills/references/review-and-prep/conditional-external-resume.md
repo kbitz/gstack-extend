@@ -47,12 +47,13 @@ candidate go to **Revalidate before the gate slot**.
 
 Use the frozen head and base of the newest verified external-gate journal
 record (pause checkpoint or acceptance). Only after checks a and b pass,
-match a replay against the newest verified acceptance with the same merge,
-base and patch-id. Recheck c–i against its recorded paused head and paused
-base. A failed recheck takes Refusal. On success, continue at the gate slot
-and use the existing acceptance as the `external-gate` record's evidence
-when recording the gate. Without that record, run all checks and acceptance
-steps again.
+treat the attempt as a replay if that newest record itself is an acceptance
+with the same merge, base and patch-id. Recheck c–i against its recorded
+paused head and paused base. A failed recheck takes Refusal. On success, go
+to **Revalidate before the gate slot**. Use the accepted gate evidence only
+while current under the prompt's policy. Use the existing acceptance as the
+`external-gate` record's evidence and write no duplicate acceptance. Without
+a matching newest record, run all checks and acceptance steps again.
 
 For each attempt exclusively create `base-merge-<12-char merge SHA>-<n>/`
 in the evidence directory, or `base-merge-unparsed-<n>/` without a valid
@@ -73,7 +74,11 @@ b. **`refresh-checkpoint` / `pending-repair`.** Refuse a base-move refresh
    carry no context.
 c. **`dirty-tree`.** Require empty output from
    `git status --porcelain=v1 -z --untracked-files=all --ignore-submodules=none`.
-   On refusal append the entry count and up to three paths.
+   On refusal, use `git -c core.quotePath=true status --porcelain=v1 --untracked-files=all --ignore-submodules=none`
+   for the entry count and up to three path labels. A rename is one entry.
+   Also require the path from `git rev-parse --git-path MERGE_HEAD` to be
+   absent. With empty status and a merge in progress, refuse as
+   `dirty-tree 0 MERGE_HEAD`.
 d. **`merge-head`.** Require the named merge to equal `git rev-parse HEAD`
    (context `live=<40-hex>`). Require the result line to name that head and
    the tree from `git rev-parse <merge>^{tree}` (context `result=<40-hex>`,
@@ -92,6 +97,7 @@ h. **`remerge-diff`.** Require empty output from
    On refusal append up to three paths.
 i. **`patch-id`.** Require one line `<mb>` from
    `git merge-base --all <merge>^1 <merge>^2` (`merge-bases=<n>`).
+   Exit 1 with empty stdout and stderr means `merge-bases=0`.
    Require it to equal the paused base, else refuse as
    `base-tip rewritten merge-base=<40-hex> paused-base=<40-hex>`.
    Run `GIT_DIFF_OPTS= GIT_ATTR_NOSYSTEM=1 git -c diff.suppressBlankEmpty=false -c core.quotePath=true -c core.attributesFile=/dev/null diff --no-color --binary --unified=3 --inter-hunk-context=0 --diff-algorithm=myers --indent-heuristic --submodule=short --no-renames --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --src-prefix=a/ --dst-prefix=b/ <old> <new>`
@@ -124,10 +130,11 @@ on supported Git.
 **Refusal.** Print `External gate base merge: refused (<token> <context>)`
 in the final message before `Evidence directory:` and the new pause line,
 omitting the space for a token without context. Place this reason before
-the rendered pause block so its bytes and last line stay intact. Continue through ordinary
-Freeze and Preflight to a new pause (including when the head and tree match
-the result). This attempt grants no result credit. Ordinary BLOCKED stops
-still apply.
+the rendered pause block so its bytes and last line stay intact. Revalidate
+ordinary review, gate freshness and any pending repair before Freeze and
+Preflight for a new pause (including when the head and tree match the result).
+On `refresh-checkpoint`, take H-G's ordinary resume rules. This attempt grants
+no result credit. Ordinary BLOCKED stops still apply.
 
 **Acceptance.** The checked merge stands in for Freeze's base merge. In order:
 
@@ -149,7 +156,8 @@ d. Run **Preflight** on that head and tree, as before Pause. Pregate
 e. Write the acceptance once at the next sequence number in the exclusive,
    hash-chained external-gate journal. Bind the immediately preceding record's
    hash, the original pause's sequence number, the paused base, step c's head
-   and tree, and this attempt's evidence paths and hashes. Include:
+   and tree, the parsed review policy, the gate evidence from b and d, and
+   this attempt's evidence paths and hashes. Include:
 
    `External gate base merge: accepted; merge: <40-hex>; paused: <40-hex>; base: <40-hex>; patch-id: <40-hex>`
 
@@ -171,9 +179,13 @@ An acceptance reaching readiness adds no line to H-B.
 
 ### Revalidate before the gate slot
 
-Revalidate changed or missing evidence through its existing gates before reaching the gate slot. For a verified merge that reaches step e, the acceptance
-steps above are that revalidation. The current prompt must still supply the
-policy and result; a checkpoint is not their source.
+Revalidate changed or missing evidence through its existing gates before reaching the gate slot.
+For a newly verified merge that reaches step e, the acceptance steps above
+are that revalidation. On replay, compare the parsed policy with the bound
+policy and revalidate affected gates and missing or stale evidence, including
+documentation freshness and preflight. If revalidation moves the head,
+follow ordinary head-mismatch recovery. The prompt still supplies the policy
+and result; a checkpoint is not their source.
 
 **Readiness.** Only under `full-suite=external`, re-verify the acceptance
 records from evidence and checkpoint history, never from the prompt. On

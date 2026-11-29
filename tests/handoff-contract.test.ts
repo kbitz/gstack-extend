@@ -25,7 +25,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RECEIPT_KEYS } from '../src/review-delegate/delegate.ts';
@@ -4498,10 +4498,12 @@ describe('Track 110D verified external-gate base merge', () => {
     const entries = readdirSync(dir).filter((name) => /^external-gate-\d+\.json$/.test(name));
     const records: JournalRecord[] = [];
     let previous: string | null = null;
+    let pauseSequence = 0;
     for (let sequence = 1; sequence <= entries.length; sequence++) {
       const raw = readFileSync(join(dir, `external-gate-${sequence}.json`), 'utf8');
       const record = JSON.parse(raw) as JournalRecord;
-      expect(record).toMatchObject({ sequence, pauseSequence: 1, previous });
+      if (!record.acceptance) pauseSequence = sequence;
+      expect(record).toMatchObject({ sequence, pauseSequence, previous });
       records.push(record);
       previous = hash(raw);
     }
@@ -4528,7 +4530,9 @@ describe('Track 110D verified external-gate base merge', () => {
       for (const [suffix, content] of [['out', result.out], ['err', result.err], ['status', String(result.status)]] as const) {
         writeFileSync(join(evidence, `${name}.${suffix}`), content, { flag: 'wx' });
       }
-      if (result.status !== 0) {
+      const noMergeBase = command.startsWith('git merge-base --all ') && result.status === 1 &&
+        result.out.length === 0 && result.err.length === 0;
+      if (result.status !== 0 && !noMergeBase) {
         throw new Error(`command-failed ${step}; exit ${result.status}; evidence ${evidence.split('/').at(-1)}/${name}.err`);
       }
       return result.out;
@@ -4606,8 +4610,12 @@ describe('Track 110D verified external-gate base merge', () => {
     const checks = recordedRunner(cwd, attemptDir(dir, claim.merge));
     try {
       if (options.blocked) throw new Error(options.blocked);
-      const status = asPaths(checks('dirty-tree', producerCommand('git status --porcelain=v1 -z ')));
-      if (status.length) throw new Error(`dirty-tree ${status.length} ${extractPaths(status.map((entry) => entry.slice(3)))}`);
+      if (checks('dirty-tree', producerCommand('git status --porcelain=v1 -z ')).length) {
+        const labels = asLines(checks('dirty-tree', producerCommand('git -c core.quotePath=true status ')));
+        throw new Error(`dirty-tree ${labels.length} ${extractPaths(labels.map((entry) => entry.slice(3)))}`);
+      }
+      const mergeHead = checks('dirty-tree', producerCommand('git rev-parse --git-path MERGE_HEAD')).toString().trimEnd();
+      if (existsSync(join(cwd, mergeHead))) throw new Error('dirty-tree 0 MERGE_HEAD');
       const head = checks('merge-head', producerCommand('git rev-parse HEAD')).toString().trimEnd();
       if (head !== claim.merge) throw new Error(`merge-head live=${head}`);
       const tree = checks('merge-head', producerCommand('git rev-parse <merge>^{tree}'), { merge: claim.merge }).toString().trimEnd();
@@ -4768,6 +4776,28 @@ describe('Track 110D verified external-gate base merge', () => {
     expect(processResult('git', ['rev-parse', '--verify', 'MERGE_HEAD'], cwd).status).not.toBe(0);
   });
 
+  test('one staged rename yields one dirty-tree entry in the quickstart and producer', () => {
+    const cwd = clone('dirty-rename');
+    const dir = pause(cwd);
+    const claim = mergeClaim(cwd, merge(cwd));
+    git(cwd, 'mv', 'product.txt', 'renamed.txt');
+    const refusal = 'dirty-tree 1 product.txt -> renamed.txt';
+    expect(quickstart(cwd, { head: claim.merge }).out.toString().trimEnd()).toBe(`base-merge self-check: ${refusal}`);
+    expect(verifyResume(cwd, dir, resumePrompt(dir, snapshot(cwd, base), claim)))
+      .toEqual({ result: 'new-pause', refusal });
+  });
+
+  test('producer refuses an in-progress merge with no worktree changes', () => {
+    const cwd = clone('producer-pending-merge');
+    const dir = pause(cwd);
+    const claim = mergeClaim(cwd, merge(cwd));
+    const pending = git(cwd, 'commit-tree', git(cwd, 'rev-parse', 'HEAD^{tree}'), '-p', claim.merge, '-m', 'pending');
+    git(cwd, 'merge', '--quiet', '--no-ff', '--no-commit', pending);
+    expect(git(cwd, 'status', '--porcelain=v1')).toBe('');
+    expect(verifyResume(cwd, dir, resumePrompt(dir, snapshot(cwd, base), claim)))
+      .toEqual({ result: 'new-pause', refusal: 'dirty-tree 0 MERGE_HEAD' });
+  });
+
   test.each(['--no-commit', '--squash'])('quickstart completes the merge with branch mergeOptions %s', (option) => {
     const cwd = clone(`merge-option-${option.slice(2)}`);
     git(cwd, 'config', 'branch.feature.mergeOptions', option);
@@ -4895,6 +4925,22 @@ describe('Track 110D verified external-gate base merge', () => {
       .toEqual({ result: 'new-pause', refusal: 'patch-id merge-bases=2' });
   });
 
+  test('quickstart and producer distinguish unrelated histories from a command failure', () => {
+    const cwd = clone('unrelated-base', true);
+    const dir = pause(cwd);
+    const tree = git(cwd, 'rev-parse', 'HEAD^{tree}');
+    const tip = git(cwd, 'commit-tree', tree, '-m', 'unrelated base');
+    git(cwd, 'push', '--quiet', '--force', 'origin', `${tip}:refs/heads/main`);
+    const refusal = 'patch-id merge-bases=0';
+    const check = quickstart(cwd);
+    expect(check.status).toBe(1);
+    expect(check.out.toString().trimEnd()).toBe(`base-merge self-check: ${refusal}`);
+    expect(git(cwd, 'rev-parse', 'HEAD')).toBe(paused);
+    const claim = { merge: fabricateMerge(cwd, tree, [paused, tip]), base: tip, patchId: '0'.repeat(40) };
+    expect(verifyResume(cwd, dir, resumePrompt(dir, snapshot(cwd, tip), claim)))
+      .toEqual({ result: 'new-pause', refusal });
+  });
+
   test('producer refuses a variant without a checkpoint and records a matching failed attestation', () => {
     const cwd = clone('failed-attestation');
     const dir = pause(cwd);
@@ -4966,6 +5012,22 @@ describe('Track 110D verified external-gate base merge', () => {
     expect(readJournal(dir).records).toEqual(accepted);
     for (const [name, content] of firstEvidence) expect(readFileSync(join(first, name))).toEqual(content);
     expect(readdirSync(dir).filter((path) => path.startsWith('base-merge-'))).toHaveLength(4);
+  });
+
+  test('a newer pause supersedes a matching acceptance for replay', () => {
+    const cwd = clone('superseded-acceptance');
+    const dir = pause(cwd);
+    const claim = mergeClaim(cwd, merge(cwd));
+    const newer = snapshot(cwd, base);
+    const prompt = resumePrompt(dir, newer, claim);
+    expect(verifyResume(cwd, dir, prompt)).toEqual({ result: 'accept-pass', replay: false });
+    const { previous } = readJournal(dir);
+    writeFileSync(join(dir, 'external-gate-3.json'), JSON.stringify({
+      sequence: 3, pauseSequence: 3, previous, snapshot: newer,
+    } satisfies JournalRecord), { flag: 'wx' });
+    expect(verifyResume(cwd, dir, prompt))
+      .toEqual({ result: 'new-pause', refusal: `first-parent expected=${claim.merge} got=${paused}` });
+    expect(readJournal(dir).records).toHaveLength(3);
   });
 
   test('readiness checks two acceptances against historical commits below a repair', () => {

@@ -1712,6 +1712,8 @@ classification still holds as `F-PAUSE-BASE`.
    The quickstart checks the paused base before creating a merge. A later
    self-check failure leaves any completed merge on the feature branch for
    ordinary re-freeze. Resume without the variant for that merge.
+   If interrupted while Git is merging, resolve the in-progress operation
+   before resuming. Use Git 2.39 or later for the quickstart.
 3. Run the full suite on the merge's head and tree after the self-check
    prints the variant line. A prior pass for the paused head stays history.
 4. Immediately before resuming, run `git fetch --no-tags -- "$remote" "$base_ref"`
@@ -1769,24 +1771,24 @@ step() {
   "$@" >"$scratch/$output" 2>"$scratch/$output.err"
   status=$?
   test "$status" -eq 0 && return 0
-  case "$label" in
-    remerge-diff) floor=36 ;;
-    patch-id) floor=39 ;;
-    *) floor=0 ;;
-  esac
-  if test "$floor" -ne 0; then
-    version=$(git --version)
-    if printf '%s\n' "$version" | awk -v floor="$floor" '
-      $1 == "git" && $2 == "version" && $3 ~ /^[0-9]+\.[0-9]+/ {
-        split($3, parts, ".")
-        old = parts[1] < 2 || (parts[1] == 2 && parts[2]+0 < floor)
-      }
-      END { exit !old }
-    '; then
-      self_check "git-too-old $label; $version; needs Git 2.$floor+"
-    fi
+  if test "$label:$output:$status" = patch-id:bases:1 &&
+     test ! -s "$scratch/$output" && test ! -s "$scratch/$output.err"; then
+    return 0
   fi
   self_check "command-failed $label; exit $status"
+}
+
+require_git() {
+  version=$(git --version) || self_check 'command-failed git-version; exit 1'
+  if printf '%s\n' "$version" | awk -v floor="$2" '
+    $1 == "git" && $2 == "version" && $3 ~ /^[0-9]+\.[0-9]+/ {
+      split($3, parts, ".")
+      old = parts[1] < 2 || (parts[1] == 2 && parts[2]+0 < floor)
+    }
+    END { exit !old }
+  '; then
+    self_check "git-too-old $1; $version; needs Git 2.$2+"
+  fi
 }
 
 clean_status() {
@@ -1826,6 +1828,8 @@ case "$status" in
   *) self_check "command-failed base-tip; exit $status" ;;
 esac
 check_paused_base "$head" "$base"
+require_git remerge-diff 36
+require_git patch-id 39
 git merge --no-ff --no-edit --no-rerere-autoupdate --no-squash --commit "$base" >"$scratch/merge" 2>"$scratch/merge.err"
 status=$?
 if test "$status" -ne 0; then
@@ -1892,7 +1896,8 @@ External gate result: pass; head: d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4; tree
 
 Preparation verifies the checkpoint, reruns the mechanical checks and compares
 the named base with the freshly fetched tip. It also checks for overlapping
-paths and changes to behavior in either dependency direction. On acceptance,
+paths and changes to behavior in either dependency direction. A same-file edit
+on both sides can pass the quickstart and still be refused on resume. On acceptance,
 it reruns the gates the merge touched under their ordinary freshness rules,
 carries the merge's review coverage, runs preflight and records the accepted
 merge before evaluating the suite result in the same turn. The accepted merge
@@ -1912,17 +1917,19 @@ merge itself refuses the variant.
 
 On refusal, `External gate base merge: refused (<token> <context>)` is exit
 output before the evidence locator and the new pause line. Neither the accepted
-line nor the refusal authorizes a stage or merge. Preparation takes the ordinary
-path, including its existing BLOCKED stops. If re-freezing reaches a new pause,
-reuse an existing suite result only when the new pause names the same head and
-tree. Otherwise run the suite on the new frozen pair.
+line nor the refusal authorizes a stage or merge. Preparation revalidates and
+re-freezes through the ordinary path, including its existing BLOCKED stops.
+The refused attempt grants no result credit, even on matching head and tree.
+If re-freezing reaches a new pause, reuse an existing suite result only when
+the new pause names the same head and tree. Otherwise run the suite on the new
+frozen pair.
 
 | Refusal token | Meaning | Caller action |
 |---|---|---|
 | `base-merge-line` | `malformed`, `duplicate`, `no-result` or `version <token>`. | Fix the grammar and send exactly one variant with the result line. |
 | `refresh-checkpoint` | The checkpoint is from a base-move refresh. | Resume H-G without the variant. Never send it on a `refresh--` resume. |
 | `pending-repair` | A repair chain still awaits its full-gate rerun. | Resume without the variant until the chain closes. |
-| `dirty-tree` | The workspace contains changes, with a count and up to three paths. | Commit or remove the listed paths. |
+| `dirty-tree` | The workspace contains changes, with a count and up to three paths, or has a merge in progress (`0 MERGE_HEAD`). | Commit or remove the listed paths. For `0 MERGE_HEAD`, resolve the in-progress merge. |
 | `merge-head` | `live=<sha>` names a different HEAD or `result=<sha>` names the result whose head or tree failed to match. | Name the live HEAD and send a result for its head and tree. |
 | `parents=` | The merge has a different parent count. | Resume without the variant, or use the quickstart if the checkout is back at the paused head. |
 | `first-parent` | `expected=<sha> got=<sha>` or `no-checkpoint`. | Resume without the variant, or use the quickstart if the checkout is back at the paused head. |

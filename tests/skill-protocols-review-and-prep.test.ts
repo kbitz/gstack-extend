@@ -1177,6 +1177,14 @@ function checkDocAuditGapAutoLock(
   ] as const) {
     if (!namedRisk.includes(clause)) violations.push('Mechanical merge named risk missing: ' + rule);
   }
+  const qualifyingMerge = under.match(/\*\*Qualifying base merges .*? 3\. \*\*One extra audit attempt/)?.[0] ?? '';
+  for (const [source, text, clause] of [
+    ['base-side', qualifyingMerge, '--name-only -z <merge>^1...<merge>^2'],
+    ['current PR', qualifyingMerge, '--name-only -z <fetched base tip>...HEAD'],
+    ['merge-local', namedRisk, 'for `<mb> <merge>^1` and `<merge>^2 <merge>`'],
+  ] as const) {
+    if (!text.includes(clause)) violations.push('Mechanical merge named risk missing SPEC path source: ' + source);
+  }
   if (!postAudit.includes('remerge-diff and two-way guard checks (or qualifies under **Mechanical merge named risk**)')) {
     violations.push('base-merge definition must include the named-risk exception');
   }
@@ -3675,29 +3683,27 @@ describe('review-and-prep settled decisions', () => {
 describe('kept contract locks fail on mutation', () => {
   const prep = readFileSync(join(ROOT, 'skills', 'review-and-prep.md'), 'utf8');
 
-  // Value: protects=both named-risk equality tests and all three SPEC sources despite digest refresh; fails_when=one condition is removed; why_new=wi-0be3be and wi-b83fc4; seam=owning reuse reference
-  const specSources = ['base-side', 'current PR', 'merge-local'];
+  // Value: protects=both named-risk equality tests and all three SPEC sources despite digest refresh; fails_when=one condition is removed; why_new=wi-0be3be and wi-b83fc4; seam=owning references
   test.each([
-    ['whole patch-id lines', 'byte-identical single lines from `git patch-id --verbatim`', 'matching hashes from `git patch-id --verbatim`'],
-    ['raw NUL path lists', 'byte-identical\n   output with `--name-only -z` on both pairs', 'matching patch IDs'],
-    ...specSources.map((omitted) => [
-      'base-side, current PR and merge-local SPEC paths',
-      'across both guard lists and those paths',
-      'across the ' + specSources.filter((source) => source !== omitted).join(' and ') + ' paths',
-    ]),
-  ])('refuses a fresh-digest mutation of %s (%#)', (rule, before, after) => {
+    ['missing: whole patch-id lines', 'reuse', 'byte-identical single lines from `git patch-id --verbatim`', 'matching hashes from `git patch-id --verbatim`'],
+    ['missing: raw NUL path lists', 'reuse', 'byte-identical\n   output with `--name-only -z` on both pairs', 'matching patch IDs'],
+    ['missing SPEC path source: base-side', 'reaudit', '--name-only -z <merge>^1...<merge>^2', ''],
+    ['missing SPEC path source: current PR', 'reaudit', '--name-only -z <fetched base tip>...HEAD', ''],
+    ['missing SPEC path source: merge-local', 'reuse', 'for `<mb> <merge>^1` and `<merge>^2 <merge>`', 'for `<mb> <merge>^1`'],
+  ] as const)('refuses a fresh-digest mutation of %s (%#)', (rule, ref, before, after) => {
     const digest = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 16);
     expect(checkDocAuditGapAutoLock(prep)).toEqual([]);
-    const changed = REF_POST_AUDIT_REUSE.replace(before!, after!);
-    expect(changed).not.toBe(REF_POST_AUDIT_REUSE);
-    const oldBinding = '--ref conditional-post-audit-reuse --expect ' + digest(REF_POST_AUDIT_REUSE);
-    const newBinding = '--ref conditional-post-audit-reuse --expect ' + digest(changed);
+    const original = ref === 'reuse' ? REF_POST_AUDIT_REUSE : REF_POST_AUDIT_REAUDIT;
+    const changed = original.replace(before, after);
+    expect(changed).not.toBe(original);
+    const oldBinding = `--ref conditional-post-audit-${ref} --expect ` + digest(original);
+    const newBinding = `--ref conditional-post-audit-${ref} --expect ` + digest(changed);
     expect(prep).toContain(oldBinding);
     const rebound = prep.replaceAll(oldBinding, newBinding);
     expect(checkDocAuditGapAutoLock(
-      rebound, REF_POST_AUDIT_CLASS, REF_POST_AUDIT_REAUDIT, REF_DOC_AUDIT_GATES,
-      REF_POLICY_VALUES, REF_DOC_GATE_REUSE, changed,
-    )).toContain('Mechanical merge named risk missing: ' + rule);
+      rebound, REF_POST_AUDIT_CLASS, ref === 'reaudit' ? changed : REF_POST_AUDIT_REAUDIT,
+      REF_DOC_AUDIT_GATES, REF_POLICY_VALUES, REF_DOC_GATE_REUSE, ref === 'reuse' ? changed : REF_POST_AUDIT_REUSE,
+    )).toContain('Mechanical merge named risk ' + rule);
   });
 
   const MUTATION_ROWS: ReadonlyArray<{
@@ -4827,7 +4833,7 @@ describe('H-F verified base merge readiness', () => {
   const ref = flat(resume);
   const clauses = [
     ['core', 'Under `full-suite=external`, **Verified base merge** also covers the accepted merge alone.'],
-    ['core', 'Apply **Verified base merge** to the locally reviewed base.'],
+    ['core', 'Under `full-suite=external`, apply **Verified base merge** to that base.'],
     ['reference', 'Only under `full-suite=external`, re-verify the acceptance records from evidence and checkpoint history, never from the prompt.'],
     ['reference', 'no base and PR path overlap as in check j.'],
     ['reference', "Apply the history checks to each record's own head and tree, using its verified pause and evidence bindings."],
@@ -4910,23 +4916,27 @@ describe('H-F base merge Git recipe and resume protocol', () => {
       expect(firstOutOfOrder(ref.replace(clause, ''))).toBe(clause);
     }
     for (const clause of [
+      'Revalidate ordinary review, gate freshness and any pending repair before Freeze and Preflight',
       'This attempt grants no result credit. Ordinary BLOCKED stops still apply.',
       'Acceptance neither grants nor skips the documentation-audit rules.',
       'Under active `doc-audit-gap=auto`, apply the `a base merge` row (its guard or named risk and the SPEC bar).',
       'Under `post-audit=classify` alone, the base change makes classification not apply.',
       'Without either option the base change makes the accepted audit stale as today.',
-      'Only after checks a and b pass, match a replay',
+      'Only after checks a and b pass, treat the attempt as a replay if that newest record itself is an acceptance',
       'Recheck c–i against its recorded paused head and paused base.',
       'A failed recheck takes Refusal.',
-      'use the existing acceptance as the `external-gate` record\'s evidence',
-      'Without that record, run all checks and acceptance steps again.',
+      'Use the existing acceptance as the `external-gate` record\'s evidence and write no duplicate acceptance.',
+      'Without a matching newest record, run all checks and acceptance steps again.',
       "Bind the immediately preceding record's hash, the original pause's sequence number",
+      'the parsed review policy, the gate evidence from b and d',
+      'On replay, compare the parsed policy with the bound policy and revalidate affected gates and missing or stale evidence, including documentation freshness and preflight.',
       'R is the paused head.', '`merge-base..R` is the before diff.',
       'Base-only paths are paths on `<merge>^1...<merge>^2` outside the PR delta.',
       "The approved scope and user-test clauses use this invocation's scope and recorded user tests.",
       'Escalate means refuse with `behavior-impact`',
     ]) expect(ref).toContain(clause);
     const quickstart = caller.match(/^```sh\n([\s\S]*?)^```/m)![1]!;
+    expect(quickstart).toContain('require_git remerge-diff 36\nrequire_git patch-id 39\ngit merge ');
     const sharedOrder = [
       'clean_status\nstep merge-head head', 'step merge-head head', 'step parents parents',
       'self_check "first-parent expected=', 'self_check "base-tip second-parent=',
