@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.134.3] - 2026-11-29
+
+### Changed
+
+- `/ship-and-land` now keeps its full receipts under a newly set absolute state root, beside its reviewer records, instead of falling back to a scratch directory.
+- `/ship-and-land` now reads gstack-extend's own documents and helpers only from the install root its start command verified.
+
+### Upgrade notes
+
+- An install whose start command cannot verify its gstack-extend root now makes `/ship-and-land` treat that install's documents and helpers as missing, so rerun setup before shipping.
+
 ## [0.134.2] - 2026-11-29
 
 ### Upgrade notes

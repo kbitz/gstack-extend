@@ -786,16 +786,15 @@ describe('read-only CLI gate', () => {
 
 test('both wrapper instructions require user approval and preserve failed test evidence', () => {
   for (const skill of ['review-and-prep', 'ship-and-land']) {
-    const text = readFileSync(join(root, `skills/${skill}.md`), 'utf8');
+    const text = readFileSync(join(root, `skills/${skill}.md`), 'utf8').replace(/\s+/g, ' ');
     expect(text).toContain('bin/secret-dispositions --gstack-root <trusted-gstack-root> --pregate <raw-record>');
-    expect(text).toContain("for the user's approval in this session before adding or changing any entry");
-    expect(text).toContain('Never edit\nthe raw record or promote a failed test ledger entry.');
+    expect(text).toContain("for the user's approval in this session");
+    expect(text).toContain('Never edit the raw record or promote a failed test ledger entry.');
     expect(text).toContain('HIGH, unmatched MEDIUM');
   }
-  const ship = readFileSync(join(root, 'skills/ship-and-land.md'), 'utf8');
-  expect(ship).toContain('Only after the current evaluator exits 0');
-  expect(ship).toContain('run that receipt command without its `--pregate <raw-record>`');
-  expect(ship).toContain('The native receipt then makes no pregate claim.');
+  const ship = readFileSync(join(root, 'skills/ship-and-land.md'), 'utf8').replace(/\s+/g, ' ');
+  expect(ship).toContain('gstack-ship-receipt write --pregate <raw-record>');
+  expect(ship).toContain('without its `--pregate <raw-record>`');
 });
 
 test('the disposition document states both location forms, their files and the refusal', () => {

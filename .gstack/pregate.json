@@ -402,7 +402,8 @@
     ],
     "docs/workflow-handoffs.md": [
       "tests/handoff-contract.test.ts",
-      "tests/skill-protocols-plan-track.test.ts"
+      "tests/skill-protocols-plan-track.test.ts",
+      "tests/skill-protocols-ship-and-land.test.ts"
     ],
     "docs/workflow-metrics.schema.json": [
       "tests/skill-protocols.test.ts",
@@ -519,6 +520,7 @@
       "tests/secret-dispositions.test.ts",
       "tests/skill-protocols-project-spec.test.ts",
       "tests/skill-protocols-review-and-prep.test.ts",
+      "tests/skill-protocols-ship-and-land.test.ts",
       "tests/workflow-metrics.test.ts"
     ],
     "skills/roadmap.md": [
@@ -581,6 +583,9 @@
     ],
     "tests/fixtures/handoffs/**": [
       "tests/handoff-contract.test.ts"
+    ],
+    "tests/fixtures/handoffs/d-release-only-handback.txt": [
+      "tests/skill-protocols-ship-and-land.test.ts"
     ],
     "tests/fixtures/pregate-deps/**": [
       "tests/pregate-deps.test.ts"
