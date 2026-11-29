@@ -1587,6 +1587,27 @@ describe('bin/review-state', () => {
     expect(readFileSync(runRender(dNeeds, 'n-final.json', { output: 'final' }).json.files[0].path, 'utf8')).toContain('status: needs-context;');
   });
 
+  // Value: protects=H-F named-risk veto line at its planned maximum; fails_when=the line is refused or altered; why_new=Track 108A T1; seam=CLI, executeRender
+  test('external-gate H-F final preserves the longest named-risk veto line', () => {
+    const d = newDir();
+    expect(callCmd(d, 'start', mkStart()).code).toBe(0);
+    expect(callCmd(d, 'checkpoint', { checkpoint_id: uid(65), kind: 'external-gate', base: baseSha }).code).toBe(0);
+    expect(callCmd(d, 'checkpoint', { checkpoint_id: uid(66), kind: 'pause', base: baseSha }).code).toBe(0);
+
+    const auditId = 'a'.repeat(64);
+    const merges = ['9f8e7d6c5b4a', '1a2b3c4d5e6f', 'a1b2c3d4e5f6']
+      .map(sha => `${sha} overlap,forward,reverse`).join(' | ');
+    const vetoLine = `Auto-chosen (veto by replying on this PR): documentation audit gap (blocked recovery's owner question) → accept a named risk ${auditId}`
+      + `; classes: undocumented-internal,base-merge; merges: ${merges} | +9 more`
+      + '; offered: continue on the carried audit, run the extra audit, stop for repair, accept a named risk';
+    expect(vetoLine).toHaveLength(465);
+
+    const rendered = callCmd(d, 'render', { output: 'final', auto_choice_lines: [vetoLine] });
+    expect(rendered.code).toBe(0);
+    const finalText = readFileSync(rendered.json.files[0].path, 'utf8');
+    expect(finalText).toContain(`\n${vetoLine}\nExternal gate: external-gate/v1; head: ${headSha}; tree: ${treeSha}; base: ${baseSha}`);
+  });
+
   // Value: protects=render field bounds, wrong types, final exit combinations, stale audit/gate selection, delegated fallback selection, correction folding, formatter refusal envelopes, summary normalization, allocateExclusiveFile collision/failure cleanup, UTF-8 metadata and tilde prefix boundaries; fails_when=any render input rule, derivation rule or exclusive file write cleanup regresses; why_new=Track 89A T6 (Criterion 4); seam=CLI, executeRender, FIELD_FMT, unresolvedFindings, allocateExclusiveFile, tilde
   test('render covers remaining exit/field combinations, bounds, latest-selection, fallback, corrections, refusal envelopes, summary normalization, exclusive file allocation, UTF-8 metadata and tilde()', () => {
     const runRender = (dir: string, name: string, payload: unknown, opts?: { env?: NodeJS.ProcessEnv }) =>

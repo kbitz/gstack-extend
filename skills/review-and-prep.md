@@ -1490,11 +1490,11 @@ recovery.
 
 Carry the accepted audit unchanged when every change qualifies for `owner=not-needed`. Otherwise take the owner stop under blocked recovery, subject to the active `doc-audit-gap=auto` rules. Test-gate freshness still applies.
 
-Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-post-audit-classification --expect 07a964e43fdae053` before classifying an exhausted audit, recording why classification did not apply or evaluating active `doc-audit-gap=auto` reuse when the policy carries `post-audit=classify`.
+Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-post-audit-classification --expect 4994d9ef6487c6d6` before classifying an exhausted audit, recording why classification did not apply or evaluating active `doc-audit-gap=auto` reuse when the policy carries `post-audit=classify`.
 
-Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-post-audit-reuse --expect b4de587b031fbfd4` before Prepare, documentation cap check or reuse evaluation when `doc-audit-gap=auto` is active.
+Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-post-audit-reuse --expect 47d3f92c4f6c56c6` before Prepare, documentation cap check or reuse evaluation when `doc-audit-gap=auto` is active.
 
-Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-post-audit-reaudit --expect d1e84a202d807da1` before deciding documentation reuse, extra attempts or receipt status when `doc-audit-gap=auto` is active.
+Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-post-audit-reaudit --expect bda92e28b7dc9165` before deciding documentation reuse, extra attempts or receipt status when `doc-audit-gap=auto` is active.
 
 ### Bound the documentation audit
 
@@ -2064,7 +2064,9 @@ the relevant base/head refs. Require all of the following:
   documentation gate whether reuse applied before spending a re-audit attempt,
   on fallback from a blocked or failed re-audit, or after the attempt limit,
   using the decision and rows verified for the current audit, head and fetched
-  base. Reuse writes no new `record audit`; compact `- documentation:` stays
+  base. Reuse relying on a named-risk merge requires its `Doc-audit named risk:`
+  line, the policy's recorded acceptance for the owner, vetoable on the PR
+  without a user's named-risk decision. Reuse writes no new `record audit`; compact `- documentation:` stays
   `not-run` when the carried audit lacks a final binding.
   Under `full-suite=external`, the latest accepted result must be a pass whose
   `External gate attestation:` row carries a head and tree equal to the final
@@ -2149,7 +2151,7 @@ this receipt-line table (templates live in each row's producing section):
 | `Auto-chosen (veto by replying on this PR):` | each auto-chosen fix-scope option (**Take recommended fix-scope options without asking**) | yes | yes | yes |
 Persist a required pause or stop checkpoint before reading optional receipt rows. If the read fails, preserve that hold and the known compact status. Include applicable policy rows and policy values, including settled status when produced without a policy. An unverified gate stays unverified.
 
-Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-receipt-policy-rows --expect 7c6898956d61624f` before assembling receipt rows when a policy or the settled-context step produced them.
+Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-receipt-policy-rows --expect f2573be698a08c15` before assembling receipt rows when a policy or the settled-context step produced them.
 
 For each test run, include a `Test selection:` line from
 the runner's or pregate's selection report when one is printed: the lanes or

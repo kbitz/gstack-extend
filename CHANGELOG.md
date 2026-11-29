@@ -2,6 +2,20 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.132.0] - 2026-11-28
+
+### Added
+
+- Opted-in reviews can carry a documentation audit across a qualifying mechanical base merge, with the accepted risk recorded for the owner to veto.
+
+### Changed
+
+- Under doc-audit-gap=auto, a mechanical base merge that fails only the two-way merge guard, with an unchanged pull-request delta and no SPEC path on any side, now continues on the accepted documentation audit instead of a fresh audit or an owner question. The receipt reports it on a new Doc-audit named risk line, a veto line and the risks line of the pull-request body. Runs without doc-audit-gap=auto, and every other base change, behave exactly as before.
+
+### Upgrade notes
+
+- Callers already sending doc-audit-gap=auto get this behavior with no policy change. The accepted risk is that a file both sides changed, or a document on one side that names a path or contract the other side changed, is not re-read against the merged code. To keep today's decline, omit doc-audit-gap=auto, which also turns off its other reuse cases, or veto on the pull request. The handoff contract's named-risk section shows how to check an install for this behavior.
+
 ## [0.131.0] - 2026-11-28
 
 ### Added
