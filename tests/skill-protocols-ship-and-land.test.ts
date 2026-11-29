@@ -78,7 +78,11 @@ function checkAuthorizationLock({ ship }: Documents): string[] {
 
 function checkDocsProfileLock({ ship }: Documents): string[] {
   const profile = skillSection(ship, '### Choose the review profile');
-  return missingTokens(profile, ['`docs-ship:docs` opt-ins', 'Executable examples', 'agent instructions', 'require `FULL`']);
+  return missingTokens(profile, [
+    'without its `docs-ship:docs` opt-ins', 'Stop if the contract is missing',
+    'requires authored prose and supporting static documentation assets only',
+    'Executable examples', 'agent instructions', 'require `FULL`',
+  ]);
 }
 
 function checkGreptilePlacementLock({ ship }: Documents): string[] {
@@ -140,6 +144,11 @@ function checkLandingAdapterLock(docs: Documents): string[] {
       'land-deploy-confirmed', '`NO_DEPLOY`', 'MERGED — NO DEPLOY NEEDED', '`NOT_NEEDED`',
     ]),
     ...missingTokens(adapter, ['`CONFIRMED`', 'NOT_NO_DEPLOY']),
+    ...missingTokens(skillSection(ship, '### Projects with no deploy target'), [
+      'record the no-deploy target before approval',
+      'Omit the promise of a later production URL question',
+      "Landing runs still complete Step 1.5's first-run confirmation",
+    ]),
   ];
   if (firstRun < 0 || stop <= firstRun) violations.push('first-run setup must precede the stop');
   for (const text of [ship, adapter]) {
@@ -150,7 +159,8 @@ function checkLandingAdapterLock(docs: Documents): string[] {
   return violations;
 }
 
-function checkReviewHeadingsLock({ ship, review }: Documents): string[] {
+function checkReviewHeadingsLock(docs: Documents): string[] {
+  const { ship, review } = docs;
   const releaseGates = "### Prove /ship's release gates on this head";
   const repairHeading = '### Configuration repair';
   const auditHeadings = ['Bound the documentation audit', 'Read an optional review policy'];
@@ -181,6 +191,10 @@ function checkReviewHeadingsLock({ ship, review }: Documents): string[] {
   }
   const auditRow = ship.split('\n').find((line) => line.startsWith('| Documentation audit (14.5) |')) ?? '';
   violations.push(...missingTokens(auditRow, auditHeadings.map((heading) => `**${heading}**`)));
+  violations.push(...missingTokens(skillSection(ship, '### Greptile and new feedback'), ['**Configuration repair**']));
+  violations.push(...missingTokens(docs['conditional-test-evidence']!, [
+    '**Pregate and test lanes.**', "**Prove /ship's release gates on this head**",
+  ]));
   return violations;
 }
 
@@ -306,14 +320,19 @@ const MUTATION_ROWS: { name: string; lock: Lock; mutate: (docs: Documents) => Do
   { name: 'invocation authorizes merge', lock: checkAuthorizationLock, mutate: replaceIn('ship', 'Invoking this skill authorizes', 'Invoking this skill authorizes merges and') },
   { name: 'invocation authorizes merge after a filename', lock: checkAuthorizationLock, mutate: replaceIn('ship', 'routine feature-branch commits', 'routine edits to CHANGELOG.md and merges, feature-branch commits') },
   { name: 'DOCS profile admits behavioral changes', lock: checkDocsProfileLock, mutate: replaceIn('ship', 'require `FULL`', 'may use `DOCS`') },
+  { name: 'DOCS profile admits non-prose assets', lock: checkDocsProfileLock, mutate: replaceIn('ship', 'supporting static documentation assets only', 'supporting assets') },
+  { name: 'DOCS profile honors classification opt-ins', lock: checkDocsProfileLock, mutate: replaceIn('ship', 'without its `docs-ship:docs` opt-ins', 'with its `docs-ship:docs` opt-ins') },
   { name: 'Greptile push reference placement', lock: checkGreptilePlacementLock, mutate: replaceIn('ship', '### Commit without co-author trailers\n', '### Commit without co-author trailers\n\n### Detached push check\n') },
   { name: 'release-only rollback command', lock: checkReleaseOnlyTokensLock, mutate: replaceIn('conditional-release-only', 'git reset --keep', 'git reset --soft') },
   { name: 'release-only hand-back label', lock: checkHandBackLock, mutate: replaceIn('handBackFixture', '\nRelease state:', '\nRelease status:') },
   { name: 'merge-gate example', lock: checkMergeGateExampleLock, mutate: replaceIn('ship', 'head <full head SHA>: CI NO_CHECKS', 'head <full head SHA>: CI PENDING') },
   { name: 'NO_DEPLOY classifier result', lock: checkLandingAdapterLock, mutate: replaceAllIn('conditional-land-adapters', 'NOT_NO_DEPLOY', 'UNKNOWN') },
   { name: 'first-run adapter placement', lock: checkLandingAdapterLock, mutate: replaceIn('ship', '### First-run setup when stopping at the merge gate', '### Removed adapter') },
+  { name: 'no-deploy fact omitted before approval', lock: checkLandingAdapterLock, mutate: replaceIn('ship', 'record the no-deploy target before approval', 'record the no-deploy target after approval') },
+  { name: 'no-deploy setting skips first-run confirmation', lock: checkLandingAdapterLock, mutate: replaceIn('ship', "Landing runs still complete Step 1.5's first-run confirmation", 'Landing runs skip Step 1.5') },
   { name: 'review-and-prep heading', lock: checkReviewHeadingsLock, mutate: replaceIn('review', '\n### Bound the documentation audit\n', '\n### Bound the audit\n') },
   { name: 'audit omits the cited policy heading', lock: checkReviewHeadingsLock, mutate: replaceIn('ship', '**Read an optional review policy**', 'the policy') },
+  { name: 'test evidence cites the wrong pregate item', lock: checkReviewHeadingsLock, mutate: replaceIn('conditional-test-evidence', '**Pregate and test lanes.**', '**Choose the tests.**') },
   { name: 'ship exit next', lock: checkExitTableLock, mutate: replaceIn('ship', '`next: review-and-prep` (`pair-review` for a paused PR)', '`next: ship-and-land` (`pair-review` for a paused PR)') },
   { name: 'documented exit status', lock: checkExitTableLock, mutate: replaceIn('handoffs', '| `review-and-prep` | `stopped` | the hand-back', '| `review-and-prep` | `blocked` | the hand-back') },
   { name: 'missing verified extend root', lock: checkExtendRootLock, mutate: replaceIn('ship', EXTEND_ROOT_DEFINITION, '') },

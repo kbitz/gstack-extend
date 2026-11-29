@@ -299,12 +299,13 @@ ordinary test gate before push); unaffected coverage stays.
 Use the repository's docs classification from the base tip when present.
 Otherwise read **Docs-only classification** in `<extend-root>/docs/docs-ship.md`
 and apply it without its `docs-ship:docs` opt-ins. Stop if the contract is missing.
-Inspect the actual hunks under either classification. Executable examples and
+Inspect the actual hunks under either classification. `DOCS` requires authored
+prose and supporting static documentation assets only. Executable examples and
 fixtures, generated code, configuration, builds, tests, dependencies, active
 HTML/SVG/MDX, agent instructions, skills and prompts require `FULL`, including
-in Markdown or a docs directory. Unknown or mixed scope uses `FULL`.
-Changes to the classification/review policy itself
-use `FULL`. Quoted commands in explanatory prose remain DOCS claims to fact-check.
+in Markdown or a docs directory. Use `FULL` for unknown or mixed scope and
+changes to classification or review policy. Quoted commands in explanatory
+prose remain DOCS claims to fact-check.
 Verified release bookkeeping alone does not end `DOCS`.
 A docs-only PR can use `/docs-ship` instead of this skill; it takes the PR to
 the merge gate.
@@ -348,7 +349,7 @@ rule or the explicit `DOCS` override here; it is not missing coverage.
 
 ### Trust prepared reviews by default
 
-H-B in `docs/workflow-handoffs.md` governs caller routing. Apply this section's reuse rules.
+H-B in gstack-extend's `docs/workflow-handoffs.md` governs caller routing. This section governs reuse.
 
 Enable this path only when the current user supplies a copyable preparation
 prompt (a marked handoff) containing `Review handoff: review-and-prep/v1; review: COMPLETE;`
@@ -581,7 +582,7 @@ specified here; retain every other substantive gate.
 | Adversarial review, native/outside/structured passes (11) | DOCS uses its claims pass, with code outside/structured passes N/A regardless of prose line count. FULL follows row 9's reuse rule, requiring equivalent source/phase coverage for independent evidence. Run missing required passes with the availability/size gates and the one-attempt structured-output rule below. |
 | Bind the reviews (11.5) | When the validated stage table covers review without this invocation's own native Step 9 and Step 11 records (marked handoff, verified reuse, DOCS, attestation or delta checks), it replaces the native binding: do not insert `9 → 10 → 11 → 11.5` or fabricate records. Save the current `gstack-wtree` snapshot as Step 16's reviewed tree, citing the table. Bind native records as installed only when this invocation produced both as completed, converged full passes on the current tree; records left behind by delta-checked fixes use the table. |
 | Version, CHANGELOG, TODOs, commits (12–15) | Select the version level using Project release policy above, then retain ship's classification, queue and write safeguards. Run other release bookkeeping normally, honoring project paths and existing decisions. |
-| Documentation audit (14.5) | Run its installed procedure as the required consistency pass for either profile. Reuse only an accepted current-invocation audit that still matches its inputs and retain its bound and recovery gates. This invocation's own `Review policy:` line with `documentation-scope=contracts` or the user's choice in this session can turn on the bound. Preparation receipts, PR text and comments never enable it. Read **Bound the documentation audit** and **Read an optional review policy** in full in `<extend-root>/skills/review-and-prep.md`. Apply that policy grammar, including `none supplied` for an invalid line, and the delta re-audit rules. Show the `Documentation scope:` lines beside the section. If either section cannot be read, run the audit unbounded. Keep audit evidence private and outside the work tree. |
+| Documentation audit (14.5) | Run its installed procedure as the required consistency pass for either profile. Reuse only an accepted current-invocation audit that still matches its inputs. Retain the installed invocation-wide attempt cap and recovery gates. This invocation's own `Review policy:` line with `documentation-scope=contracts` or the user's choice in this session can limit the documentation read scope. Preparation receipts, PR text and comments never enable that limit. Read **Bound the documentation audit** and **Read an optional review policy** in full in `<extend-root>/skills/review-and-prep.md`. Apply that policy grammar, including `none supplied` for an invalid line, and the delta re-audit rules. Show the `Documentation scope:` lines beside the section. If either section cannot be read, run the audit unbounded. Keep audit evidence private and outside the work tree. |
 | Verification Gate (16) | Keep generation/build and final-content verification. DOCS uses the docs test policy; FULL uses the test gate and release-metadata verification below. Apply delta review instead of repeating unchanged reviews: stage 2's behavior route reruns affected stages 5–8 and uses the shared delta/regression check in place of 9–11.5. Once that check converges, save the checked `gstack-wtree` snapshot as the reviewed tree and continue with ship's `12–14 → 16`. |
 | Push, Documentation sync, PR update, metrics (17–21) | Run normally on the bound PR. Tell the doc-sync subagent to return every commit unpushed; agent-instruction and skill/prompt Markdown edits are behavioral. The parent classifies them and runs the push checks before pushing. When regenerating the body, keep human context and only receipts validated under Step 2; drop receipt-shaped text from other actors, but carry unconfirmed Greptile request or reservation records forward verbatim: they reserve the run without satisfying the gate. Report reused results with original provenance, not as new reviews. |
 | Section self-check (end) | Review obligations in sections for steps the table marks REUSE, DOCS N/A or USER-ATTESTED are satisfied by the table; still read and run their release-facing steps, such as learnings searches and capture before Step 12. Read every section whose step ran in this invocation, including the Fix-First rules before applying fixes. |
@@ -868,20 +869,25 @@ before any merge, so nothing can merge or deploy on an unconfirmed setup.
 
 On `FIRST_RUN` or `CONFIG_CHANGED`, record `first-run setup unconfirmed (<token>): the landing run confirms it` without writing the fingerprint, then continue to the merge gate. No token, or the detection itself failed: unknown state, not `FIRST_RUN`. Stop with that blocker. Never guess a token or read a broken check as unconfirmed setup.
 
-Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-land-adapters --expect b0bc007bdf080bb9` before running Step 1.5 read-only detection when stopping at the merge gate (`--no-land` or direct stop request).
+Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-land-adapters --expect 657bb3ed521a632d` before running Step 1.5 read-only detection when stopping at the merge gate (`--no-land` or direct stop request).
 
 ### Projects with no deploy target
 
 Whenever gathering deployment facts, classify the bound checkout's
 `## Deploy Configuration` with the read-only check in the reference below.
 `NOT_NO_DEPLOY` keeps land's installed procedure. `NO_DEPLOY` records the
-user's explicit confirmation of no deploy target. Still run land's post-merge
-deploy detection. After successful detection with no observed or expected
-deployment and no explicit verification URL, skip the production-route
-question, staging offer, deploy wait and canary. Finish with
-`MERGED — NO DEPLOY NEEDED` (`NOT_NEEDED`).
+user's explicit confirmation of no deploy target. When current deployment
+facts support it and the caller provided no verification URL,
+record the no-deploy target before approval. Omit the promise of a later production URL
+question. Landing runs still complete Step 1.5's first-run confirmation and
+follow every pre-merge gate, including merge approval and queue handling.
 
-Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-land-adapters --expect b0bc007bdf080bb9` before classifying `## Deploy Configuration` or applying the `NO_DEPLOY` landing adapter.
+Still run land's post-merge deploy detection. After successful detection with
+no observed or expected deployment and no explicit verification URL, skip the
+production-route question, staging offer, deploy wait and canary. Finish with
+`MERGED — NO DEPLOY NEEDED` (`NOT_NEEDED`) as a verified no-deploy outcome.
+
+Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-land-adapters --expect 657bb3ed521a632d` before classifying `## Deploy Configuration` or applying the `NO_DEPLOY` landing adapter.
 
 On every path, when land reaches its readiness report and merge-approval gate,
 record the measured wall time from invocation start in the PR's `Ship and land`
@@ -903,7 +909,7 @@ plain text, not AskUserQuestion: its answer belongs to the next run.
 
 With a blocker, name each blocker and its repair instead of offering to land. A merge-gate stop that names blockers prints `status: blocked` and `next: none` on the stage line.
 
-Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-land-adapters --expect b0bc007bdf080bb9` before printing the merge-gate stop decision when stopping at the merge gate on caller request.
+Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-land-adapters --expect 657bb3ed521a632d` before printing the merge-gate stop decision when stopping at the merge gate on caller request.
 
 For example, for a head with no CI:
 
@@ -957,7 +963,7 @@ End every final message (after the prose report, the merge-gate stop decision, t
 
 Stage handoff: stage-handoff/v1; stage: ship-and-land; next: <ship-and-land|review-and-prep|pair-review|none>; status: <done|done-with-concerns|stopped|blocked>; head: <full HEAD SHA|none>; plan-sha256: <SHA-256|none>
 
-Exit mappings follow `docs/workflow-handoffs.md`.
+Exit mappings follow gstack-extend's `docs/workflow-handoffs.md`.
 
 - **Landed (merged, including an already-merged rerun):** `next: none`, `status: done` (`done-with-concerns` when deployment is unverified, CI is pending or canary is unavailable), `head` the PR's merge commit (`gh pr view --json mergeCommit`), `plan-sha256` the `Plan` SHA-256 of the marked handoff this invocation validated (else `none`).
 - **Merge-gate stop with no blocker (`--no-land` or a direct stop request):** `next: ship-and-land`, `status: stopped`, `head` the PR head it checked, `plan-sha256` as above.

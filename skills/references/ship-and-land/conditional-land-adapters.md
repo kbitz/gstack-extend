@@ -74,7 +74,6 @@ For `NO_DEPLOY`, apply **Projects with no deploy target** in the core. Inspect
 current workflows and platform files as land requires. An observed or expected
 deployment, an explicit verification URL, or failed or unknown detection takes
 land's installed route. Poll expected runs under land's existing deadline.
-The no-deploy verdict records that no deployment was verified.
 
 ## From Stop at the merge gate on request
 
