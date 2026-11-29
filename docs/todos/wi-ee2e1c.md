@@ -1,0 +1,11 @@
+### [review:files=skills/full-review.md] Test gap: Keep full-review developer deferral words attached to their finding after interrupted triage
+- **ID:** wi-ee2e1c
+- **Filed by:** worker
+- **Test gap:** no demonstrated defect; filed under `test-gaps=record`
+- **Description:** No live test interrupts full-review while it saves explicit deferral wording and then verifies that each approved finding receives only its own confirmed wording on resume.
+- **Hypothesis (untested):** Reverify the triage persistence contract, then pause between recording explicit words and completing approvals and check the resumed records for absence of copied or lost provenance.
+- **Upstream severity:** INFORMATIONAL
+- **Found in:** skills/full-review.md:678
+- **Evidence:** The split protocol supplies explicit words directly to the Phase 5 helper. The coverage audit found no test for persistence across interruption before Phase 5 and reproduced no defect.
+- **Context:** Filed by /review-and-prep on PR #337 at b74c1531 (2026-11-29). Revisit when the tagged workflow next changes.
+- **Effort:** ? (user triages in /roadmap)
