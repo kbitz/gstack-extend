@@ -245,7 +245,7 @@ const TODOS_CLAUSES: Clause[] = [
   {
     id: 'phase 5: skip entries matching Found in and theme',
     heading: '### Step 3: Write approved findings',
-    text: "Against committed pre-existing full-review intake (including `## Unprocessed`), dedupe by `**Found in:**` and cluster theme in `**Context:**`. Exclude this session's receipted records. If multiple distinct findings match one old record, keep ambiguous matches pending.",
+    text: "Against committed pre-existing full-review intake (including `## Unprocessed`), dedupe by `**Found in:**` and cluster theme in `**Context:**`. Exclude this session's receipted records. Keep matches pending when findings cannot be paired one-to-one with records.",
   },
   {
     id: 'phase 5: legacy Context theme is extracted from the quotes',
@@ -255,7 +255,7 @@ const TODOS_CLAUSES: Clause[] = [
   {
     id: 'phase 5: dedupe compares against clusters.md values',
     heading: '### Step 3: Write approved findings',
-    text: 'Compare that theme and `**Found in:**` against the verbatim values in `clusters.md`, so a resumed run, including one an older version interrupted, matches even when it words the title differently.',
+    text: 'Compare that theme and `**Found in:**` against the verbatim values in `clusters.md` even when the titles differ.',
   },
   {
     id: 'phase 5: explicit developer deferral or keep words only',
@@ -280,7 +280,7 @@ const TODOS_CLAUSES: Clause[] = [
   {
     id: 'phase 5: any other commit failure is DONE_WITH_CONCERNS with recovery',
     heading: '### Step 4: Commit',
-    text: 'Any other staging or commit failure makes the run DONE_WITH_CONCERNS. Phase 6 Step 2 gives the exact recovery: `git -C <repo root> add -- <paths>` and `git -C <repo root> commit -m "<message>" -- <paths>`.',
+    text: 'Any other staging or commit failure makes the run DONE_WITH_CONCERNS. Phase 6 Step 2 gives the exact recovery: `git -C \'<repo root>\' add -- <paths>` and `git -C \'<repo root>\' commit -m \'<message>\' -- <paths>`.',
   },
 ];
 
@@ -308,7 +308,7 @@ const HANDOFF_CLAUSES: Clause[] = [
   {
     id: 'phase 6: commit failure recovery commands',
     heading: '### Step 2: Handoff',
-    text: '[If staging or committing the intake files failed: `git -C <repo root> add -- <paths>` and `git -C <repo root> commit -m "<message>" -- <paths>`.]',
+    text: '[If staging or committing the intake files failed: `git -C \'<repo root>\' add -- <paths>` and `git -C \'<repo root>\' commit -m \'<message>\' -- <paths>`.]',
   },
   {
     id: 'phase 6: roadmap options depend on committed items',

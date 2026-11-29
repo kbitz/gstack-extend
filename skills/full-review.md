@@ -599,7 +599,8 @@ before persistence, then follow On Approve.
 
 Before marking the cluster approved in `clusters.md`, save any explicit
 developer keep/deferral words in `<SESSION_DIR>/developer-deferrals.json`.
-Use the same one-based positions as the filing receipts. Ask for single-line
+Use `cluster-finding` keys (the receipt's one-based positions) and single-line
+string values. Replace the JSON atomically. Ask for single-line
 wording if needed. Clear words from any interrupted approval unless the
 developer confirms them. Then mark approved and update `session.yaml` counts.
 
@@ -645,7 +646,9 @@ existing `docs/TODOS.md` or `TODOS.md`.
 Before dedupe, read `<SESSION_DIR>/intake/<cluster>-<finding>.txt` receipts
 keyed by one-based positions in `clusters.md`. Match each `FILED` path and
 record to its approved finding. Count an unchanged record in HEAD as committed.
-Queue verified session-owned uncommitted records for Step 4. Report missing,
+Queue verified session-owned uncommitted records for Step 4.
+Hold filing with DONE_WITH_CONCERNS if saved developer words are unreadable
+or invalid. Report missing,
 mismatched or unowned uncommitted matches as pending with DONE_WITH_CONCERNS.
 
 ### Step 3: Write approved findings
@@ -701,13 +704,12 @@ File in severity order: critical first, then necessary, then nice-to-have.
 
 Against committed pre-existing full-review intake (including `## Unprocessed`),
 dedupe by `**Found in:**` and cluster theme in `**Context:**`. Exclude this
-session's receipted records. If multiple distinct findings match one old
-record, keep ambiguous matches pending. Use the entire
+session's receipted records. Keep matches pending when findings cannot be paired one-to-one with records. Use the entire
 `**Context:**` value as the theme in the current format. For the legacy
 `From /full-review cluster "<theme>" on branch <branch> (<date>).` format, extract
 the quoted cluster theme. Compare that theme and `**Found in:**` against the
-verbatim values in `clusters.md`, so a resumed run, including one an older version
-interrupted, matches even when it words the title differently.
+verbatim values in `clusters.md` even when the titles differ. Report pending
+paths for operator reconciliation.
 
 Create the private `<SESSION_DIR>/intake/` directory first. Redirect stdout
 to the Step 2 receipt and validate its `FILED <id> docs/todos/<id>.md` line.
@@ -735,7 +737,7 @@ fi
 If Git reports nothing to commit, continue only after confirming the records
 are already committed. Keep receipts for retries and verify that failed
 commits leave no intake path staged. After Phase 6 use its recovery commands.
-Any other staging or commit failure makes the run DONE_WITH_CONCERNS. Phase 6 Step 2 gives the exact recovery: `git -C <repo root> add -- <paths>` and `git -C <repo root> commit -m "<message>" -- <paths>`.
+Any other staging or commit failure makes the run DONE_WITH_CONCERNS. Phase 6 Step 2 gives the exact recovery: `git -C '<repo root>' add -- <paths>` and `git -C '<repo root>' commit -m '<message>' -- <paths>`.
 The captured `$_OUT` surfaces any real failure (pre-commit hook reject, missing
 `user.email`, detached HEAD, etc.) instead of swallowing it silently.
 
@@ -803,7 +805,7 @@ Update `session.yaml`: set `phase: complete` and `status: <STATUS>`.
 
 Present completion summary via AskUserQuestion. The header is "**Full review stopped.**" when the status is BLOCKED, and "**Full review complete.**" otherwise. Name the failed agents for BLOCKED and DONE_WITH_CONCERNS.
 
-- **Question:** "[Action receipt]\n\n**Full review complete.**\n- Status: <STATUS>\n- Report: <SESSION_DIR>/report.md\n- Agents: [N]/3 completed\n- Findings: [N] total, [M] clusters\n- Triage: [A] approved, [R] rejected, [D] deferred\n- Committed under docs/todos/: [N] items ([paths])\n\n[If BLOCKED, header is '**Full review stopped.**' instead, name the failed agents, and show: 'Run /full-review again; the stopped session is archived automatically. If it fails again, the agent errors above are the cause.']\n[If DONE_WITH_CONCERNS, list the concerns, including any failed agents or pending filings.]\n[If staging or committing the intake files failed: `git -C <repo root> add -- <paths>` and `git -C <repo root> commit -m "<message>" -- <paths>`.]\n[If committed > 0: 'Run /roadmap to organize these findings into your execution topology.']\n[If every agent returned `NO_FINDINGS`: 'No findings from 3/3 agents.']\n[If findings existed but all were edge-case and dropped: 'No retained findings (<N> edge-case findings dropped).']"
+- **Question:** "[Action receipt]\n\n**Full review complete.**\n- Status: <STATUS>\n- Report: <SESSION_DIR>/report.md\n- Agents: [N]/3 completed\n- Findings: [N] total, [M] clusters\n- Triage: [A] approved, [R] rejected, [D] deferred\n- Committed under docs/todos/: [N] items ([paths])\n\n[If BLOCKED, header is '**Full review stopped.**' instead, name the failed agents, and show: 'Run /full-review again; the stopped session is archived automatically. If it fails again, the agent errors above are the cause.']\n[If DONE_WITH_CONCERNS, list the concerns, including any failed agents or pending filings.]\n[If staging or committing the intake files failed: `git -C '<repo root>' add -- <paths>` and `git -C '<repo root>' commit -m '<message>' -- <paths>`.]\n[If committed > 0: 'Run /roadmap to organize these findings into your execution topology.']\n[If every agent returned `NO_FINDINGS`: 'No findings from 3/3 agents.']\n[If findings existed but all were edge-case and dropped: 'No retained findings (<N> edge-case findings dropped).']"
 - **Options** vary:
   - If this session committed intake items: ["Continue to /roadmap", "Done for now"]
   - Otherwise: ["Done"]

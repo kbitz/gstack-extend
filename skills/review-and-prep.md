@@ -488,28 +488,25 @@ scope. Required tests, security and data-protection defects in the reviewed
 change, and already-approved obligations remain binding; a spec cannot silently
 waive them. File unrelated work with evidence, a reason to wait and a revisit trigger.
 After `_EXTEND_ROOT=…`, call `"$_EXTEND_ROOT/bin/todo-file" '<repo-root>'`
-with `--tag '[review]'`, `--title` and `--field` (Description and Evidence).
+with the applicable `--tag`, `--title`, Description and Evidence fields.
 Pass single-line, control-free literal argv. In Bash, single-quote arguments
 and encode apostrophes as `'\''`. Use `--option=value` for leading `-`.
-Pass `--developer-words` verbatim only for explicit developer deferrals.
-The helper writes ID first and defaults to `Filed by: worker`. Omit `ID`,
-`Deferred by` and `Filed by` fields. Save `FILED <id> docs/todos/<id>.md`.
-Before retry verify real, exact `docs/` and `docs/todos/` in this worktree.
-Commit only that path. On failure roll back intake staging, report the
-error and keep the item pending.
+Use verbatim `--developer-words` only for explicit deferrals in this session.
+The helper owns ID and provenance fields and defaults to `Filed by: worker`.
+Reconcile each item's private evidence `intake/<item-sha256>.txt` before filing.
+Create its parent and redirect stdout to it. Commit only the matching regular
+`FILED` path under real, exact worktree parents. Reuse unchanged HEAD records.
+On failure report pending and unstage only this attempt's path.
 Record the SPEC release-policy path and checkpoint evidence in the PR receipt,
 not the handoff. Leave version selection to release.
 
-Find the approved plan via session references, project records, then `/review`.
-Read it in full with accepted revisions and criteria. Record its path/link,
-SHA-256 and approval evidence. Verify completion separately. Hold on a known
-plan that is missing, unreadable, ambiguous or awaiting a decision. Ask for
-the missing input. Never infer a known plan from commits.
+Find the approved plan in session references, project records, then `/review`.
+Read its full text, revisions and criteria. Record path/link, SHA-256 and approval.
+Approval sets scope. Verify completion separately. Hold for a missing, unreadable,
+ambiguous or undecided known plan. Ask for the input. Never infer it from commits.
 
-When no plan was ever created, use the agreed user task and acceptance criteria
-as the scope source. Capture that scope verbatim or as an accurate, complete
-snapshot in the receipt and record its SHA-256. Do not require a separate plan
-document or autoplan run for work that never used one.
+Without a plan, use the agreed task and criteria. Save the verbatim scope or
+a complete, accurate snapshot and its SHA-256 in the receipt.
 
 Build a completion matrix with stable item IDs, source section/item, requirement
 and acceptance criteria, verification evidence, and disposition. Cover **every
@@ -1050,7 +1047,7 @@ anchor changed (<which>)`, let the review and the coverage audit write tests as
 today, and edit no upstream file. A policy without the value records nothing
 here.
 
-Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-repair-and-gaps --expect 18efeb11a7f9b7e9` before recording unproven test gaps when `test-gaps: active` under `test-gaps=record`.
+Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-repair-and-gaps --expect 22dd35110c6a4f93` before recording unproven test gaps when `test-gaps: active` under `test-gaps=record`.
 
 ### Give review parts the settled decisions
 
@@ -1137,7 +1134,7 @@ the value records nothing here.
 
 Safety findings keep today's handling. When `blocking: active`, a non-safety finding blocks only if the host shows it on the reviewed candidate and it does not reproduce on the same reachable path at base. A finding from an attacker part needs the host's own showing attempt.
 
-Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-repair-and-gaps --expect 18efeb11a7f9b7e9` before evaluating shown findings when the review policy carries `blocking=shown`.
+Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-repair-and-gaps --expect 22dd35110c6a4f93` before evaluating shown findings when the review policy carries `blocking=shown`.
 
 ### Record cycle 1's full-review baseline
 

@@ -81,7 +81,7 @@ test gaps and base-only findings. The helper records `- **Filed by:** worker`.
   --field 'Effort: ? (user triages in /roadmap)'
 ```
 
-Create private evidence's `intake/` directory first. Save helper stdout as
+Create private evidence's `intake/` directory first. Redirect helper stdout to
 `intake/<fingerprint-sha256>.txt`. Verify its
 `FILED <id> docs/todos/<id>.md` line. On re-entry, verify that receipt and
 record before considering another filing. Commit only verified session-owned

@@ -18,7 +18,7 @@ Before offering choices, reconcile any pending filing for the bug. Check
 Use either path and require agreement if both exist. Require real directories
 named exactly `docs/` and `docs/todos/` in the bound worktree and a regular
 canonical record matching the bug. Retry the commit or verify the unchanged
-record in HEAD. On confirmation mark `DEFERRED_TO_TODOS` and move on.
+record in HEAD. On confirmation mark `DEFERRED_TO_TODOS`, refresh the parked counts and move on.
 Keep unresolved cases parked and skip their choices. A known no-write refusal
 is retryable after clearing that attempt's empty receipt.
 
@@ -115,7 +115,8 @@ Behavior for each option:
   explicit developer deferral. The helper then records `Filed by: worker`.
 
   Read `FILED <id> docs/todos/<id>.md` from the receipt. On a non-zero exit, report
-  the refusal and keep the bug parked. Do not mark `DEFERRED_TO_TODOS` or write
+  the refusal and keep the bug parked. Clear the empty receipt immediately on a
+  confirmed no-write refusal. Keep ambiguous receipts for recovery. Do not mark `DEFERRED_TO_TODOS` or write
   a hand-rolled `TODOS.md` fallback. Leave classification into Groups or Tracks
   to /roadmap triage.
 
@@ -185,7 +186,8 @@ Behavior for each option:
   `--option=value`, and leaving reserved `--field` keys to the helper. Pass the
   developer's verbatim typed deferral words or `Send to TODOS.md` if clicked.
   Omit `--developer-words` only if there was no explicit developer deferral.
-  On a non-zero exit, report the refusal, keep the bug parked, and skip
+  On a non-zero exit, report the refusal, apply group completion's empty-receipt
+  rule, keep the bug parked, and skip
   `DEFERRED_TO_TODOS` and any hand-rolled `TODOS.md` fallback. On success,
   read `FILED <id> docs/todos/<id>.md` from the receipt. Follow the full group
   completion sequence for recording `Intake:`, committing the path, isolating
