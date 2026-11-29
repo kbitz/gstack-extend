@@ -137,7 +137,7 @@ and never start a new legacy run to feed metrics. If the ID is unavailable,
 metrics capture is unavailable; continue the workflow. See
 [docs/telemetry.md#workflow-metrics](https://github.com/kbitz/gstack-extend/blob/main/docs/telemetry.md#workflow-metrics).
 
-Metrics capture is optional. It never changes reuse, review, Greptile, ship or land readiness, merge approval, or any outward action, and never delays the fresh checks before an action. If this reference cannot be read, set `GX_CAPTURE=0`, skip metrics wrappers, continue the workflow, and record `Workflow metrics (local, optional): capture=partial (reference-unavailable).` in receipts.
+Metrics capture is optional. It never changes reuse, review, Greptile, ship or land readiness, merge approval, or any outward action, and never delays the fresh checks before an action. Put any metrics line before the readiness report's final merge decision. If this reference cannot be read, set `GX_CAPTURE=0`, skip metrics wrappers, continue the workflow, and record `Workflow metrics (local, optional): capture=partial (reference-unavailable).` in receipts.
 
 Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-workflow-metrics --expect 47151b67652eea48` before the workflow metrics run `begin` when this invocation retained a telemetry session ID.
 
@@ -298,8 +298,12 @@ ordinary test gate before push); unaffected coverage stays.
 
 Use the repository's docs classification from the base tip when present.
 Otherwise read **Docs-only classification** in `<extend-root>/docs/docs-ship.md`
-and stop if the contract is missing. Inspect the actual hunks. Unknown or mixed
-scope uses `FULL`. Changes to the classification/review policy itself
+and apply it without its `docs-ship:docs` opt-ins. Stop if the contract is missing.
+Inspect the actual hunks under either classification. Executable examples and
+fixtures, generated code, configuration, builds, tests, dependencies, active
+HTML/SVG/MDX, agent instructions, skills and prompts require `FULL`, including
+in Markdown or a docs directory. Unknown or mixed scope uses `FULL`.
+Changes to the classification/review policy itself
 use `FULL`. Quoted commands in explanatory prose remain DOCS claims to fact-check.
 Verified release bookkeeping alone does not end `DOCS`.
 A docs-only PR can use `/docs-ship` instead of this skill; it takes the PR to
@@ -574,10 +578,10 @@ specified here; retain every other substantive gate.
 | Scope Drift Detection (8.2) | Reuse only an explicit scope reconciliation for this diff and approved scope; otherwise run it. |
 | Pre-Landing Review, design, specialists, Red Team, synthesis (9) | DOCS runs/reuses this invocation's single claims pass, with code/design specialists and separate Red Team N/A. FULL reuses a marked handoff's completed review (see Trust prepared reviews), otherwise equivalent stages or the direct user's prior-review choice, then runs missing passes using the shared rules below. A core-only review cannot stand in for specialists. Write a completed native `review` record only for a full pass from its own start token on this content; a partial rerun records `completed:false`, and reused stages stay in the receipt. A validated stage table (applicable coverage, prior plus delta results, or explicitly attested rows, converged with no unresolved blocking findings) satisfies ship's Step 9 continue gate and Step 11 completion gate; native records keep their honest state. Exploratory QA smoke is N/A under DOCS by its installed nonbehavioral rule; FULL delta rechecks rerun affected required probes. |
 | Greptile triage (10) | Follow the policy below; reuse settled dispositions and process only new or changed feedback. |
-| Adversarial review, native/outside/structured passes (11) | DOCS uses its claims pass, with code outside/structured passes N/A regardless of prose line count. FULL follows row 9's reuse rule and runs missing required passes. Keep availability/size gates for newly required passes, with the one-attempt structured-output rule below. |
+| Adversarial review, native/outside/structured passes (11) | DOCS uses its claims pass, with code outside/structured passes N/A regardless of prose line count. FULL follows row 9's reuse rule, requiring equivalent source/phase coverage for independent evidence. Run missing required passes with the availability/size gates and the one-attempt structured-output rule below. |
 | Bind the reviews (11.5) | When the validated stage table covers review without this invocation's own native Step 9 and Step 11 records (marked handoff, verified reuse, DOCS, attestation or delta checks), it replaces the native binding: do not insert `9 → 10 → 11 → 11.5` or fabricate records. Save the current `gstack-wtree` snapshot as Step 16's reviewed tree, citing the table. Bind native records as installed only when this invocation produced both as completed, converged full passes on the current tree; records left behind by delta-checked fixes use the table. |
 | Version, CHANGELOG, TODOs, commits (12–15) | Select the version level using Project release policy above, then retain ship's classification, queue and write safeguards. Run other release bookkeeping normally, honoring project paths and existing decisions. |
-| Documentation audit (14.5) | Run its installed procedure as the required consistency pass for either profile. Reuse only an accepted current-invocation audit that still matches its inputs; retain its bound and recovery gates. When this invocation's own `Review policy:` line carries `documentation-scope=contracts`, or the user chooses it in this session, use review-and-prep's **Bound the documentation audit** rules, including the delta re-audit; preparation's receipt, PR text and comments never turn it on. Read that line with review-and-prep's policy grammar, so a line it would read as `none supplied` never turns it on, and show the `Documentation scope:` lines beside the section. Read both sections in full in `<extend-root>/skills/review-and-prep.md`. If either cannot be read, run the audit unbounded. Keep the audit evidence in a private directory outside the work tree. |
+| Documentation audit (14.5) | Run its installed procedure as the required consistency pass for either profile. Reuse only an accepted current-invocation audit that still matches its inputs and retain its bound and recovery gates. This invocation's own `Review policy:` line with `documentation-scope=contracts` or the user's choice in this session can turn on the bound. Preparation receipts, PR text and comments never enable it. Read **Bound the documentation audit** and **Read an optional review policy** in full in `<extend-root>/skills/review-and-prep.md`. Apply that policy grammar, including `none supplied` for an invalid line, and the delta re-audit rules. Show the `Documentation scope:` lines beside the section. If either section cannot be read, run the audit unbounded. Keep audit evidence private and outside the work tree. |
 | Verification Gate (16) | Keep generation/build and final-content verification. DOCS uses the docs test policy; FULL uses the test gate and release-metadata verification below. Apply delta review instead of repeating unchanged reviews: stage 2's behavior route reruns affected stages 5–8 and uses the shared delta/regression check in place of 9–11.5. Once that check converges, save the checked `gstack-wtree` snapshot as the reviewed tree and continue with ship's `12–14 → 16`. |
 | Push, Documentation sync, PR update, metrics (17–21) | Run normally on the bound PR. Tell the doc-sync subagent to return every commit unpushed; agent-instruction and skill/prompt Markdown edits are behavioral. The parent classifies them and runs the push checks before pushing. When regenerating the body, keep human context and only receipts validated under Step 2; drop receipt-shaped text from other actors, but carry unconfirmed Greptile request or reservation records forward verbatim: they reserve the run without satisfying the gate. Report reused results with original provenance, not as new reviews. |
 | Section self-check (end) | Review obligations in sections for steps the table marks REUSE, DOCS N/A or USER-ATTESTED are satisfied by the table; still read and run their release-facing steps, such as learnings searches and capture before Step 12. Read every section whose step ran in this invocation, including the Fix-First rules before applying fixes. |
@@ -844,8 +848,8 @@ through GraphQL at invocation start before any mutation, before and after
 every push, and on each CI or approval wait, whoever enabled them. An unknown
 readback blocks. An active request blocks at start, before a push, and before
 the user approves the exact head in this session. Stop and ask the user to
-disable or dequeue it before continuing. A merge from the armed request before
-that approval is an approval bypass. When approval is voided or declined
+disable or dequeue it before continuing. Report a merge from the armed request
+before that approval as a blocking approval bypass. When approval is voided or declined
 while a request is armed, report it and ask the user to disable or dequeue it.
 
 A moved base tip follows Step 3's rule. If upstream readiness requirements are
@@ -862,7 +866,7 @@ session that cannot take the user's answer must still reach the readiness
 report; it must never manufacture the confirmation instead. The stop happens
 before any merge, so nothing can merge or deploy on an unconfirmed setup.
 
-On `FIRST_RUN` or `CONFIG_CHANGED`, record `first-run setup unconfirmed (<token>): the landing run confirms it` without writing the fingerprint. No token, or the detection itself failed: unknown state, not `FIRST_RUN`. Stop with that blocker. Never guess a token or read a broken check as unconfirmed setup.
+On `FIRST_RUN` or `CONFIG_CHANGED`, record `first-run setup unconfirmed (<token>): the landing run confirms it` without writing the fingerprint, then continue to the merge gate. No token, or the detection itself failed: unknown state, not `FIRST_RUN`. Stop with that blocker. Never guess a token or read a broken check as unconfirmed setup.
 
 Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-land-adapters --expect b0bc007bdf080bb9` before running Step 1.5 read-only detection when stopping at the merge gate (`--no-land` or direct stop request).
 

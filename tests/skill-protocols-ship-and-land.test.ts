@@ -70,9 +70,15 @@ function checkDestructiveCommandsLock(docs: Documents): string[] {
 }
 
 function checkAuthorizationLock({ ship }: Documents): string[] {
-  const sentence = /^Invoking this skill authorizes[^.!?]*[.!?]/m.exec(ship)?.[0];
+  const paragraph = ship.split(/\n\s*\n/).find((text) => text.startsWith('Invoking this skill authorizes'));
+  const sentence = paragraph?.match(/^[\s\S]*?[.!?](?=\s|$)/)?.[0];
   return sentence && !/merg|deploy/i.test(sentence)
     ? [] : ['invocation must protect separate merge and deploy authorization'];
+}
+
+function checkDocsProfileLock({ ship }: Documents): string[] {
+  const profile = skillSection(ship, '### Choose the review profile');
+  return missingTokens(profile, ['`docs-ship:docs` opt-ins', 'Executable examples', 'agent instructions', 'require `FULL`']);
 }
 
 function checkGreptilePlacementLock({ ship }: Documents): string[] {
@@ -144,15 +150,15 @@ function checkLandingAdapterLock(docs: Documents): string[] {
   return violations;
 }
 
-function checkReviewHeadingsLock({ review }: Documents): string[] {
+function checkReviewHeadingsLock({ ship, review }: Documents): string[] {
   const releaseGates = "### Prove /ship's release gates on this head";
   const repairHeading = '### Configuration repair';
+  const auditHeadings = ['Bound the documentation audit', 'Read an optional review policy'];
   const headings = [
     '## Boundaries',
     '## 1. Establish the branch, PR, and review inputs',
     '## 6. Final readiness gate and handoff',
-    '### Bound the documentation audit',
-    '### Read an optional review policy',
+    ...auditHeadings.map((heading) => `### ${heading}`),
     repairHeading,
     releaseGates,
   ];
@@ -173,6 +179,8 @@ function checkReviewHeadingsLock({ review }: Documents): string[] {
   if (!sections.get(releaseGates)?.includes('**Pregate and test lanes.**')) {
     violations.push('Pregate and test lanes must be in the release-gates section');
   }
+  const auditRow = ship.split('\n').find((line) => line.startsWith('| Documentation audit (14.5) |')) ?? '';
+  violations.push(...missingTokens(auditRow, auditHeadings.map((heading) => `**${heading}**`)));
   return violations;
 }
 
@@ -296,6 +304,8 @@ const MUTATION_ROWS: { name: string; lock: Lock; mutate: (docs: Documents) => Do
   { name: 'destructive command in core', lock: checkDestructiveCommandsLock, mutate: appendTo('ship', '\ngit push --force\n') },
   { name: 'destructive command in a reference', lock: checkDestructiveCommandsLock, mutate: appendTo('conditional-docs-profile', '\ngh pr merge --admin\n') },
   { name: 'invocation authorizes merge', lock: checkAuthorizationLock, mutate: replaceIn('ship', 'Invoking this skill authorizes', 'Invoking this skill authorizes merges and') },
+  { name: 'invocation authorizes merge after a filename', lock: checkAuthorizationLock, mutate: replaceIn('ship', 'routine feature-branch commits', 'routine edits to CHANGELOG.md and merges, feature-branch commits') },
+  { name: 'DOCS profile admits behavioral changes', lock: checkDocsProfileLock, mutate: replaceIn('ship', 'require `FULL`', 'may use `DOCS`') },
   { name: 'Greptile push reference placement', lock: checkGreptilePlacementLock, mutate: replaceIn('ship', '### Commit without co-author trailers\n', '### Commit without co-author trailers\n\n### Detached push check\n') },
   { name: 'release-only rollback command', lock: checkReleaseOnlyTokensLock, mutate: replaceIn('conditional-release-only', 'git reset --keep', 'git reset --soft') },
   { name: 'release-only hand-back label', lock: checkHandBackLock, mutate: replaceIn('handBackFixture', '\nRelease state:', '\nRelease status:') },
@@ -303,6 +313,7 @@ const MUTATION_ROWS: { name: string; lock: Lock; mutate: (docs: Documents) => Do
   { name: 'NO_DEPLOY classifier result', lock: checkLandingAdapterLock, mutate: replaceAllIn('conditional-land-adapters', 'NOT_NO_DEPLOY', 'UNKNOWN') },
   { name: 'first-run adapter placement', lock: checkLandingAdapterLock, mutate: replaceIn('ship', '### First-run setup when stopping at the merge gate', '### Removed adapter') },
   { name: 'review-and-prep heading', lock: checkReviewHeadingsLock, mutate: replaceIn('review', '\n### Bound the documentation audit\n', '\n### Bound the audit\n') },
+  { name: 'audit omits the cited policy heading', lock: checkReviewHeadingsLock, mutate: replaceIn('ship', '**Read an optional review policy**', 'the policy') },
   { name: 'ship exit next', lock: checkExitTableLock, mutate: replaceIn('ship', '`next: review-and-prep` (`pair-review` for a paused PR)', '`next: ship-and-land` (`pair-review` for a paused PR)') },
   { name: 'documented exit status', lock: checkExitTableLock, mutate: replaceIn('handoffs', '| `review-and-prep` | `stopped` | the hand-back', '| `review-and-prep` | `blocked` | the hand-back') },
   { name: 'missing verified extend root', lock: checkExtendRootLock, mutate: replaceIn('ship', EXTEND_ROOT_DEFINITION, '') },
