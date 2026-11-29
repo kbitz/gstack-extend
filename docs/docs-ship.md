@@ -250,9 +250,9 @@ The message carrying the verdict ends with one line a caller can parse (put outc
 Docs ship: docs-ship/v1; verdict: <PASS|CHANGES|HANDED-BACK>; pr: <number>; head: <40-hex SHA>; base: <40-hex SHA>; body-sha256: <64-hex>
 ```
 
-- `PASS` includes `Merge when ready:` and the exact merge command
-  (`gh pr merge <number> --<method> --match-head-commit <head>`). The skill
-  runs it only on the user's word; see [Merge question](#merge-question).
+- `PASS` includes `Merge when ready:` and the command for a manual merge
+  (`gh pr merge <number> --<method> --match-head-commit <head>`). On the
+  user's word, the skill follows the route in [Merge question](#merge-question).
 - `CHANGES` includes one `- <file>:<line> — <what is wrong> — fix: <fix>`
   line per finding.
 - `HANDED-BACK` includes the `/review-and-prep` handoff.
@@ -306,7 +306,7 @@ After a successful write the skill runs
 `<command> --pr <number> --head <40-hex SHA> --method <merge|squash|rebase> --words-file <path> </dev/null`
 once in the PR checkout with stdin closed, the head frozen at the receipt,
 and no other option. Exit 0 means the command merged or queued that head.
-A non-zero exit or a tool timeout means refusal. The skill captures stdout and
+The skill treats a tool timeout as a non-zero exit. It captures stdout and
 stderr in separate files, retains the exit status and relays the command's
 output verbatim in quoted code blocks. Prefix every line of those blocks with
 `> `. The skill does not retry or fall back to `gh pr merge`,
@@ -318,8 +318,8 @@ It should return promptly and report acceptance when it has queued the head.
 Only the user's word authorizes a merge. Setting the variable routes that
 approved merge.
 
-On either route the skill reads PR state and ends with one outcome line after the
-result line, whose bytes do not change:
+The skill reads PR state after route selection and any merge attempt, then
+ends with one outcome line after the result line, whose bytes do not change:
 
 ```text
 Docs ship merge: <merged|queued|refused|failed>; pr: <number>; head: <40-hex SHA>; detail: <gh's first error line, observed head, unreadable head, or none>
