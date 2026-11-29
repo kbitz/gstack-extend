@@ -30,9 +30,9 @@ run regen now". The developer's standing priority rules (verbatim) continue to
 govern ordering: "Anything purely for 1.0 spec reqs and no other benefit should
 be last." and "I said the tracks that are purely qualification for 1.0 are last.
 If I have to test something for a track that otherwise does something useful,
-that's OK." About the qualification Tracks the developer added (verbatim): "110a
-- 110c are super onerous on me, they require tons of work on my part. And they
-aren't that important, that's why they're last." Under those rules:
+that's OK." About the qualification Tracks the developer added (verbatim):
+"110a - 110c are super onerous on me, they require tons of work on my part. And
+they aren't that important, that's why they're last." Under those rules:
 - **Group 108** (in progress) holds pinned Track 108A (`wi-0e205d`, in review on
   its working branch, card text kept unchanged) and two ready Tracks that share
   no file with it: 108B (`wi-76928e`, the skill clean-up pilot on
