@@ -50,8 +50,9 @@ import {
   packageJsonChange,
   parseDiffNameStatus,
   pregateDependencies,
+  resolveDiffMode,
 } from './helpers/touchfiles.ts';
-import { makeBaseTmp, makeEmptyRepo } from './helpers/fixture-repo.ts';
+import { GIT_ENV, makeBaseTmp, makeEmptyRepo } from './helpers/fixture-repo.ts';
 import { EXPECTED_SETUP_SKILLS } from './helpers/expected-setup-skills.ts';
 import {
   REPORT_SCHEMA,
@@ -303,6 +304,28 @@ describe('detectBaseBranch', () => {
   });
 });
 
+const INCLUDE_UNCOMMITTED = { TOUCHFILES_INCLUDE_UNCOMMITTED: '1' };
+const UNCOMMITTED_MODE = 'committed+uncommitted';
+const UNCOMMITTED = { mode: UNCOMMITTED_MODE } as const;
+
+function fixtureGit(repo: string, ...args: string[]): void {
+  const result = spawnSync('git', ['-C', repo, ...args], { env: GIT_ENV, encoding: 'utf8' });
+  if (result.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${result.stderr}`);
+}
+
+function commitFixture(repo: string, message: string): void {
+  fixtureGit(repo, 'add', '-A');
+  fixtureGit(repo, 'commit', '-qm', message);
+}
+
+test('only an exact opt-in activates uncommitted diff selection', () => {
+  expect(resolveDiffMode({})).toBe('committed');
+  for (const value of ['', '0', 'true']) {
+    expect(resolveDiffMode({ TOUCHFILES_INCLUDE_UNCOMMITTED: value })).toBe('committed');
+  }
+  expect(resolveDiffMode(INCLUDE_UNCOMMITTED)).toBe(UNCOMMITTED_MODE);
+});
+
 // ─── getChangedFiles ────────────────────────────────────────────────────
 
 describe('getChangedFiles', () => {
@@ -342,6 +365,51 @@ describe('getChangedFiles', () => {
   test('returns [] when base ref does not exist', () => {
     const repo = makeEmptyRepo(baseTmp);
     expect(getChangedFiles('no-such-ref', repo)).toEqual([]);
+  });
+
+  test('opt-in includes unstaged edits at the base and fails closed on an invalid ref', () => {
+    const repo = makeEmptyRepo(baseTmp);
+    writeFileSync(join(repo, 'tracked.txt'), 'before');
+    commitFixture(repo, 'seed tracked file');
+    writeFileSync(join(repo, 'tracked.txt'), 'after');
+    expect(getChangedFiles('main', repo)).toEqual([]);
+    expect(getChangedFiles('main', repo, UNCOMMITTED)).toEqual(['tracked.txt']);
+    expect(getChangedFiles('no-such-ref', repo, UNCOMMITTED)).toEqual([]);
+  });
+
+  test('opt-in includes staged edits and both sides of a staged rename', () => {
+    const repo = makeEmptyRepo(baseTmp);
+    const original = 'old\tname.txt';
+    const renamed = 'new\né.txt';
+    writeFileSync(join(repo, original), 'rename me');
+    writeFileSync(join(repo, 'tracked.txt'), 'before');
+    commitFixture(repo, 'seed files');
+    fixtureGit(repo, 'mv', original, renamed);
+    writeFileSync(join(repo, 'tracked.txt'), 'after');
+    fixtureGit(repo, 'add', 'tracked.txt');
+    expect(getChangedFiles('main', repo, UNCOMMITTED)).toEqual([renamed, original, 'tracked.txt']);
+  });
+
+  test('opt-in sorts and deduplicates all four sources and excludes ignored files', () => {
+    const repo = makeEmptyRepo(baseTmp);
+    writeFileSync(join(repo, '.gitignore'), '*.ignored\n');
+    writeFileSync(join(repo, 'overlap.txt'), 'base');
+    commitFixture(repo, 'seed files');
+    fixtureGit(repo, 'checkout', '-qb', 'feature');
+    writeFileSync(join(repo, 'overlap.txt'), 'committed');
+    writeFileSync(join(repo, 'z-committed.txt'), 'committed');
+    commitFixture(repo, 'committed changes');
+    writeFileSync(join(repo, 'overlap.txt'), 'staged');
+    writeFileSync(join(repo, 's-staged.txt'), 'staged');
+    fixtureGit(repo, 'add', 'overlap.txt', 's-staged.txt');
+    writeFileSync(join(repo, 'overlap.txt'), 'unstaged');
+    mkdirSync(join(repo, 'nested'));
+    writeFileSync(join(repo, 'nested/é\nfile.txt'), 'untracked');
+    writeFileSync(join(repo, 'a-untracked.txt'), 'untracked');
+    writeFileSync(join(repo, 'nested/skip.ignored'), 'ignored');
+    expect(getChangedFiles('main', repo, UNCOMMITTED)).toEqual([
+      'a-untracked.txt', 'nested/é\nfile.txt', 'overlap.txt', 's-staged.txt', 'z-committed.txt',
+    ]);
   });
 });
 
@@ -1038,7 +1106,7 @@ describe('wrapper E2E', () => {
       { file: 'tests/b.test.ts', why: 'no test depends on the changed files, so every test runs' },
     ]);
     expect(reportLines(action.report)).toEqual([
-      'base main; 1 changed file(s): notes/stray.txt',
+      'base main; mode committed; 1 changed file(s): notes/stray.txt',
       'ran all 2 test file(s): no test depends on the changed files, so every test runs',
     ]);
   });
@@ -1187,6 +1255,112 @@ describe('selection report', () => {
   });
 });
 
+describe('wrapper E2E with uncommitted changes', () => {
+  const baseTmp = makeBaseTmp('wrapper-uncommitted-');
+  afterAll(() => rmSync(baseTmp, { recursive: true, force: true }));
+
+  function checkout(): string {
+    const repo = makeEmptyRepo(baseTmp);
+    seedMinimalProject(repo);
+    commitFixture(repo, 'seed project');
+    return repo;
+  }
+
+  function action(cwd: string, env: NodeJS.ProcessEnv = INCLUDE_UNCOMMITTED, argv: string[] = []) {
+    return planWrapperAction({ cwd, env, argv });
+  }
+
+  function expectSelection(repo: string, files: string[]): void {
+    const result = action(repo);
+    expect(result).toMatchObject({ kind: 'select', selected: files, report: { diffMode: UNCOMMITTED_MODE } });
+    expect(result.log).toContain(`mode ${UNCOMMITTED_MODE}`);
+    expect(reportLines(result.report)[0]).toContain(`mode ${UNCOMMITTED_MODE}`);
+  }
+
+  function expectFallback(repo: string, reason: string) {
+    const result = action(repo);
+    expect(result).toMatchObject({ kind: 'all', reason, report: { diffMode: UNCOMMITTED_MODE } });
+    expect(result.log).toContain(`mode ${UNCOMMITTED_MODE}`);
+    expect(reportLines(result.report)[0]).toContain(`mode ${UNCOMMITTED_MODE}`);
+    return reportLines(result.report);
+  }
+
+  test('unstaged edits narrow only with opt-in', () => {
+    const repo = checkout();
+    writeFileSync(join(repo, 'src/a.ts'), 'export const a = 10;\n');
+    expect(action(repo, {})).toMatchObject({
+      kind: 'all', reason: 'empty-diff', report: { diffMode: 'committed' },
+    });
+    expectSelection(repo, ['tests/a.test.ts']);
+  });
+
+  test('staged and untracked files narrow at the base', () => {
+    const repo = checkout();
+    writeFileSync(join(repo, 'src/b.ts'), 'export const b = 10;\n');
+    fixtureGit(repo, 'add', 'src/b.ts');
+    expectSelection(repo, ['tests/b.test.ts']);
+
+    const untrackedRepo = checkout();
+    writeFileSync(join(untrackedRepo, 'tests/c.test.ts'), '');
+    expectSelection(untrackedRepo, ['tests/c.test.ts']);
+  });
+
+  test('combines committed and uncommitted selections', () => {
+    const repo = checkout();
+    fixtureGit(repo, 'checkout', '-qb', 'feature');
+    writeFileSync(join(repo, 'src/a.ts'), 'export const a = 10;\n');
+    commitFixture(repo, 'edit a');
+    writeFileSync(join(repo, 'src/b.ts'), 'export const b = 10;\n');
+    expectSelection(repo, ['tests/a.test.ts', 'tests/b.test.ts']);
+  });
+
+  test('empty diff and missing base still run all', () => {
+    const repo = checkout();
+    expect(expectFallback(repo, 'empty-diff').at(-1)).toContain('no committed or uncommitted change against main');
+    fixtureGit(repo, 'branch', '-m', 'feature');
+    writeFileSync(join(repo, 'src/a.ts'), 'export const a = 10;\n');
+    expect(expectFallback(repo, 'no-base')[0]).toBe(`mode ${UNCOMMITTED_MODE}`);
+  });
+
+  test('global manifest and tsconfig edits still run all, while a version bump narrows', () => {
+    const repo = checkout();
+    writeFileSync(join(repo, 'tests/release-manifest.test.ts'), '');
+    writeFileSync(join(repo, 'tsconfig.json'), '{}\n');
+    commitFixture(repo, 'seed release test and config');
+    writeFileSync(join(repo, 'package.json'), '{"name":"fixture","version":"1","scripts":{"custom":"bun test"}}\n');
+    expectFallback(repo, 'global');
+    writeFileSync(join(repo, 'package.json'), '{"name":"fixture","version":"1"}\n');
+    expectSelection(repo, ['tests/release-manifest.test.ts']);
+    writeFileSync(join(repo, 'tsconfig.json'), '{"compilerOptions":{}}\n');
+    expect(expectFallback(repo, 'global').at(-1)).toContain('tsconfig.json');
+  });
+
+  test('an unmapped untracked file still runs all', () => {
+    const repo = checkout();
+    mkdirSync(join(repo, 'notes'));
+    writeFileSync(join(repo, 'notes/stray.txt'), 'unmapped');
+    expectFallback(repo, 'no-match-fallback');
+  });
+
+  test('EVALS_ALL and argv keep precedence, with diff context for an explicit file list', () => {
+    const repo = checkout();
+    writeFileSync(join(repo, 'src/b.ts'), 'export const b = 10;\n');
+    const forced = action(repo, { ...INCLUDE_UNCOMMITTED, EVALS_ALL: '1' });
+    expect(forced).toMatchObject({ kind: 'all', reason: 'evals_all' });
+    expect(forced.report).not.toHaveProperty('diffMode');
+
+    const requested = action(repo, INCLUDE_UNCOMMITTED, ['tests/a.test.ts']);
+    expect(requested).toMatchObject({
+      kind: 'argv', args: ['tests/a.test.ts'], report: { diffMode: UNCOMMITTED_MODE, changed: ['src/b.ts'] },
+    });
+    expect(reportLines(requested.report).join('\n')).toContain('the diff selects it: src/b.ts (import)');
+
+    const flags = action(repo, INCLUDE_UNCOMMITTED, ['--help']);
+    expect(flags).toMatchObject({ kind: 'argv', args: ['--help'] });
+    expect(flags.report).not.toHaveProperty('diffMode');
+  });
+});
+
 describe('packageJsonChange', () => {
   const baseTmp = makeBaseTmp('package-json-change-');
   afterAll(() => {
@@ -1228,6 +1402,54 @@ describe('packageJsonChange', () => {
     expect(classify(null)).toBe('other');
     expect(classify('{ not json')).toBe('other');
     expect(packageJsonChange('no-such-ref', repo)).toBe('other');
+  });
+
+  function manifestCheckout(): string {
+    const checkout = makeEmptyRepo(baseTmp);
+    writeFileSync(join(checkout, 'package.json'), BEFORE);
+    commitFixture(checkout, 'seed manifest');
+    return checkout;
+  }
+
+  test('opt-in accepts unstaged and staged version-only bumps', () => {
+    const checkout = manifestCheckout();
+    writeFileSync(join(checkout, 'package.json'), BEFORE.replace('1.0.0', '1.0.1'));
+    expect(packageJsonChange('main', checkout, UNCOMMITTED)).toBe('version-only');
+    fixtureGit(checkout, 'add', 'package.json');
+    expect(packageJsonChange('main', checkout, UNCOMMITTED)).toBe('version-only');
+  });
+
+  test('opt-in rejects unstaged dependency and script edits', () => {
+    const checkout = manifestCheckout();
+    writeFileSync(join(checkout, 'package.json'), BEFORE.replace('8.20.0', '8.21.0'));
+    expect(packageJsonChange('main', checkout, UNCOMMITTED)).toBe('other');
+    writeFileSync(join(checkout, 'package.json'), BEFORE.replace('bun test', 'bun run test'));
+    expect(packageJsonChange('main', checkout, UNCOMMITTED)).toBe('other');
+  });
+
+  test('opt-in rejects staged dependency edits with a reverted working copy', () => {
+    const checkout = manifestCheckout();
+    const modified = BEFORE.replace('8.20.0', '8.21.0');
+    writeFileSync(join(checkout, 'package.json'), modified);
+    fixtureGit(checkout, 'add', 'package.json');
+    writeFileSync(join(checkout, 'package.json'), BEFORE);
+    expect(packageJsonChange('main', checkout, UNCOMMITTED)).toBe('other');
+
+    fixtureGit(checkout, 'checkout', '-qb', 'feature');
+    fixtureGit(checkout, 'commit', '-qm', 'commit dependency edit');
+    fixtureGit(checkout, 'add', 'package.json');
+    expect(packageJsonChange('main', checkout, UNCOMMITTED)).toBe('other');
+  });
+
+  test('opt-in rejects a deleted or invalid working-copy manifest', () => {
+    const checkout = manifestCheckout();
+    const manifest = join(checkout, 'package.json');
+    rmSync(manifest);
+    expect(packageJsonChange('main', checkout, UNCOMMITTED)).toBe('other');
+    for (const contents of ['{ invalid', '[]']) {
+      writeFileSync(manifest, contents);
+      expect(packageJsonChange('main', checkout, UNCOMMITTED)).toBe('other');
+    }
   });
 });
 

@@ -9,11 +9,12 @@
  *
  *   1. Detect base branch (TOUCHFILES_BASE > origin/main > origin/master > main > master).
  *   2. `git diff base...HEAD --name-status` → changed files (renames keep both sides).
+ *      TOUCHFILES_INCLUDE_UNCOMMITTED=1 adds staged, unstaged and untracked paths.
  *   3. computeTestSelection() returns {selected, skipped, reason, hits}.
  *   4. Wrapper spawns `bun test ${selected}` and propagates exit + signals.
  *
  * Four safety fallbacks force run-all:
- *   1. empty diff (no commits ahead of base)        → reason: 'empty-diff'
+ *   1. empty diff in the active mode               → reason: 'empty-diff'
  *   2. base branch missing                          → wrapper-side
  *   3. any changed file matches GLOBAL_TOUCHFILES   → reason: 'global: ...'
  *   4. non-empty diff but zero tests selected       → reason: 'no-match-fallback'
@@ -94,6 +95,7 @@ function skillRefs(name: string): string {
  * selection and `bun run test` read the same edges.
  */
 export const MANUAL_TOUCHFILES: Record<string, string[]> = {
+  'tests/claude-md-rules.test.ts': ['.gstack/pregate.json', 'CLAUDE.md'],
   'tests/bun-prereq.test.ts': [
     'bin/lib/bun-prereq.sh',
     'bin/roadmap-audit',
@@ -565,33 +567,44 @@ export const GLOBAL_TOUCHFILES: string[] = [
 /** The global input a version-only change narrows. */
 export const PACKAGE_JSON = 'package.json';
 
+export type DiffMode = 'committed' | 'committed+uncommitted';
+
+export function resolveDiffMode(env: NodeJS.ProcessEnv = process.env): DiffMode {
+  return env.TOUCHFILES_INCLUDE_UNCOMMITTED === '1' ? 'committed+uncommitted' : 'committed';
+}
+
 /**
- * How `package.json` changed between the merge base of `baseRef` and HEAD:
- * `version-only` when the two parsed documents are equal once `version` is
- * removed (formatting does not count), otherwise `other`. Anything unreadable,
- * an added or deleted file, or invalid JSON is `other`, which keeps the file
- * global.
+ * A manifest is version-only when it matches the merge-base document after
+ * removing the version field. Opt-in mode checks HEAD, index and working tree.
+ * An added, deleted, unreadable or invalid manifest stays global.
  */
-export function packageJsonChange(baseRef: string, cwd: string): 'version-only' | 'other' {
+export function packageJsonChange(baseRef: string, cwd: string, options: { mode?: DiffMode } = {}): 'version-only' | 'other' {
   const git = (args: string[]) => spawnSync('git', ['-C', cwd, ...args], { stdio: 'pipe', timeout: 5000, encoding: 'utf8' });
   const mergeBase = git(['merge-base', baseRef, 'HEAD']);
   if (mergeBase.status !== 0) return 'other';
-  const read = (rev: string): Record<string, unknown> | null => {
-    const r = git(['show', `${rev}:${PACKAGE_JSON}`]);
-    if (r.status !== 0) return null;
-    try {
-      const parsed: unknown = JSON.parse(r.stdout);
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
-    } catch {
-      return null;
-    }
+  const withoutVersion = (contents: string): Record<string, unknown> | null => {
+    const parsed: unknown = JSON.parse(contents);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const { version: _version, ...rest } = parsed as Record<string, unknown>;
+    return rest;
   };
-  const before = read(mergeBase.stdout.trim());
-  const after = read('HEAD');
-  if (!before || !after) return 'other';
-  const { version: _beforeVersion, ...beforeRest } = before;
-  const { version: _afterVersion, ...afterRest } = after;
-  return Bun.deepEquals(beforeRest, afterRest, true) ? 'version-only' : 'other';
+  const read = (rev: string) => {
+    const r = git(['show', `${rev}:${PACKAGE_JSON}`]);
+    return r.status === 0 ? withoutVersion(r.stdout) : null;
+  };
+  try {
+    const before = read(mergeBase.stdout.trim());
+    const after = read('HEAD');
+    if (!before || !after || !Bun.deepEquals(before, after, true)) return 'other';
+    if (options.mode === 'committed+uncommitted') {
+      const staged = read('');
+      const working = withoutVersion(readFileSync(join(cwd, PACKAGE_JSON), 'utf8'));
+      if (!staged || !working || !Bun.deepEquals(before, staged, true) || !Bun.deepEquals(before, working, true)) return 'other';
+    }
+    return 'version-only';
+  } catch {
+    return 'other';
+  }
 }
 
 /**
@@ -853,7 +866,23 @@ export function detectBaseBranch(
  * are returned so a refactored file matches touchfile globs on either
  * side. Returns [] on git failure.
  */
-export function getChangedFiles(baseBranch: string, cwd: string): string[] {
+export function getChangedFiles(baseBranch: string, cwd: string, options: { mode?: DiffMode } = {}): string[] {
+  if (options.mode === 'committed+uncommitted') {
+    // NUL terminators preserve filenames containing tabs, newlines or quotes.
+    const git = (args: string[]) => spawnSync('git', ['-C', cwd, ...args], {
+      stdio: 'pipe', timeout: 5000, encoding: 'utf8',
+    });
+    const paths = new Set<string>();
+    for (const args of [[`${baseBranch}...HEAD`], ['--cached'], []]) {
+      const diff = git(['diff', '--name-status', '-z', ...args, '--']);
+      if (diff.status !== 0) return [];
+      for (const path of parseDiffNameStatus(diff.stdout, 'nul')) paths.add(path);
+    }
+    const untracked = git(['ls-files', '-z', '--others', '--exclude-standard']);
+    if (untracked.status !== 0) return [];
+    for (const path of untracked.stdout.split('\0').filter(Boolean)) paths.add(path);
+    return [...paths].sort();
+  }
   const r = spawnSync(
     'git',
     ['-C', cwd, 'diff', '--name-status', `${baseBranch}...HEAD`],
@@ -872,8 +901,17 @@ export function getChangedFiles(baseBranch: string, cwd: string): string[] {
  *   R<percent>\told\tnew — rename (returns BOTH paths)
  *   C<percent>\told\tnew — copy   (returns BOTH paths)
  */
-export function parseDiffNameStatus(stdout: string): string[] {
+export function parseDiffNameStatus(stdout: string, format: 'lines' | 'nul' = 'lines'): string[] {
   const out: string[] = [];
+  if (format === 'nul') {
+    const fields = stdout.split('\0');
+    for (let i = 0; i < fields.length - 1;) {
+      const status = fields[i++];
+      out.push(fields[i++]);
+      if (status.startsWith('R') || status.startsWith('C')) out.push(fields[i++]);
+    }
+    return out;
+  }
   for (const raw of stdout.split('\n')) {
     if (!raw) continue;
     const parts = raw.split('\t');
