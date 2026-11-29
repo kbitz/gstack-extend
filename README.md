@@ -27,7 +27,7 @@ regularly; **New** skills are still settling in; **Beta** skills need more field
 | Skill | What it does | Status |
 |-------|-------------|--------|
 | [`/project-spec`](skills/project-spec.md) | Establishes users, MVP outcomes, audience limits and release policy for a new or existing project, then runs roadmap. | New |
-| [`/roadmap`](skills/roadmap.md) | Admits work against the selected product target and produces an execution plan with visible outcomes, audits and dependency-aware grouping. | Stable |
+| [`/roadmap`](skills/roadmap.md) | Admits work against the selected product target and produces an execution plan with visible outcomes and audits, where each Track names the Tracks that must land before it starts and Groups show which Tracks can run together. | Stable |
 | [`/plan-track`](skills/plan-track.md) | Turns one approved card into a plan for `/implement` in a single session that works alone, with no review pipeline. Use upstream `/autoplan` for a card that needs the full review pipeline, or `/plan-track` for a small, well-specified card. | New |
 | [`/implement`](skills/implement.md) | Executes an approved plan, checks completeness, runs targeted tests, and hands off for review. | Stable |
 | [`/review-and-prep`](skills/review-and-prep.md) | Reviews the work, runs local checks and `/ship`'s pre-release gates, prepares a draft PR, and marks it ready after required testing and applicable Greptile review. | Stable |
@@ -167,8 +167,9 @@ Use `/project-spec` once at inception or to organize an existing project, and
 again when deliberately changing its goals. It produces `docs/SPEC.md` and
 finishes through `/roadmap`. Routine `/roadmap` runs use that spec to select work
 for the intended users, preserving deferred items with revisit triggers. Each
-Track states its outcome and acceptance; Groups summarize what their batch
-delivers. `/full-review` remains the periodic codebase review.
+Track states its outcome and acceptance, and its `_blocked-by:` line names the
+Tracks that must land before it starts; Groups only show which Tracks can run
+together and summarize what their batch delivers. `/full-review` remains the periodic codebase review.
 
 Adoption consolidates existing intent into one current spec, retires replaced
 plans/specs with explicit superseded notices, and updates active references.
