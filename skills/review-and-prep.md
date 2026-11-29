@@ -487,10 +487,13 @@ before requiring a fix. Severity and speculative scale alone do not enlarge
 scope. Required tests, security and data-protection defects in the reviewed
 change, and already-approved obligations remain binding; a spec cannot silently
 waive them. File unrelated work with evidence, a reason to wait and a revisit trigger.
-For every new machine-generated intake record, mint an ID with
-`"$_EXTEND_ROOT/bin/roadmap-id" mint "<repo-root>"` and place `- **ID:** <id>` first.
-Check exact real parents in this Git worktree, then write one
-`docs/todos/<id>.md` file without overwriting. Use `intake-files/v1`.
+After the preamble's `_EXTEND_ROOT=…`, file via
+`"$_EXTEND_ROOT/bin/todo-file" "<repo-root>"`. It writes `docs/todos/<id>.md`
+with `- **ID:** <id>` first. Pass `--developer-words "<words>"` verbatim for
+explicit developer deferrals this session. Else omit it (`- **Filed by:** worker`).
+Use single-line, control-free values and `--option=value` for leading `-`.
+Never pass `ID`, `Deferred by` or `Filed by` via `--field`. Surface non-zero
+exits and leave the item unfiled.
 Record the SPEC release-policy path and checkpoint evidence in the PR receipt,
 not the handoff. Leave version selection to release.
 
@@ -1047,7 +1050,7 @@ anchor changed (<which>)`, let the review and the coverage audit write tests as
 today, and edit no upstream file. A policy without the value records nothing
 here.
 
-Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-repair-and-gaps --expect 41f0d58cc68bd71d` before recording unproven test gaps when `test-gaps: active` under `test-gaps=record`.
+Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-repair-and-gaps --expect e9da327523c7cb38` before recording unproven test gaps when `test-gaps: active` under `test-gaps=record`.
 
 ### Give review parts the settled decisions
 
@@ -1134,7 +1137,7 @@ the value records nothing here.
 
 Safety findings keep today's handling. When `blocking: active`, a non-safety finding blocks only if the host shows it on the reviewed candidate and it does not reproduce on the same reachable path at base. A finding from an attacker part needs the host's own showing attempt.
 
-Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-repair-and-gaps --expect 41f0d58cc68bd71d` before evaluating shown findings when the review policy carries `blocking=shown`.
+Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-repair-and-gaps --expect e9da327523c7cb38` before evaluating shown findings when the review policy carries `blocking=shown`.
 
 ### Record cycle 1's full-review baseline
 

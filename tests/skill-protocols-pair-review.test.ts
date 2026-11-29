@@ -23,6 +23,7 @@ import {
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { validateTagExpression } from '../src/audit/lib/source-tag.ts';
+import { runTodoFileCli } from '../src/audit/todo-file-cli.ts';
 import {
   agentShells,
   extractFences,
@@ -30,7 +31,7 @@ import {
   scopedEnv,
   writeUpdateCheck,
 } from './helpers/extend-root.ts';
-import { makeBaseTmp } from './helpers/fixture-repo.ts';
+import { makeBaseTmp, makeEmptyRepo } from './helpers/fixture-repo.ts';
 import {
   referenceText,
   skillSection,
@@ -1037,6 +1038,20 @@ describe('Track 23D routing, archive callers and tag clauses', () => {
 
   const tagRule = '`[`, `]`, `,`, `;`, `|`, a backtick or `$(`';
   const triageRef = referenceText('pair-review', 'conditional-triage-and-queue');
+  const groupTriage = skillSection(triageRef, '## From Group completion triage');
+  test('Send to TODOS.md stages and commits only the filed intake path', () => {
+    const mainTriage = skillSection(pairSkill, '### Group completion triage');
+    expect(mainTriage).toContain('"Send to TODOS.md"');
+    expect(mainTriage).toContain('"$_EXTEND_ROOT/bin/todo-file"');
+    expect(mainTriage).toContain('commits the new `docs/todos/<id>.md` file separately');
+    expect(pairSkill).toContain('filed via bin/todo-file under docs/todos/<id>.md');
+    const commit = extractFences(groupTriage).find(f => f.body.includes('chore: file parked bug'))?.body;
+    expect(commit).toContain('git add -- "docs/todos/<id>.md"');
+    expect(commit).toContain('_OUT=$(git commit -m "chore: file parked bug (<description>)" -- "docs/todos/<id>.md" 2>&1)');
+    expect(commit).toContain('_RC=$?');
+    expect(commit).toContain('echo "$_OUT"; exit "$_RC"');
+  }, TIMEOUT_23D);
+
   for (const [heading, refHeading] of [
     ['### Group completion triage', '## From Group completion triage'],
     ['## Phase 2.5: Post-Testing Fix Queue', '## From Phase 2.5: Post-Testing Fix Queue'],
@@ -1050,15 +1065,74 @@ describe('Track 23D routing, archive callers and tag clauses', () => {
       expect(flatProse(section)).toContain('keep the group name in Noticed during:');
       const forms = ['[pair-review:group=<group-slug>,item=<item-index>]', '[pair-review:group=pre-test]', '[pair-review:item=<item-index>]'];
       for (const form of forms) {
-        expect(section).toContain(`### ${form} <Bug title>`);
+        expect(section).toContain(`--tag '${form}'`);
         expect(validateTagExpression(form.replace('<group-slug>', 'auth').replace('<item-index>', '2')).ok).toBe(true);
       }
-      expect(section).toContain('bin/roadmap-id" mint');
-      expect(section).toContain('- **ID:** <wi-xxxxxx>');
+      expect(section).not.toContain('bin/roadmap-id" mint');
+      expect(section).not.toContain('## Unprocessed');
+      expect(section).toContain('`--option=value`');
+      expect(section).toContain('`Send to TODOS.md`');
+      expect(flatProse(section)).toContain('`--developer-words` only if there was no explicit developer deferral.');
+      expect(flatProse(section)).toContain('non-zero exit, report the refusal');
+      expect(flatProse(section)).toContain('keep the bug parked');
+      expect(section).toContain('`DEFERRED_TO_TODOS`');
+      expect(section).toContain('hand-rolled `TODOS.md` fallback');
+      expect(section).toContain('`FILED <id> docs/todos/<id>.md`');
+      if (section !== groupTriage) expect(flatProse(section)).toContain('follow the separate pathspec commit above before updating `DEFERRED_TO_TODOS`');
+    }, TIMEOUT_23D);
+
+    test(`the documented intake command writes both kinds of provenance: ${heading}`, () => {
+      const section = skillSection(triageRef, refHeading);
+      const command = extractFences(section).find(f => f.body.includes('"$_EXTEND_ROOT/bin/todo-file"'))?.body ?? '';
+      expect(command).toContain('"$_EXTEND_ROOT/bin/todo-file" "<repo-root>"');
+      const options = [...command.matchAll(/^\s*(--[a-z-]+) '([^']+)'(?: \\)?$/gm)];
+      expect(options.map(([, flag]) => flag)).toEqual([
+        '--tag', '--title', '--field', '--field', '--field', '--field', '--field', '--field', '--developer-words',
+      ]);
+      const fields = options.filter(([, flag]) => flag === '--field').map(([, , value]) => value!.split(':')[0]);
+      expect(fields).toEqual(['Symptom', 'Repro', 'Evidence', 'Noticed during', 'Context', 'Effort']);
+      expect(command).not.toMatch(/--field\s+['"](?:ID|Deferred by|Filed by):/i);
+      expect(options.at(-1)?.[2]).toBe('<developer verbatim deferral words>');
+
+      const repo = makeEmptyRepo(initStateTmp);
+      const values: Record<string, string> = {
+        'group-slug': 'auth',
+        'item-index': '2',
+        'Bug title': 'Login redirects twice',
+        'Symptom field from parked-bugs.md': 'The browser returned to login after authentication.',
+        'Repro steps from parked-bugs.md on one line': '1. Open login. 2. Sign in.',
+        'human observation or recorded agent evidence from parked-bugs.md': 'The tester reported two redirects.',
+        group: 'auth',
+        item: '2',
+        branch: 'feature/login',
+        date: '2026-10-09',
+      };
+      const args = options
+        .filter(([, flag]) => flag !== '--developer-words')
+        .flatMap(([, flag, value]) => [flag!, value!.replace(/<([^>]+)>/g, (placeholder, key: string) => values[key] ?? placeholder)]);
+      expect(args.join('\n')).not.toMatch(/<[^>]+>/);
+      for (const words of [undefined, 'Send to TODOS.md', "Leave the tester's login bug for later."]) {
+        const result = runTodoFileCli([repo, ...args, ...(words === undefined ? [] : ['--developer-words', words])]);
+        expect(result.exitCode, result.stderr).toBe(0);
+        expect(result.stderr).toBe('');
+        const filed = /^FILED (wi-[a-f0-9]{6}) (docs\/todos\/\1\.md)\n$/.exec(result.stdout);
+        expect(filed).not.toBeNull();
+        const [recordHeading, id, provenance, ...body] = readFileSync(join(repo, filed![2]!), 'utf8').split('\n');
+        expect(recordHeading).toBe('### [pair-review:group=auth,item=2] Login redirects twice');
+        expect(id).toBe(`- **ID:** ${filed![1]}`);
+        expect(body).toContain('- **Evidence:** The tester reported two redirects.');
+        if (words === undefined) {
+          expect(provenance).toBe('- **Filed by:** worker');
+        } else {
+          const deferred = /^- \*\*Deferred by:\*\* developer, \d{4}-\d{2}-\d{2}: "(.*)"$/.exec(provenance ?? '');
+          expect(deferred?.[1]).toBe(words);
+        }
+      }
     }, TIMEOUT_23D);
   }
   test('contract references and both false routing claims are removed', () => {
     expect(pairSkill).not.toContain('docs/source-tag-contract.md');
+    expect(triageRef).not.toContain('docs/source-tag-contract.md');
     expect(flatProse(pairSkill)).not.toContain('lets /roadmap route the bug back to the Group');
     expect(flatProse(pairSkill)).not.toContain('route to PRIMARY in-flight');
     expect(flatProse(triageRef)).toContain('`group=` names the test group that surfaced the bug; `pre-test` records that it was parked before testing.');

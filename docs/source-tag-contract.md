@@ -2,9 +2,9 @@
 
 Canonical schema for items written by producers
 (`/pair-review`, `/full-review`, `/review-and-prep`, `/investigate`, manual).
-`/review-and-prep` writes machine-generated intake to one
-`docs/todos/wi-<hex>.md` file per record in the same item grammar. Hand-written
-entries, entries from other skills, and existing review records can stay in
+`/review-and-prep`, `/pair-review`, and `/full-review` use `bin/todo-file` to
+file one `docs/todos/wi-<hex>.md` intake file per record. Hand-written entries,
+entries from other skills such as `/investigate`, and existing records can stay in
 `TODOS.md`. `/roadmap` parses both sources for scrutiny, admission, and dedup.
 `bin/roadmap-audit` reports malformed items as `STATUS: fail`.
 
@@ -438,8 +438,8 @@ See [Compatibility](compatibility.md#stable-surfaces).
   `- **ID:** wi-<hex>` and matches the filename stem. Additional attributes
   and optional prose follow. Each file holds exactly one top-level H3 item without a
   `# TODOS` or `## Unprocessed` wrapper or YAML frontmatter.
-- `/review-and-prep` writes recorded test gaps, base-only findings and
-  review-filed follow-ups as individual files. Consumers that collect the
+- `/review-and-prep`, `/pair-review`, and `/full-review` write new intake
+  records as individual files through `bin/todo-file`. Consumers that collect the
   entire inbox read these files alongside `TODOS.md ## Unprocessed`.
 - `/roadmap` reports priority and landing across both sources and removes
   drained files in the same commit that places, defers, kills or discharges

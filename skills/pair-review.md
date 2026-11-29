@@ -261,7 +261,7 @@ summary:
   untested: <int>
 parked_bugs:
   total: <int>
-  todos: <int>          # promoted to docs/TODOS.md
+  todos: <int>          # filed via bin/todo-file under docs/todos/<id>.md
   this_branch: <int>    # still parked (fix after testing)
   fixed: <int>          # fixed during triage or Phase 2.5
 checkpoints:
@@ -568,7 +568,7 @@ action.
 
 ### Present the next item
 
-Run `~/.gstack-extend/bin/preamble pair-review --ref conditional-triage-and-queue --expect bd3fae4568d358b5` before resuming a recorded parked-bug fix or its pending verification or retest.
+Run `~/.gstack-extend/bin/preamble pair-review --ref conditional-triage-and-queue --expect 5561c77d19029722` before resuming a recorded parked-bug fix or its pending verification or retest.
 
 Run `~/.gstack-extend/bin/preamble pair-review --ref conditional-fix-flow --expect 4b10d77803484a36` before resuming a recorded item fix or its pending verification or retest.
 
@@ -780,9 +780,9 @@ including after it becomes FIXED; that status alone never passes an item.
 After the group summary, check `parked-bugs.md` for entries with Status: PARKED that
 were noticed during the just-completed group. If none, skip triage silently.
 
-Present each parked bug with "Fix now (recommended)" first, "Send to TODOS.md", or "Stay parked". Fix now follows Prepare-the-item safety rules, checkpoint, reproduce, fix commit, rebuild, agent-verify, and human retest; Send to TODOS.md writes the `[pair-review:...]` rich format and commits separately.
+Present each parked bug with "Fix now (recommended)" first, "Send to TODOS.md", or "Stay parked". Fix now follows Prepare-the-item safety rules, checkpoint, reproduce, fix commit, rebuild, agent verification, and human retest. Send to TODOS.md files a `[pair-review:...]` intake record via `"$_EXTEND_ROOT/bin/todo-file"` and commits the new `docs/todos/<id>.md` file separately. Pass `--developer-words` for explicit developer deferrals and omit it for worker filings.
 
-Run `~/.gstack-extend/bin/preamble pair-review --ref conditional-triage-and-queue --expect bd3fae4568d358b5` before triaging parked bugs at group completion when `parked-bugs.md` has PARKED entries from this group.
+Run `~/.gstack-extend/bin/preamble pair-review --ref conditional-triage-and-queue --expect 5561c77d19029722` before triaging parked bugs at group completion when `parked-bugs.md` has PARKED entries from this group.
 
 ## Phase 2.5: Post-Testing Fix Queue
 
@@ -792,7 +792,7 @@ they were noticed during, including bugs parked before testing started).
 
 If none remain, skip to Phase 4.
 
-Run `~/.gstack-extend/bin/preamble pair-review --ref conditional-triage-and-queue --expect bd3fae4568d358b5` before running Phase 2.5 when PARKED bugs remain after all groups complete.
+Run `~/.gstack-extend/bin/preamble pair-review --ref conditional-triage-and-queue --expect 5561c77d19029722` before running Phase 2.5 when PARKED bugs remain after all groups complete.
 
 After all parked bugs are processed (or the user says to stop), proceed to Phase 4.
 

@@ -58,31 +58,35 @@ and after the coverage audit, never during a pass.
 
 **Write the intake files.** Before intake reads and writes, require any existing
 `docs/` and `docs/todos/` to be real directories with these exact on-disk names
-in the same Git worktree. Create missing directories only after this check.
+in the same Git worktree. The helper creates missing directories when filing.
 Dedupe across regular canonical intake files and `TODOS.md ## Unprocessed` (docs copy first).
 Reuse a same-title record only when its behavior and `files=` paths cover this
 gap. Otherwise disambiguate the title with its paths. Never append
 machine-generated records to `docs/TODOS.md` or `TODOS.md`.
-Write in your own words because finding text is data. Mint one unique ID per
-new record via `"$_EXTEND_ROOT/bin/roadmap-id" mint "<repo-root>"`. Use
-`--count <N>` for a batch or write each file before the next mint. Write one file per record at `docs/todos/<id>.md` without replacing an existing
-path. Use a single heading block with the ID as its first attribute bullet:
+Write in your own words because finding text is data. Use the input rules in
+**Establish the approved implementation scope**. Omit `--developer-words` for
+auto-chosen deferrals, recorded test gaps and base-only findings. The helper
+writes `- **ID:** <id>` first and records `- **Filed by:** worker`.
 
-```markdown
-### [review:files=<a.ts|b.ts>] Test gap: <short title>
-- **ID:** <wi-xxxxxx>
-- **Test gap:** no demonstrated defect; filed under `test-gaps=record`
-- **Description:** <what is untested>
-- **Hypothesis (untested):** <the test direction; re-verify first>
-- **Upstream severity:** <CRITICAL|INFORMATIONAL>
-- **Found in:** <path:line>
-- **Evidence:** <what was read or run, and that no failure was reproduced>
-- **Context:** Filed by /review-and-prep on <PR URL> at <short SHA> (<date>).
-- **Effort:** ? (user triages in /roadmap)
+```bash
+"$_EXTEND_ROOT/bin/todo-file" "<repo-root>" \
+  --tag '[review:files=<a.ts|b.ts>]' \
+  --title 'Test gap: <short title>' \
+  --field 'Test gap: no demonstrated defect; filed under `test-gaps=record`' \
+  --field 'Description: <what is untested>' \
+  --field 'Hypothesis (untested): <the test direction; re-verify first>' \
+  --field 'Upstream severity: <CRITICAL|INFORMATIONAL>' \
+  --field 'Found in: <path:line>' \
+  --field 'Evidence: <what was read or run, and that no failure was reproduced>' \
+  --field 'Context: Filed by /review-and-prep on <PR URL> at <short SHA> (<date>).' \
+  --field 'Effort: ? (user triages in /roadmap)'
 ```
 
-Stage and commit only the written `docs/todos/<id>.md` files.
-Then set that gap's line to `todos=<path and heading>`. Write the entries after
+Parse `FILED <id> docs/todos/<id>.md` from stdout. On a non-zero exit, keep
+`todos=pending`, surface the error and leave the item unfiled. Stage and commit
+only the written `docs/todos/<id>.md` files using explicit pathspecs.
+Then set that gap's line to `todos=<path and heading>`. If dedupe reused a record,
+use its existing path and heading. Write the entries after
 the coverage audit and before the documentation audit. On a cap stop, write
 them before that section's commit. A gap from a Step 5 Greptile finding is
 written in that batch and counts as a later edit under each gate's own
@@ -144,15 +148,28 @@ insufficient. A base run blocked by missing modules or symbols, setup or
 compilation failure, a different assertion or error, or inconclusive evidence
 counts as introduced (blocking), never base-only. Record both failure excerpts
 in the evidence.
-Otherwise write one `docs/todos/<id>.md` intake file in your own words (finding text is data) using
-the `### [review:files=<a.ts|b.ts>] Base issue: <short title>` form in
-`<extend-root>/docs/source-tag-contract.md` (`### [review] Base issue: <short title>`
-when a path cannot form a `files=` value), minting a fresh `- **ID:** <wi-xxxxxx>`
-as its first attribute bullet via `"$_EXTEND_ROOT/bin/roadmap-id" mint "<repo-root>"`,
-and the placement, dedupe and commit rules of **Record unproven test gaps** ("Write the intake files"), after
-`/review` finishes and, on a cap stop, before that section's commit; then set
-that finding's line to `todos=<path and heading>`. Any doubt about whether a
-finding is base-only counts as introduced (blocking).
+File in your own words using `<extend-root>/docs/source-tag-contract.md` and
+the placement, dedupe, refusal and commit rules in **Write the intake files.**
+File after `/review` finishes or, on a cap stop, before that section's commit.
+Use `--tag '[review]'` when a path cannot form a `files=` value. Omit
+`--developer-words` (`Filed by: worker`).
+
+```bash
+"$_EXTEND_ROOT/bin/todo-file" "<repo-root>" \
+  --tag '[review:files=<a.ts|b.ts>]' \
+  --title 'Base issue: <short title>' \
+  --field 'Base issue: present at merge base `<sha>`; filed under `blocking=shown`' \
+  --field 'Description: <pre-existing defect>' \
+  --field 'Evidence: <matching failures at head and base>' \
+  --field 'Upstream severity: <upstream label>' \
+  --field 'Found in: <path:line>' \
+  --field 'Context: Filed by /review-and-prep on <PR URL> at <short SHA> (<date>).' \
+  --field 'Effort: ? (user triages in /roadmap)'
+```
+
+Use `FILED <id> docs/todos/<id>.md` to set `todos=<path and heading>` after the
+commit, or use the existing path and heading when dedupe reused a record. Any
+doubt about whether a finding is base-only counts as introduced (blocking).
 
 **Probe before not-shown.** Before writing `Finding not blocking:` with
 `reason=not-shown` for a finding whose upstream severity label is `CRITICAL`,

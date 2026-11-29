@@ -16,6 +16,7 @@ import { agentShells, extractFences, runShell, scopedEnv } from './helpers/exten
 import { GIT_ENV, makeBaseTmp, makeEmptyRepo } from './helpers/fixture-repo.ts';
 import { reviewStateFixtureCliPath } from './helpers/review-state-fixture-cli.ts';
 import { routeSourceTag, validateTagExpression } from '../src/audit/lib/source-tag.ts';
+import { runTodoFileCli } from '../src/audit/todo-file-cli.ts';
 import { PAUSE_MARKERS, coreText, referenceText, skillSection } from './helpers/skill-protocols.ts';
 import { FALLBACK_REASONS, PART_KEYS, RECEIPT_KEYS, SETTLED_RULE } from '../src/review-delegate/delegate.ts';
 import { BUILD_COMMANDS, BUILT_KEYS, GATE_FLAGS } from '../src/review-state/build.ts';
@@ -2014,13 +2015,21 @@ describe('review-and-prep behavior-changing repair review and repair-cycles=ligh
 
 test('review-and-prep assigns one named intake file per new record', () => {
   const scope = skillSection(coreText('review-and-prep'), '### Establish the approved implementation scope').replace(/\s+/g, ' ');
-  expect(scope).toContain('For every new machine-generated intake record');
-  expect(scope).toContain('bin/roadmap-id" mint "<repo-root>"');
-  expect(scope).toContain('place `- **ID:** <id>` first.');
-  expect(scope).toContain('write one `docs/todos/<id>.md` file');
+  expect(scope).toContain("After the preamble's `_EXTEND_ROOT=…`, file via");
+  expect(scope).toContain('"$_EXTEND_ROOT/bin/todo-file" "<repo-root>"');
+  expect(scope).toContain('`- **ID:** <id>` first');
+  expect(scope).toContain('It writes `docs/todos/<id>.md`');
+  expect(scope).toContain('Pass `--developer-words "<words>"` verbatim for explicit developer deferrals this session.');
+  expect(scope).toContain('Else omit it (`- **Filed by:** worker`).');
+  expect(scope).toContain('`--option=value` for leading `-`');
+  expect(scope).toContain('Never pass `ID`, `Deferred by` or `Filed by` via `--field`');
+  expect(scope).toContain('Surface non-zero exits and leave the item unfiled');
   const repairs = REF_REPAIR_GAPS.replace(/\s+/g, ' ');
+  expect(scope + repairs).not.toContain('bin/roadmap-id" mint');
   expect(repairs).toContain('Never append machine-generated records to `docs/TODOS.md` or `TODOS.md`.');
-  expect(repairs).toContain('Write one file per record at `docs/todos/<id>.md`');
+  expect(repairs).toContain('Stage and commit only the written `docs/todos/<id>.md` files using explicit pathspecs.');
+  expect(repairs).toContain('Dedupe across regular canonical intake files and `TODOS.md ## Unprocessed` (docs copy first).');
+  expect(repairs).toContain('On a non-zero exit, keep `todos=pending`');
   expect(repairs).toContain('delete its own `docs/todos/<id>.md` intake file');
   expect(REF_POST_AUDIT_CLASS).toContain('- `todos-only`: only TODOS inbox files (`docs/TODOS.md`, `TODOS.md`, or per-record intake files `docs/todos/wi-<hex>.md`) changed;');
 });
@@ -2044,28 +2053,78 @@ describe('review-and-prep test-gaps=record', () => {
     expect(template).toContain('source=<specialist|checklist|adversarial|outside|greptile|coverage-audit>');
     expect(template).toContain('todos=<pending|path and heading>');
 
-    const fence = gapRaw.match(/```markdown\n([\s\S]*?)\n```/)![1]!;
-    const heading = fence.split('\n')[0]!;
-    expect(heading).toBe('### [review:files=<a.ts|b.ts>] Test gap: <short title>');
-    const filled = heading.replace('<a.ts|b.ts>', 'src/a.ts|src/b.ts');
-    const tag = filled.match(/^### (\[[^\]]+\])/)![1]!;
+    const fence = gapRaw.match(/```bash\n("\$_EXTEND_ROOT\/bin\/todo-file"[\s\S]*?)\n```/)![1]!;
+    expect(fence).toContain("--title 'Test gap: <short title>'");
+    const tagTemplate = fence.match(/--tag '([^']+)'/)![1]!;
+    expect(tagTemplate).toBe('[review:files=<a.ts|b.ts>]');
+    const tag = tagTemplate.replace('<a.ts|b.ts>', 'src/a.ts|src/b.ts');
     expect(validateTagExpression(tag).ok).toBe(true);
     expect(routeSourceTag(tag)).toMatchObject({ action: 'KEEP', source: 'review' });
     expect(validateTagExpression('[review:files=app/[id]/page.tsx]').ok).toBe(false);
-    for (const label of [
-      '**ID:** <wi-xxxxxx>',
-      '**Test gap:** no demonstrated defect',
-      '**Description:**',
-      '**Hypothesis (untested):**',
-      '**Upstream severity:** <CRITICAL|INFORMATIONAL>',
-      '**Found in:**',
-      '**Evidence:**',
-      '**Context:**',
-      '**Effort:** ? (user triages in /roadmap)',
-    ]) {
-      expect(fence).toContain(label);
+    expect(Array.from(fence.matchAll(/--field '([^:]+):/g), match => match[1])).toEqual([
+      'Test gap', 'Description', 'Hypothesis (untested)', 'Upstream severity',
+      'Found in', 'Evidence', 'Context', 'Effort',
+    ]);
+    expect(fence).toContain('--field \'Test gap: no demonstrated defect; filed under `test-gaps=record`\'');
+    expect(gap).toContain('Omit `--developer-words`');
+  });
+
+  test('documented gap and base-issue intake commands round-trip through todo-file', () => {
+    const blocking = refHeadingSection(REF_REPAIR_GAPS, '### Block readiness only on shown findings');
+    expect(blocking).toContain("--tag '[review]'");
+    expect(blocking.replace(/\s+/g, ' ')).toContain('Omit `--developer-words` (`Filed by: worker`)');
+
+    const tmp = makeBaseTmp('review-prep-intake-');
+    try {
+      const repo = makeEmptyRepo(tmp);
+      const deferral = 'Keep this for the next review.';
+      const values: Record<string, string> = {
+        '<a.ts|b.ts>': 'src/a.ts|src/b.ts',
+        '<short title>': 'Empty export omits header',
+        '<what is untested>': 'Empty exports lack a header assertion.',
+        '<the test direction; re-verify first>': 'Assert the header on an empty export.',
+        '<CRITICAL|INFORMATIONAL>': 'INFORMATIONAL',
+        '<path:line>': 'src/a.ts:18',
+        '<what was read or run, and that no failure was reproduced>': 'Read the export tests. No failure was reproduced.',
+        '<PR URL>': 'https://github.com/example-org/example-repo/pull/42',
+        '<short SHA>': 'a1b2c3d',
+        '<date>': '2026-11-01',
+        '<sha>': 'd4e5f6a',
+        '<pre-existing defect>': 'Empty exports omit the header.',
+        '<matching failures at head and base>': 'The same header assertion failed at head and base.',
+        '<upstream label>': 'CRITICAL',
+      };
+      const cases = [
+        { section: gapRaw, title: 'Test gap', keys: ['Test gap', 'Description', 'Hypothesis (untested)', 'Upstream severity', 'Found in', 'Evidence', 'Context', 'Effort'] },
+        { section: blocking, title: 'Base issue', keys: ['Base issue', 'Description', 'Evidence', 'Upstream severity', 'Found in', 'Context', 'Effort'] },
+      ];
+      for (const { section, title, keys } of cases) {
+        const fence = section.match(/```bash\n("\$_EXTEND_ROOT\/bin\/todo-file" "<repo-root>"[\s\S]*?)\n```/)![1]!;
+        expect(fence).not.toContain('--developer-words');
+        expect(Array.from(fence.matchAll(/--field '([^:]+):/g), match => match[1])).toEqual(keys);
+        const args = [...fence.matchAll(/^\s*(--[\w-]+) '([^']+)'(?: \\)?$/gm)].flatMap(([, flag, value]) => [
+          flag!, value!.replace(/<[^<>]+>/g, placeholder => values[placeholder] ?? placeholder),
+        ]);
+        expect(args.join('\n')).not.toMatch(/<[^<>]+>/);
+        for (const developerWords of [[], ['--developer-words', deferral]]) {
+          const result = runTodoFileCli([repo, ...args, ...developerWords]);
+          expect(result.exitCode, result.stderr).toBe(0);
+          expect(result.stdout).toMatch(/^FILED (wi-[0-9a-f]{4,8}) docs\/todos\/\1\.md\n$/);
+          const [, id, path] = result.stdout.trim().split(' ');
+          const record = readFileSync(join(repo, path!), 'utf8');
+          expect(record).toStartWith(`### [review:files=src/a.ts|src/b.ts] ${title}: Empty export omits header\n- **ID:** ${id}\n`);
+          if (developerWords.length) {
+            expect(record).toMatch(/^- \*\*Deferred by:\*\* developer, \d{4}-\d{2}-\d{2}: "Keep this for the next review\."$/m);
+            expect(record).not.toContain('**Filed by:**');
+          } else {
+            expect(record).toContain('- **Filed by:** worker\n');
+            expect(record).not.toContain('**Deferred by:**');
+          }
+        }
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
     }
-    expect(gap).toContain('bin/roadmap-id" mint');
   });
 });
 

@@ -9,9 +9,9 @@ bug via AskUserQuestion:
 - Question: "[Receipt from prior triage action if any]\n\n**Parked bug #N:** [Bug title]\n[Symptom from parked-bugs.md, one line]\nNoticed during: [group], item [item]\n\nRecommendation: [agent's classification reasoning — e.g. 'This looks like a cross-branch issue because...' or 'This relates to upcoming testing in the [group] group because...']\n\n**This bug surfaced during [group] testing. Fixing before [group] ships keeps the Group closure tight. Defer only if it's truly cross-branch.**"
 - Options: ["Fix now (recommended)", "Send to TODOS.md", "Stay parked"]
 
-**Defer nudge (E4):** "Fix now" is listed first intentionally — the default
-framing biases toward closing out the Group that surfaced the bug. Deferral to
-TODOS.md is an escape hatch for genuinely cross-branch bugs, not the easy path.
+**Defer nudge (E4):** "Fix now" is listed first to encourage closing out the
+Group that surfaced the bug. Use "Send to TODOS.md" for genuinely cross-branch
+bugs.
 
 Behavior for each option:
 - **Fix now** — blocks upcoming groups or relates to current area.
@@ -67,49 +67,58 @@ Behavior for each option:
      only after agent verification and a passing human retest. A linked item's
      failed attempt stays; only a human retest of its own criteria can pass it.
 - **Send to TODOS.md** — cross-branch bug, fix on another branch later.
-  Mint a unique work-item ID via `"$_EXTEND_ROOT/bin/roadmap-id" mint "<repo-root>"`,
-  then append the bug to the `## Unprocessed` section of TODOS.md (root or docs/,
-  whichever exists). If no `## Unprocessed` section exists, create it at the
-  end of the file. Use this rich format:
+  File one intake record for the bug:
 
-  ```markdown
-  ## Unprocessed
-
-  ### [pair-review:group=<group-slug>,item=<item-index>] <Bug title>
-  - **ID:** <wi-xxxxxx>
-  - **Symptom:** <Symptom field from parked-bugs.md>
-  - **Repro:** <Repro field from parked-bugs.md, verbatim>
-  - **Noticed during:** <group>, item <item>
-  - **Context:** Found on branch <branch> (<date>). Parked during /pair-review. Re-verify the bug per the repro steps before implementing a fix; if it no longer reproduces, close as resolved instead of guessing at a fix.
-  - **Effort:** ? (user triages in /roadmap)
+  ```bash
+  "$_EXTEND_ROOT/bin/todo-file" "<repo-root>" \
+    --tag '[pair-review:group=<group-slug>,item=<item-index>]' \
+    --title '<Bug title>' \
+    --field 'Symptom: <Symptom field from parked-bugs.md>' \
+    --field 'Repro: <Repro steps from parked-bugs.md on one line>' \
+    --field 'Evidence: <human observation or recorded agent evidence from parked-bugs.md>' \
+    --field 'Noticed during: <group>, item <item>' \
+    --field 'Context: Found on branch <branch> (<date>). Parked during /pair-review. Re-verify per the repro steps before fixing. If it no longer reproduces, close as resolved.' \
+    --field 'Effort: ? (user triages in /roadmap)' \
+    --developer-words '<developer verbatim deferral words>'
   ```
 
   Take `group=` and `item=` values from the bug's own parked-bugs.md
   `Noticed during:` field. No value may contain `[`, `]`, `,`, `;`, `|`, a backtick or `$(`.
-  For bugs parked before testing, use `### [pair-review:group=pre-test] <Bug title>`
+  For bugs parked before testing, use `--tag '[pair-review:group=pre-test]'`
   with no `item=` key. For an unsafe group slug, use
-  `### [pair-review:item=<item-index>] <Bug title>` and keep the group name in
+  `--tag '[pair-review:item=<item-index>]'` and keep the group name in
   **Noticed during:**. Use only a safe item index in `item=`.
   Tags carry no `files=` key; file paths stay in the entry body.
   `group=` names the test group that surfaced the bug; `pre-test` records that
   it was parked before testing. Neither promises Roadmap Group routing.
 
-  If the section already exists with other items, append the new item to it
-  (new `###` heading block at the end). Do NOT attempt to classify or organize
-  the bug into Groups/Tracks — that is /roadmap's job during triage mode.
+  Pass each value as a single-line argument, quoting it as data. Keep every
+  Repro step in order and use the observed Symptom as Evidence when the bug
+  has no separate agent evidence. Use `--option=value` for option-like values.
+  The helper supplies ID and filer provenance. Never pass `ID`, `Deferred by`,
+  or `Filed by` as `--field` keys.
+  Pass the developer's verbatim typed deferral words, or `Send to TODOS.md` if
+  they clicked that option. Omit `--developer-words` only if there was no
+  explicit developer deferral. The helper then records `Filed by: worker`.
 
-  Commit the TODOS.md change separately: stage the TODOS.md file you wrote to
-  (root or docs/, whichever you used) then commit:
+  Read `FILED <id> docs/todos/<id>.md` from stdout. On a non-zero exit, report
+  the refusal and keep the bug parked. Do not mark `DEFERRED_TO_TODOS` or write
+  a hand-rolled `TODOS.md` fallback. Leave classification into Groups or Tracks
+  to /roadmap triage.
+
+  Stage and commit only the returned path from the repository root:
 
   ```bash
-  _OUT=$(git commit -m "chore: add parked bug to TODOS.md (<description>)" 2>&1)
+  git add -- "docs/todos/<id>.md" || exit 1
+  _OUT=$(git commit -m "chore: file parked bug (<description>)" -- "docs/todos/<id>.md" 2>&1)
   _RC=$?
-  if [ $_RC -ne 0 ]; then echo "$_OUT"; fi
+  if [ $_RC -ne 0 ]; then echo "$_OUT"; exit "$_RC"; fi
   ```
 
   The captured `$_OUT` surfaces any real failure (pre-commit hook reject,
-  missing `user.email`, detached HEAD, etc.) instead of swallowing it.
-  Update the bug's status to `DEFERRED_TO_TODOS`.
+  missing `user.email`, etc.). If staging or committing fails, report the filed
+  path and use it for any commit retry. Update the bug's status to
+  `DEFERRED_TO_TODOS` after the commit succeeds.
 - **Stay parked** — this-branch, non-blocking. Remains for Phase 2.5.
 
 Update `session.yaml` parked_bugs counts after each triage decision. Write to disk.
@@ -126,25 +135,37 @@ triage):
 
 Behavior for each option:
 - **Fix now** — apply the Prepare-the-item safety rules throughout this parked-bug flow; checkpoint, reproduce per the bug's `Repro:` before fixing (a bug that does not reproduce is recorded as not reproduced and is not fixed), agent implements fix, commit, rebuild, verify after the rebuild, record both steps in the bug's `parked-bugs.md` entry, ask the user to verify only a verified fix, mark FIXED only after a passing human retest. Unavailable observation is not non-reproduction: keep the bug parked with its reason and any linked FAILED item unchanged.
-- **Send to TODOS.md** — cross-branch, mint a unique work-item ID via `"$_EXTEND_ROOT/bin/roadmap-id" mint "<repo-root>"` and append to `## Unprocessed` section of TODOS.md
-  using this rich format:
-  ```markdown
-  ### [pair-review:group=<group-slug>,item=<item-index>] <Bug title>
-  - **ID:** <wi-xxxxxx>
-  - **Symptom:** <Symptom field from parked-bugs.md>
-  - **Repro:** <Repro field from parked-bugs.md, verbatim>
-  - **Noticed during:** <group>, item <item>
-  - **Context:** Found on branch <branch> (<date>). Parked during /pair-review Phase 2.5. Re-verify the bug per the repro steps before implementing a fix; if it no longer reproduces, close as resolved instead of guessing at a fix.
-  - **Effort:** ? (user triages in /roadmap)
+- **Send to TODOS.md** — cross-branch. File one intake record for the bug:
+
+  ```bash
+  "$_EXTEND_ROOT/bin/todo-file" "<repo-root>" \
+    --tag '[pair-review:group=<group-slug>,item=<item-index>]' \
+    --title '<Bug title>' \
+    --field 'Symptom: <Symptom field from parked-bugs.md>' \
+    --field 'Repro: <Repro steps from parked-bugs.md on one line>' \
+    --field 'Evidence: <human observation or recorded agent evidence from parked-bugs.md>' \
+    --field 'Noticed during: <group>, item <item>' \
+    --field 'Context: Found on branch <branch> (<date>). Parked during /pair-review Phase 2.5. Re-verify per the repro steps before fixing. If it no longer reproduces, close as resolved.' \
+    --field 'Effort: ? (user triages in /roadmap)' \
+    --developer-words '<developer verbatim deferral words>'
   ```
+
   Take `group=` and `item=` values from the bug's own parked-bugs.md
   `Noticed during:` field. No value may contain `[`, `]`, `,`, `;`, `|`, a backtick or `$(`.
-  For bugs parked before testing, use `### [pair-review:group=pre-test] <Bug title>`
+  For bugs parked before testing, use `--tag '[pair-review:group=pre-test]'`
   with no `item=` key. For an unsafe group slug, use
-  `### [pair-review:item=<item-index>] <Bug title>` and keep the group name in
+  `--tag '[pair-review:item=<item-index>]'` and keep the group name in
   **Noticed during:**. Use only a safe item index in `item=`.
   Tags carry no `files=` key; file paths stay in the entry body.
-  Create the section if it doesn't exist. Commit separately, mark DEFERRED_TO_TODOS.
+
+  Follow the group completion rules for quoting single-line arguments, using
+  `--option=value`, and leaving reserved `--field` keys to the helper. Pass the
+  developer's verbatim typed deferral words or `Send to TODOS.md` if clicked.
+  Omit `--developer-words` only if there was no explicit developer deferral.
+  On a non-zero exit, report the refusal, keep the bug parked, and skip
+  `DEFERRED_TO_TODOS` and any hand-rolled `TODOS.md` fallback. On success,
+  use `FILED <id> docs/todos/<id>.md` and follow the separate pathspec commit
+  above before updating `DEFERRED_TO_TODOS`.
 - **Skip** — not worth fixing now, mark SKIPPED
 
 If a fix fails (build error), use the existing deploy error handling: present the
