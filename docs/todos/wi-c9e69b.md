@@ -1,0 +1,11 @@
+### [review:files=docs/workflow-handoffs.md|tests/handoff-contract.test.ts] Test gap: exercise the Git version refusal before merging
+- **ID:** wi-c9e69b
+- **Filed by:** worker
+- **Test gap:** no demonstrated defect; filed under test-gaps=record
+- **Description:** The version-floor order is locked in source and the fixtures use supported Git.
+- **Hypothesis (untested):** Drive the documented quickstart with unsupported version responses and assert the correct refusal without movement of HEAD.
+- **Upstream severity:** INFORMATIONAL
+- **Found in:** docs/workflow-handoffs.md:1781
+- **Evidence:** Coverage audit of PR #343, which passed 1097 focused tests on 52634ba and identified the unexercised branch.
+- **Context:** Filed by /review-and-prep on PR #343.
+- **Effort:** ? (user triages in /roadmap)
