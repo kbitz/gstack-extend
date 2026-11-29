@@ -230,6 +230,7 @@ running tests.
 ```bash
 bun install --frozen-lockfile   # Once per checkout; never changes bun.lock
 bun run test        # Select tests from the committed diff against the base branch
+TOUCHFILES_INCLUDE_UNCOMMITTED=1 bun run test   # Also select from staged, unstaged and untracked changes
 bun run test:full   # Run all tests, including checks for uncommitted changes
 ```
 
