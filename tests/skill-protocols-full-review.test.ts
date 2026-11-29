@@ -19,6 +19,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { runTodoFileCli } from '../src/audit/todo-file-cli.ts';
 import {
   agentShells,
   extractFences,
@@ -26,7 +27,7 @@ import {
   scopedEnv,
   writeUpdateCheck,
 } from './helpers/extend-root.ts';
-import { makeBaseTmp } from './helpers/fixture-repo.ts';
+import { GIT_ENV, makeBaseTmp, makeEmptyRepo } from './helpers/fixture-repo.ts';
 import {
   skillSection,
   flatProse,
@@ -227,29 +228,59 @@ const PHASE6_ROUTING_CLAUSES: Clause[] = [
 // seam=none
 const TODOS_CLAUSES: Clause[] = [
   {
+    id: 'phase 5: real directories before intake reads',
+    heading: '### Step 1: Locate existing intake',
+    text: 'Before reading intake, require any existing `docs/` and `docs/todos/` to be real directories with exact on-disk names in the bound worktree. Require existing legacy inboxes to be regular non-symlink files in that worktree.',
+  },
+  {
+    id: 'phase 5: read both new and legacy intake',
+    heading: '### Step 2: Read existing content',
+    text: 'Read regular canonical `docs/todos/wi-*.md` records and `## Unprocessed` in any existing `docs/TODOS.md` or `TODOS.md`.',
+  },
+  {
+    id: 'phase 5: interrupted intake commit rejoins its own finding',
+    heading: '### Step 2: Read existing content',
+    text: 'Before dedupe, read `<SESSION_DIR>/intake/<cluster>-<finding>.txt` receipts keyed by one-based positions in `clusters.md`. Match each `FILED` path and record to its approved finding. Count an unchanged record in HEAD as committed. Queue owned records absent from HEAD without user staging.',
+  },
+  {
     id: 'phase 5: skip entries matching Found in and theme',
     heading: '### Step 3: Write approved findings',
-    text: 'Skip any entry whose `**Found in:**` value and cluster theme (in `**Context:**`) both match an entry already under `## Unprocessed`.',
+    text: "Against committed pre-existing full-review intake (including `## Unprocessed`), dedupe by `**Found in:**` and cluster theme in `**Context:**`. Exclude this session's receipted records. Keep matches pending when findings cannot be paired one-to-one with records.",
   },
   {
     id: 'phase 5: legacy Context theme is extracted from the quotes',
     heading: '### Step 3: Write approved findings',
-    text: 'For an existing entry, use the entire `**Context:**` value as the theme in the current format; for the legacy `From /full-review cluster "<theme>" on branch <branch> (<date>).` format, extract the quoted cluster theme.',
+    text: 'Use the entire `**Context:**` value as the theme in the current format. For the legacy `From /full-review cluster "<theme>" on branch <branch> (<date>).` format, extract the quoted cluster theme.',
   },
   {
     id: 'phase 5: dedupe compares against clusters.md values',
     heading: '### Step 3: Write approved findings',
-    text: 'Compare that theme and `**Found in:**` against the verbatim values in `clusters.md`, so a resumed run, including one an older version interrupted, matches even when it words the title differently.',
+    text: 'Compare that theme and `**Found in:**` against the verbatim values in `clusters.md` even when the titles differ.',
+  },
+  {
+    id: 'phase 5: explicit developer deferral or keep words only',
+    heading: '### Step 3: Write approved findings',
+    text: "Omit `--developer-words` by default (`Filed by: worker`), including on bare cluster approvals. Pass `--developer-words '<verbatim words>'` only from that finding's explicit triage record in `developer-deferrals.json`.",
+  },
+  {
+    id: 'phase 5: single-line option values and reserved keys',
+    heading: '### Step 3: Write approved findings',
+    text: 'The helper writes ID and provenance. Never pass `ID`, `Deferred by` or `Filed by` as a `--field` key.',
+  },
+  {
+    id: 'phase 5: helper refusal with no fallback',
+    heading: '### Step 3: Write approved findings',
+    text: 'Clear an empty receipt only after a confirmed no-write refusal, so it can be retried. On failure, mark pending with DONE_WITH_CONCERNS and continue with remaining findings. Never fall back to a hand-written `TODOS.md` entry.',
   },
   {
     id: 'phase 5: nothing to commit continues',
     heading: '### Step 4: Commit',
-    text: "If the commit fails because there's nothing to commit, that's fine — continue.",
+    text: 'If Git reports nothing to commit, continue only after confirming the records are already committed. Keep receipts for retries and verify that failed commits leave no intake path staged.',
   },
   {
     id: 'phase 5: any other commit failure is DONE_WITH_CONCERNS with recovery',
     heading: '### Step 4: Commit',
-    text: 'Any other failure makes the run DONE_WITH_CONCERNS. Phase 6 Step 2 gives the exact recovery: `git -C <repo root> add <path>` and `git -C <repo root> commit -m "<message>" -- <path>`.',
+    text: 'Any other staging or commit failure makes the run DONE_WITH_CONCERNS. Phase 6 Step 2 gives the exact recovery: `git -C \'<repo root>\' add -- <paths>` and `git -C \'<repo root>\' commit -m \'<message>\' -- <paths>`.',
   },
 ];
 
@@ -277,7 +308,12 @@ const HANDOFF_CLAUSES: Clause[] = [
   {
     id: 'phase 6: commit failure recovery commands',
     heading: '### Step 2: Handoff',
-    text: '[If the TODOS.md commit failed: `git -C <repo root> add <path>` and `git -C <repo root> commit -m "<message>" -- <path>`.]',
+    text: '[If staging or committing the intake files failed: `git -C \'<repo root>\' add -- <paths>` and `git -C \'<repo root>\' commit -m \'<message>\' -- <paths>`.]',
+  },
+  {
+    id: 'phase 6: roadmap options depend on committed items',
+    heading: '### Step 2: Handoff',
+    text: '- If complete with committed intake (including recovered commits): ["Continue to /roadmap", "Done for now"]',
   },
 ];
 
@@ -293,7 +329,7 @@ const ROLLUP_DEFINITIONS: Array<[string, string]> = [
   ],
   [
     'DONE_WITH_CONCERNS',
-    'the run finished with one or two failed agents (named), a deferred cluster, `(unstructured)` output, or a TODOS commit failure other than nothing to commit.',
+    'the run finished with one or two failed agents (named), a deferred cluster, `(unstructured)` output, an invalid intake path, a pending intake match, or an intake filing, staging or commit failure. A confirmed already-committed record satisfies the nothing-to-commit case.',
   ],
   [
     'DONE',
@@ -303,6 +339,127 @@ const ROLLUP_DEFINITIONS: Array<[string, string]> = [
 
 describe('Track 22D full-review sections and run state', () => {
   const skill = readFileSync(join(ROOT, 'skills', 'full-review.md'), 'utf8');
+
+  test('documented full-review filing options produce intake with both provenance forms', () => {
+    const step = skillSection(skill, '### Step 3: Write approved findings');
+    const fences = extractFences(step);
+    const command = fences.find(({ body }) => /^"\$_EXTEND_ROOT\/bin\/todo-file" '<repo-root>' \\$/m.test(body));
+    expect(command).toBeDefined();
+    const options = [...command!.body.matchAll(/^ *--(tag|title|field) '([^'\n]+)'(?: \\)?$/gm)];
+    expect(options.map((option) => option[1])).toEqual(['tag', 'title', 'field', 'field', 'field', 'field', 'field', 'field']);
+    expect(options.filter((option) => option[1] === 'field').map((option) => option[2]!.split(': ')[0])).toEqual([
+      'Description', 'Hypothesis (untested)', 'Evidence', 'Found in', 'Context', 'Effort',
+    ]);
+    expect(command!.body).not.toContain('--developer-words');
+    expect(flatProse(step)).toContain('Pass substitutions as literal argv elements, never as shell source.');
+    const apostrophe = "'\\''";
+    expect(flatProse(step)).toContain(`encode any embedded apostrophe as \`${apostrophe}\``);
+    const fileTag = fences.flatMap(({ body }) => [...body.matchAll(/^--tag '(\[full-review:<severity>,files=<path>\])'$/gm)])[0]?.[1];
+    expect(fileTag).toBeDefined();
+
+    const substitutions: Record<string, string> = {
+      '<severity>': 'necessary',
+      '<finding title>': 'Cache misses lose the request context',
+      '<DESCRIPTION text from the finding>': 'The cache miss path drops the request identifier.',
+      '<HYPOTHESIS text>': 'Trace how the fallback receives the request context.',
+      '<what the review agents inspected at FILE:LINE from clusters.md and whether any failure was reproduced>':
+        'The reviewer inspected src/cache.ts:18. No failure was reproduced.',
+      '<FILE:LINE copied verbatim from clusters.md>': 'src/cache.ts:18',
+      '<cluster theme copied verbatim from clusters.md>': 'Cache fallback context',
+    };
+    const args = options.flatMap(([, option, value]) => [
+      `--${option}`, value!.replace(/<[^<>]+>/g, (placeholder) => substitutions[placeholder] ?? placeholder),
+    ]);
+    const temp = makeBaseTmp('full-review-intake-');
+    try {
+      const fixtures = join(temp, "owner's $5 fixtures");
+      mkdirSync(fixtures);
+      const repo = makeEmptyRepo(fixtures);
+      const developerWords = "Keep the owner's $5 example for the next roadmap pass";
+      for (const defer of [false, true]) {
+        const filingArgs = defer
+          ? ['--tag', fileTag!.replace('<severity>', 'necessary').replace('<path>', 'src/cache.ts'), ...args.slice(2), '--developer-words', developerWords]
+          : args;
+        const result = runTodoFileCli([repo, ...filingArgs]);
+        expect(result.stderr).toBe('');
+        expect(result.exitCode).toBe(0);
+        const filed = /^FILED (wi-[0-9a-f]{4,8}) (docs\/todos\/\1\.md)\n$/.exec(result.stdout);
+        expect(filed).not.toBeNull();
+        const record = readFileSync(join(repo, filed![2]!), 'utf8');
+        const tag = defer ? '[full-review:necessary,files=src/cache.ts]' : '[full-review:necessary]';
+        expect(record).toContain(`### ${tag} Cache misses lose the request context\n`);
+        expect(record).toContain('- **Evidence:** The reviewer inspected src/cache.ts:18. No failure was reproduced.\n');
+        if (!defer) {
+          expect(record).toContain('- **Filed by:** worker\n');
+          expect(record).not.toContain('- **Deferred by:**');
+        } else {
+          expect(record.match(/^- \*\*Deferred by:\*\* developer, \d{4}-\d{2}-\d{2}: "(.*)"$/m)?.[1]).toBe(developerWords);
+          expect(record).not.toContain('- **Filed by:**');
+        }
+      }
+
+      const shellQuote = (value: string) => `'${value.replaceAll("'", apostrophe)}'`;
+      const description = "Preserve the owner's $5 example.";
+      const shellArgs = args.map((value) => value.startsWith('Description:') ? `Description: ${description}` : value);
+      let argument = 0;
+      const shell = command!.body
+        .replace("'<repo-root>'", shellQuote(repo))
+        .replace(/^ *--(?:tag|title|field) '[^'\n]+'(?: \\)?$/gm, (line) => {
+          const [option, value] = shellArgs.slice(argument, argument + 2);
+          argument += 2;
+          return `  ${option} ${shellQuote(value!)}${line.endsWith('\\') ? ' \\' : ''}`;
+        });
+      expect(argument).toBe(shellArgs.length);
+      const bash = Bun.spawnSync(['bash', '-ec', `${shell.trimEnd()} --developer-words ${shellQuote(developerWords)}`], {
+        cwd: repo,
+        env: { ...GIT_ENV, _EXTEND_ROOT: ROOT },
+      });
+      expect(bash.exitCode, bash.stderr.toString()).toBe(0);
+      const filed = /^FILED (wi-[0-9a-f]{4,8}) (docs\/todos\/\1\.md)\n$/.exec(bash.stdout.toString());
+      expect(filed).not.toBeNull();
+      const record = readFileSync(join(repo, filed![2]!), 'utf8');
+      expect(record).toContain(`- **Description:** ${description}\n`);
+      expect(record.match(/^- \*\*Deferred by:\*\* developer, \d{4}-\d{2}-\d{2}: "(.*)"$/m)?.[1]).toBe(developerWords);
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  });
+
+  test('a rejected intake commit exposes the error and leaves the same path retryable', () => {
+    const step = skillSection(skill, '### Step 4: Commit');
+    const fence = extractFences(step).find(({ body }) => body.includes('git commit -m'))?.body;
+    expect(fence).toBeDefined();
+    const temp = makeBaseTmp('full-review-intake-commit-');
+    try {
+      const repo = makeEmptyRepo(temp);
+      const git = (...args: string[]) => Bun.spawnSync(['git', ...args], { cwd: repo, env: GIT_ENV });
+      const filed = runTodoFileCli([
+        repo, '--tag', '[full-review:necessary]', '--title', 'Resume the same intake record',
+        '--field', 'Description: Preserve the record for retry.', '--field', 'Evidence: Rejected hook fixture.',
+      ]);
+      expect(filed.exitCode, filed.stderr).toBe(0);
+      const path = /^FILED wi-[0-9a-f]{4,8} (docs\/todos\/wi-[0-9a-f]{4,8}\.md)\n$/.exec(filed.stdout)?.[1];
+      expect(path).toBeDefined();
+      writeFileSync(join(repo, 'other.txt'), 'unrelated staged change\n');
+      expect(git('add', '--', 'other.txt').exitCode).toBe(0);
+      const hook = join(repo, '.git', 'hooks', 'pre-commit');
+      writeFileSync(hook, "#!/bin/sh\nprintf 'fixture refused commit\\n' >&2\nexit 1\n", { mode: 0o700 });
+      const commit = fence!.replaceAll('<paths>', path!).replace('<N>', '1');
+      const attempt = () => Bun.spawnSync(['bash', '-ec', commit], { cwd: repo, env: GIT_ENV });
+      const failed = attempt();
+      expect(failed.exitCode).toBe(1);
+      expect(failed.stderr.toString()).toContain('fixture refused commit');
+      expect(git('status', '--porcelain', '--', path!).stdout.toString()).toBe(`?? ${path}\n`);
+      expect(git('diff', '--cached', '--name-only').stdout.toString()).toBe('other.txt\n');
+
+      rmSync(hook);
+      expect(attempt().exitCode).toBe(0);
+      expect(git('show', `HEAD:${path}`).stdout.toString()).toBe(readFileSync(join(repo, path!), 'utf8'));
+      expect(git('diff', '--cached', '--name-only').stdout.toString()).toBe('other.txt\n');
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  });
 
   test('GSTACK section extends past the heading inside its template fence', () => {
     const section = skillSection(skill, '## GSTACK REVIEW REPORT');
@@ -371,9 +528,9 @@ describe('Track 22D full-review sections and run state', () => {
     expect(empty).not.toContain('If all agents returned');
     const report = skillSection(skill, '### Step 1: Write report');
     expect(report).toContain('not recorded');
-    expect(report).toContain('Already in TODOS.md (skipped)');
+    expect(report).toContain('Already in intake (skipped)');
     expect(skillSection(skill, '### Step 2: Handoff')).toContain('Status:');
-    expect(skillSection(skill, '### Step 4: Commit')).toContain('-- <path');
+    expect(flatProse(skillSection(skill, '### Step 4: Commit'))).toContain('only verified uncommitted paths filed by this session, including recovered paths.');
     const rollup = skillSection(skill, '## Completion Status Protocol');
     expect(rollup).toContain('DONE');
     expect(rollup).toContain('DONE_WITH_CONCERNS');
@@ -392,16 +549,16 @@ describe('Track 22D full-review sections and run state', () => {
     expect(missingClauses(skill, TODOS_CLAUSES)).toEqual([]);
     expect(missingClauses(skill, HANDOFF_CLAUSES)).toEqual([]);
     const phase5 = skillSection(skill, '## Phase 5: Persist to TODOS.md');
-    expect(phase5).toContain('bin/roadmap-id" mint');
-    expect(phase5).toContain('- **ID:** <wi-xxxxxx>');
+    expect(phase5).not.toContain('bin/roadmap-id" mint');
+    expect(phase5).toContain('`FILED <id> docs/todos/<id>.md`');
 
-    // Value: protects=Phase 5 commits only the TODOS.md path via a git commit pathspec, after a git add of that path;
-    // fails_when=-- <path> is dropped from the real commit command, which would sweep other staged work into the commit;
-    // why_new=old -- <path substring was also satisfied by the recovery sentence in the same section;
+    // Value: protects=Phase 5 stages and commits only the newly filed paths;
+    // fails_when=the pathspec is dropped from either command or includes unrelated files;
+    // why_new=filing now produces individual paths, and prose could mask an unscoped command;
     // seam=none
     const commitFences = extractFences(skillSection(skill, '### Step 4: Commit')).map((fence) => fence.body);
-    expect(commitFences.some((body) => /^git add <path>$/m.test(body))).toBe(true);
-    expect(commitFences.some((body) => /^_OUT=\$\(git commit -m "[^"]+" -- <path> 2>&1\)$/m.test(body))).toBe(true);
+    expect(commitFences.some((body) => /^git add -- <paths> \|\| exit 1$/m.test(body))).toBe(true);
+    expect(commitFences.some((body) => /^_OUT=\$\(git commit -m "chore: add full-review findings \(<N> items\)" -- <paths> 2>&1\) \|\| _RC=\$\?$/m.test(body))).toBe(true);
 
     // Value: protects=Completion rollup rows define NEEDS_CONTEXT, BLOCKED, DONE_WITH_CONCERNS and DONE in first-match order;
     // fails_when=a row definition is reworded away or the rows are reordered;
@@ -650,7 +807,7 @@ describe('full-review stage line', () => {
     );
     for (const clause of [
       'End the text before the AskUserQuestion with the stage line from Step 3.',
-      '- **Phase 6 finish:** `next: roadmap` when approved items were written to TODOS.md, else `none`; `status: done` or `done-with-concerns` from the rollup; `head` the reviewed commit (`session.yaml`\'s `commit` expanded with `git rev-parse --verify "<commit>^{commit}"`); `plan-sha256: none`.',
+      '- **Phase 6 finish:** `next: roadmap` when complete with committed intake, else `none`; `status: done` or `done-with-concerns` from the rollup; `head` the reviewed commit (`session.yaml`\'s `commit` expanded with `git rev-parse --verify "<commit>^{commit}"`); `plan-sha256: none`.',
       '- **PAUSE:** `next: full-review`, `status: paused`, `head` the reviewed commit (`session.yaml`\'s `commit` expanded with `git rev-parse --verify "<commit>^{commit}"`), `plan-sha256: none`.',
       '- **BLOCKED (Phase 6 after a stop) or NEEDS_CONTEXT:** `next: none`, `status: blocked` or `needs-context`, `head` the reviewed commit (or `none` when the session records no commit or it does not resolve), `plan-sha256: none`.',
       'End the PAUSE message with the stage line (`next: full-review; status: paused`).',

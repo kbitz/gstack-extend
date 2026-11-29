@@ -487,26 +487,27 @@ before requiring a fix. Severity and speculative scale alone do not enlarge
 scope. Required tests, security and data-protection defects in the reviewed
 change, and already-approved obligations remain binding; a spec cannot silently
 waive them. File unrelated work with evidence, a reason to wait and a revisit trigger.
-For every new machine-generated intake record, mint an ID with
-`"$_EXTEND_ROOT/bin/roadmap-id" mint "<repo-root>"` and place `- **ID:** <id>` first.
-Check exact real parents in this Git worktree, then write one
-`docs/todos/<id>.md` file without overwriting. Use `intake-files/v1`.
+After `_EXTEND_ROOT=…`, call `"$_EXTEND_ROOT/bin/todo-file" '<repo-root>'`
+with the applicable `--tag`, `--title`, Description and Evidence fields.
+Pass single-line, control-free literal argv. In Bash, single-quote arguments
+and encode apostrophes as `'\''`. Use `--option=value` for leading `-`.
+Use verbatim `--developer-words` only for explicit deferrals in this session.
+The helper owns ID and provenance fields and defaults to `Filed by: worker`.
+Bind each scope item to a private `intake/scope-<n>.txt` in evidence before
+filing. Create its parent, reconcile receipts and redirect stdout exclusively. Commit only the matching regular
+`FILED` path absent from HEAD without user staging, under real, exact parents.
+Reuse unchanged HEAD records. Clear empty receipts only on confirmed no-write.
+Hold ambiguous receipts. Report failures and unstage only this attempt's path.
 Record the SPEC release-policy path and checkpoint evidence in the PR receipt,
 not the handoff. Leave version selection to release.
 
-Find the approved autoplan/plan/spec from explicit session references first,
-then project records and `/review`'s discovery procedure. Read the full plan,
-its accepted revisions, and referenced acceptance criteria. Record its path or
-durable link, content SHA-256, and evidence of approval. Autoplan's plan-review
-approval establishes what to build; it is not proof that implementation is done.
-If a known plan is missing, unreadable, ambiguous, or awaiting a scope decision,
-keep preparation incomplete and ask for the specific missing input. Do not
-silently substitute commit messages for a known plan.
+Find the approved plan in session references, project records, then `/review`.
+Read its full text, revisions and criteria. Record path/link, SHA-256 and approval.
+Approval sets scope. Verify completion separately. Hold for a missing, unreadable,
+ambiguous or undecided known plan. Ask for the input. Never infer it from commits.
 
-When no plan was ever created, use the agreed user task and acceptance criteria
-as the scope source. Capture that scope verbatim or as an accurate, complete
-snapshot in the receipt and record its SHA-256. Do not require a separate plan
-document or autoplan run for work that never used one.
+If no plan ever existed, use the agreed task and criteria without autoplan.
+Save the verbatim or complete accurate scope and SHA-256 in the receipt.
 
 Build a completion matrix with stable item IDs, source section/item, requirement
 and acceptance criteria, verification evidence, and disposition. Cover **every
@@ -1047,7 +1048,7 @@ anchor changed (<which>)`, let the review and the coverage audit write tests as
 today, and edit no upstream file. A policy without the value records nothing
 here.
 
-Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-repair-and-gaps --expect 41f0d58cc68bd71d` before recording unproven test gaps when `test-gaps: active` under `test-gaps=record`.
+Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-repair-and-gaps --expect ad6df600cacec618` before recording unproven test gaps when `test-gaps: active` under `test-gaps=record`.
 
 ### Give review parts the settled decisions
 
@@ -1134,7 +1135,7 @@ the value records nothing here.
 
 Safety findings keep today's handling. When `blocking: active`, a non-safety finding blocks only if the host shows it on the reviewed candidate and it does not reproduce on the same reachable path at base. A finding from an attacker part needs the host's own showing attempt.
 
-Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-repair-and-gaps --expect 41f0d58cc68bd71d` before evaluating shown findings when the review policy carries `blocking=shown`.
+Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-repair-and-gaps --expect ad6df600cacec618` before evaluating shown findings when the review policy carries `blocking=shown`.
 
 ### Record cycle 1's full-review baseline
 

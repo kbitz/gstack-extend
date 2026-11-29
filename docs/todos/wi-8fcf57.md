@@ -1,0 +1,11 @@
+### [review:files=skills/full-review.md|skills/references/pair-review/conditional-triage-and-queue.md] Test gap: Exercise receipt-based resume for separate intake findings
+- **ID:** wi-8fcf57
+- **Filed by:** worker
+- **Test gap:** no demonstrated defect; filed under `test-gaps=record`
+- **Description:** No automated scenario drives a live review session through a successful filing, interruption, and resumption with two distinct approved findings sharing a source location.
+- **Hypothesis (untested):** Reverify the current session instructions, then exercise both same-session receipt reuse and a later clean retry without creating an extra intake file.
+- **Upstream severity:** INFORMATIONAL
+- **Found in:** skills/full-review.md:643
+- **Evidence:** The review ran a native rejected-commit fixture and verified shell provenance. Protocol tests check the session receipts and dedupe rules in source. No remaining failure was demonstrated for the healthy multi-finding re-entry scenario.
+- **Context:** Filed by /review-and-prep on https://github.com/kbitz/gstack-extend/pull/337 at d1d98b9 (2026-11-29). Revisit when the receipt-based triage paths next change.
+- **Effort:** ? (user triages in /roadmap)

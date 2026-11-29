@@ -261,7 +261,7 @@ summary:
   untested: <int>
 parked_bugs:
   total: <int>
-  todos: <int>          # promoted to docs/TODOS.md
+  todos: <int>          # filed via bin/todo-file under docs/todos/<id>.md
   this_branch: <int>    # still parked (fix after testing)
   fixed: <int>          # fixed during triage or Phase 2.5
 checkpoints:
@@ -555,6 +555,11 @@ before any observation or commit. Never restore or include the files by default.
 Clear it only after every listed path is clean: the user must commit, stash or
 move aside their changes themselves. Confirmation with dirty paths keeps the
 blocker set; a subsequent `git add -u` must not absorb them.
+
+Before any checkpoint or fix commit, including on resume, run from this
+worktree `git status --porcelain --untracked-files=no -- ":(top)docs/todos/"`.
+Hold on any output and report exact paths for separate recovery.
+
 These safety rules apply to every agent-driven preparation, reproduction,
 rebuild and verification, including parked-bug flows; compare contents around
 each observation, separately from intentional implementation edits. Item,
@@ -568,7 +573,7 @@ action.
 
 ### Present the next item
 
-Run `~/.gstack-extend/bin/preamble pair-review --ref conditional-triage-and-queue --expect bd3fae4568d358b5` before resuming a recorded parked-bug fix or its pending verification or retest.
+Run `~/.gstack-extend/bin/preamble pair-review --ref conditional-triage-and-queue --expect 0ebcbdb6a0a5cc58` before resuming a recorded parked-bug fix or its pending verification or retest.
 
 Run `~/.gstack-extend/bin/preamble pair-review --ref conditional-fix-flow --expect 4b10d77803484a36` before resuming a recorded item fix or its pending verification or retest.
 
@@ -780,9 +785,9 @@ including after it becomes FIXED; that status alone never passes an item.
 After the group summary, check `parked-bugs.md` for entries with Status: PARKED that
 were noticed during the just-completed group. If none, skip triage silently.
 
-Present each parked bug with "Fix now (recommended)" first, "Send to TODOS.md", or "Stay parked". Fix now follows Prepare-the-item safety rules, checkpoint, reproduce, fix commit, rebuild, agent-verify, and human retest; Send to TODOS.md writes the `[pair-review:...]` rich format and commits separately.
+Present each parked bug with "Fix now (recommended)" first, "Send to TODOS.md", or "Stay parked". Fix now follows Prepare-the-item safety rules, checkpoint, reproduce, fix commit, rebuild, agent verification, and human retest. Send to TODOS.md files a `[pair-review:...]` intake record via `"$_EXTEND_ROOT/bin/todo-file"` and commits the new `docs/todos/<id>.md` file separately. Pass `--developer-words` for explicit developer deferrals and omit it for worker filings.
 
-Run `~/.gstack-extend/bin/preamble pair-review --ref conditional-triage-and-queue --expect bd3fae4568d358b5` before triaging parked bugs at group completion when `parked-bugs.md` has PARKED entries from this group.
+Run `~/.gstack-extend/bin/preamble pair-review --ref conditional-triage-and-queue --expect 0ebcbdb6a0a5cc58` before triaging parked bugs at group completion when `parked-bugs.md` has PARKED entries from this group.
 
 ## Phase 2.5: Post-Testing Fix Queue
 
@@ -792,7 +797,7 @@ they were noticed during, including bugs parked before testing started).
 
 If none remain, skip to Phase 4.
 
-Run `~/.gstack-extend/bin/preamble pair-review --ref conditional-triage-and-queue --expect bd3fae4568d358b5` before running Phase 2.5 when PARKED bugs remain after all groups complete.
+Run `~/.gstack-extend/bin/preamble pair-review --ref conditional-triage-and-queue --expect 0ebcbdb6a0a5cc58` before running Phase 2.5 when PARKED bugs remain after all groups complete.
 
 After all parked bugs are processed (or the user says to stop), proceed to Phase 4.
 
@@ -835,8 +840,9 @@ When all groups are complete (or the user invokes `/pair-review done`).
 **Early termination check:** If `/pair-review done` is invoked and there are parked
 bugs with Status: PARKED, prompt: "You have N parked bugs that haven't been triaged.
 Triage them before wrapping up?" If yes, run group-completion triage on all remaining
-PARKED bugs regardless of which group they were noticed during. If no, mark remaining
-bugs as Status: SKIPPED and proceed.
+PARKED bugs regardless of which group they were noticed during. If no, mark
+only untriaged bugs SKIPPED. Preserve PARKED bugs with a filing decision,
+receipt or `Intake:` path. Report their pending filing and recovery path.
 
 ### Step 1: Generate report
 

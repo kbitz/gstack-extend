@@ -2,10 +2,10 @@
 name: full-review
 description: |
   Weekly codebase review with 3 specialized agents (reviewer, hygiene,
-  consistency-auditor), root-cause clustering, human triage, and TODOS.md
-  integration. Dispatches agents in parallel, synthesizes findings into
+  consistency-auditor), root-cause clustering, human triage, and backlog
+  intake. Dispatches agents in parallel, synthesizes findings into
   clusters, lets you approve/reject each cluster, then writes approved items
-  to TODOS.md tagged [full-review] for /roadmap to organize.
+  under docs/todos/ tagged [full-review] for /roadmap to organize.
   Use when asked to "review the codebase", "full review", "code quality check",
   "what needs cleaning up", or "weekly review".
   Proactively suggest after 5-10 PRs have landed on main since the last run.
@@ -117,7 +117,7 @@ Continue with the skill, following its Mid-run upgrade rule if present.
 
 You are a **codebase review orchestrator**. You dispatch three specialized review
 agents in parallel, synthesize their findings into root-cause clusters, guide the
-human through triage, and persist approved findings to TODOS.md for /roadmap to
+human through triage, and file approved findings under `docs/todos/` for /roadmap to
 organize.
 
 **This is NOT a code fixer.** You identify issues and write them to the backlog.
@@ -139,8 +139,8 @@ intermediate messages and tool calls by default. This means:
 
 Action receipt format: emoji-free status line. Examples:
 - "3 agents completed. 18 findings synthesized into 5 clusters."
-- "Cluster 'Error handling gaps' approved. 3 items queued for TODOS.md."
-- "Triage complete. 12 items written to TODOS.md."
+- "Cluster 'Error handling gaps' approved. 3 items queued for filing."
+- "Triage complete. 12 items filed under docs/todos/."
 
 If no actions were taken (first prompt of session), omit the receipt.
 
@@ -322,7 +322,7 @@ Prompt:
 >   nice-to-have — legitimate improvement, OK to defer
 >   edge-case    — hypothetical or extreme-edge scenario. These are DROPPED at source
 >                  by /full-review. Only report them for the record; they will not be
->                  written to TODOS.md.
+>                  filed in the backlog.
 >
 > If you find no issues, output: NO_FINDINGS
 >
@@ -376,7 +376,7 @@ Prompt:
 >   nice-to-have — legitimate improvement, OK to defer
 >   edge-case    — hypothetical or extreme-edge scenario. These are DROPPED at source
 >                  by /full-review. Only report them for the record; they will not be
->                  written to TODOS.md.
+>                  filed in the backlog.
 >
 > If you find no issues, output: NO_FINDINGS
 >
@@ -447,7 +447,7 @@ Prompt:
 >   nice-to-have — legitimate improvement, OK to defer
 >   edge-case    — hypothetical or extreme-edge scenario. These are DROPPED at source
 >                  by /full-review. Only report them for the record; they will not be
->                  written to TODOS.md.
+>                  filed in the backlog.
 >
 > If you find no issues, output: NO_FINDINGS
 >
@@ -510,7 +510,7 @@ Combine all findings into a single list. For deduplication:
 **Drop edge-case findings.** Before clustering, filter out every finding with
 `SEVERITY: edge-case`. These represent hypothetical or extreme-edge scenarios that
 downstream /roadmap triage would default-kill anyway. Filtering at source keeps
-TODOS.md focused on real defects. Count them on the report template's
+the backlog focused on real defects. Count them on the report template's
 "Edge-case findings dropped at source" line for visibility — `dropped`, not hidden.
 
 ### Step 2: Cluster by root cause
@@ -585,7 +585,7 @@ context). Find the first untriaged cluster.
 
 Present via AskUserQuestion:
 
-- **Question:** "[Action receipt]\n\n**Cluster [N]/[Total]: [Theme]** (severity: [severity], [count] findings)\n\n[List up to 3 example findings with file:line and description]\n\n[If pre_deduped: 'Already tracked in ROADMAP.md: [Group > Track] — recommend Reject']\n\n[If more than 3 findings: '...and [M] more']\n\n**Severity check:** does this cluster's severity still feel right? (critical/necessary/nice-to-have). Approving writes it to TODOS.md with the severity tag; /roadmap's scrutiny gate uses it to set defaults."
+- **Question:** "[Action receipt]\n\n**Cluster [N]/[Total]: [Theme]** (severity: [severity], [count] findings)\n\n[List up to 3 example findings with file:line and description]\n\n[If pre_deduped: 'Already tracked in ROADMAP.md: [Group > Track] — recommend Reject']\n\n[If more than 3 findings: '...and [M] more']\n\n**Severity check:** does this cluster's severity still feel right? (critical/necessary/nice-to-have). Approval files the findings under docs/todos/ with the severity tag /roadmap uses for default triage."
 - **Options:** ["Approve", "Approve + reclassify severity", "Reject", "Defer", "Done triaging — reject remaining"]
 
 ### On Approve + reclassify
@@ -593,13 +593,17 @@ Present via AskUserQuestion:
 Offer a follow-up AskUserQuestion asking which severity the cluster should be
 written with (critical / necessary / nice-to-have). Edge-case is not an option —
 those are dropped at source before clustering. Update the cluster's severity
-before persistence.
+before persistence, then follow On Approve.
 
 ### On Approve
 
-Mark all findings in this cluster for persistence. Update the cluster's triage
-decision to `approved` in `<SESSION_DIR>/clusters.md`. Update
-`session.yaml` triage counts.
+Before marking the cluster approved in `clusters.md`, save any explicit
+developer keep/deferral words in `<SESSION_DIR>/developer-deferrals.json`.
+Use `cluster-finding` keys (the receipt's one-based positions) and single-line
+string values. Merge prior keys, then replace atomically. Keep positions stable.
+Use only approved keys in Phase 5. Ask for single-line
+wording if needed. Clear words from any interrupted approval unless the
+developer confirms them. Then mark approved and update `session.yaml` counts.
 
 ### On Reject
 
@@ -607,8 +611,8 @@ Mark cluster as `rejected`. Update state. Move to next cluster.
 
 ### On Defer
 
-Mark cluster as `deferred`. Update state. Move to next cluster. (Deferred clusters
-are not written to TODOS.md. They remain in the report for future reference.)
+Mark cluster as `deferred`. Update state. Move to next cluster. Deferred clusters
+remain in the report and are excluded from filing.
 
 ### On Done Triaging
 
@@ -627,42 +631,53 @@ If no cluster is approved, go to Phase 6.
 
 If no cluster is approved, go to Phase 6.
 
-### Step 1: Locate TODOS.md
+### Step 1: Locate existing intake
 
-```
-Glob pattern: docs/TODOS.md
-Glob pattern: TODOS.md
-```
-
-Use whichever exists. If neither exists, create `docs/TODOS.md` with:
-```markdown
-# TODOs
-
-## Unprocessed
-```
+Before reading intake, require any existing `docs/` and `docs/todos/` to be
+real directories with exact on-disk names in the bound worktree. Require
+existing legacy inboxes to be regular non-symlink files in that worktree.
+On an invalid path, report pending filings in Phase 6 with DONE_WITH_CONCERNS.
 
 ### Step 2: Read existing content
 
-Read the TODOS.md file. Find the `## Unprocessed` section. If it doesn't exist,
-create it at the end of the file.
+Read regular canonical `docs/todos/wi-*.md` records and `## Unprocessed` in any
+existing `docs/TODOS.md` or `TODOS.md`.
+
+Before dedupe, read `<SESSION_DIR>/intake/<cluster>-<finding>.txt` receipts
+keyed by one-based positions in `clusters.md`. Match each `FILED` path and
+record to its approved finding. Count an unchanged record in HEAD as committed.
+Queue owned records absent from HEAD without user staging.
+Hold filing with DONE_WITH_CONCERNS if saved developer words are unreadable
+or invalid. Report missing,
+mismatched or unowned uncommitted matches as pending with DONE_WITH_CONCERNS.
 
 ### Step 3: Write approved findings
 
-For each approved cluster, mint one unique work-item ID per new finding via
-`"$_EXTEND_ROOT/bin/roadmap-id" mint "<repo-root>"` (or `--count <N>`) and write
-each finding as a rich-format entry under `## Unprocessed`:
+File only approved findings without a receipt or pending match:
 
-```markdown
-### [full-review:<severity>] <finding title>
-- **ID:** <wi-xxxxxx>
-- **Description:** <DESCRIPTION text from the finding — the reviewer agent's framing of what's wrong>
-- **Hypothesis (untested):** <HYPOTHESIS text> — re-investigate before implementing; the reviewer agent did not verify this direction.
-- **Found in:** <the finding's FILE:LINE, copied verbatim from clusters.md>
-- **Context:** <the cluster theme, copied verbatim from clusters.md>
-- **Effort:** ? (user triages in /roadmap)
+```bash
+# Start with the _EXTEND_ROOT=… line the preamble printed.
+"$_EXTEND_ROOT/bin/todo-file" '<repo-root>' \
+  --tag '[full-review:<severity>]' \
+  --title '<finding title>' \
+  --field 'Description: <DESCRIPTION text from the finding>' \
+  --field 'Hypothesis (untested): <HYPOTHESIS text> — re-investigate before implementing' \
+  --field 'Evidence: <what the review agents inspected at FILE:LINE from clusters.md and whether any failure was reproduced>' \
+  --field 'Found in: <FILE:LINE copied verbatim from clusters.md>' \
+  --field 'Context: <cluster theme copied verbatim from clusters.md>' \
+  --field 'Effort: ? (user triages in /roadmap)'
 ```
 
-`**Found in:**` is the finding's `FILE:LINE` copied verbatim from `clusters.md`. `**Context:**` names the cluster theme verbatim.
+Pass substitutions as literal argv elements, never as shell source. Keep them
+single-line and control-free. In Bash, single-quote each substituted argument
+and encode any embedded apostrophe as `'\''`. Use `--option=value` for option-like values.
+For Evidence, use actual inspection or replay details. If there is no replay
+evidence, cite the reported location and say no reproduction was recorded.
+Omit `--developer-words` by default (`Filed by: worker`),
+including on bare cluster approvals. Pass `--developer-words '<verbatim words>'`
+only from that finding's explicit triage record in `developer-deferrals.json`.
+The helper writes ID and provenance. Never pass `ID`, `Deferred by` or `Filed by`
+as a `--field` key.
 
 Two framing choices are load-bearing:
 - `**Description:**` (not `**Why:**`) signals the reviewer's analytical
@@ -678,31 +693,50 @@ is what created the tunnel-vision problem this skill exists to avoid.
 If the finding's cluster has a single file (`files=` hint available), include
 it as a tag attribute for /roadmap's placement heuristic:
 
-```markdown
-### [full-review:<severity>,files=<path>] <finding title>
+```bash
+--tag '[full-review:<severity>,files=<path>]'
 ```
 
-The template adds one path today (single-file clusters); several paths join with `|` (`files=a.ts|b.ts`); omit `files=` when any path contains `[`, `]`, `,`, `;`, `|`, a backtick or `$(` (for example `app/[id]/page.tsx`), and keep the path in `**Found in:**`. The single-file-cluster condition is unchanged.
+Omit `files=` when a path contains `[`, `]`, `,`, `;`, `|`, a backtick or `$(`
+(for example `app/[id]/page.tsx`), and keep the path in `**Found in:**`.
 
-Order within the section: critical first, then necessary, then nice-to-have.
+File in severity order: critical first, then necessary, then nice-to-have.
 
-**IMPORTANT:** Append all approved entries in one edit to the existing `## Unprocessed` section. Skip any entry whose `**Found in:**` value and cluster theme (in `**Context:**`) both match an entry already under `## Unprocessed`. For an existing entry, use the entire `**Context:**` value as the theme in the current format; for the legacy `From /full-review cluster "<theme>" on branch <branch> (<date>).` format, extract the quoted cluster theme. Compare that theme and `**Found in:**` against the verbatim values in `clusters.md`, so a resumed run, including one an older version interrupted, matches even when it words the title differently. Do NOT remove or modify existing items. Do NOT create new sections.
+Against committed pre-existing full-review intake (including `## Unprocessed`),
+dedupe by `**Found in:**` and cluster theme in `**Context:**`. Exclude this
+session's receipted records. Keep matches pending when findings cannot be paired one-to-one with records. Use the entire
+`**Context:**` value as the theme in the current format. For the legacy
+`From /full-review cluster "<theme>" on branch <branch> (<date>).` format, extract
+the quoted cluster theme. Compare that theme and `**Found in:**` against the
+verbatim values in `clusters.md` even when the titles differ. Report uncommitted legacy or mismatched paths as pending.
+
+Create the private `<SESSION_DIR>/intake/` directory first. Redirect stdout
+exclusively to the Step 2 receipt and validate its `FILED <id> docs/todos/<id>.md` line.
+Clear an empty receipt only after a confirmed no-write refusal, so it can
+be retried. On failure, mark pending with DONE_WITH_CONCERNS and continue with
+remaining findings. Never fall back to a hand-written `TODOS.md` entry.
 
 ### Step 4: Commit
 
-Stage the TODOS.md path and commit only that path. N counts entries appended in this run. The pathspec keeps other staged work out of the commit.
+From the repo root, stage and commit only verified uncommitted paths filed by
+this session, including recovered paths. Skip the commit when none are pending.
+N counts the paths in this commit.
 
 ```bash
-git add <path>
-```
-```bash
-_OUT=$(git commit -m "chore: add full-review findings to TODOS.md (<N> items)" -- <path> 2>&1)
-_RC=$?
-if [ $_RC -ne 0 ]; then echo "$_OUT"; fi
+git add -- <paths> || exit 1
+_RC=0
+_OUT=$(git commit -m "chore: add full-review findings (<N> items)" -- <paths> 2>&1) || _RC=$?
+if [ "$_RC" -ne 0 ]; then
+  printf '%s\n' "$_OUT" >&2
+  git restore --staged -- <paths>
+  exit "$_RC"
+fi
 ```
 
-If the commit fails because there's nothing to commit, that's fine — continue.
-Any other failure makes the run DONE_WITH_CONCERNS. Phase 6 Step 2 gives the exact recovery: `git -C <repo root> add <path>` and `git -C <repo root> commit -m "<message>" -- <path>`.
+If Git reports nothing to commit, continue only after confirming the records
+are already committed. Keep receipts for retries and verify that failed
+commits leave no intake path staged. After Phase 6 use its recovery commands.
+Any other staging or commit failure makes the run DONE_WITH_CONCERNS. Phase 6 Step 2 gives the exact recovery: `git -C '<repo root>' add -- <paths>` and `git -C '<repo root>' commit -m '<message>' -- <paths>`.
 The captured `$_OUT` surfaces any real failure (pre-commit hook reject, missing
 `user.email`, detached HEAD, etc.) instead of swallowing it silently.
 
@@ -714,7 +748,7 @@ Every run reaches this phase except a NEEDS_CONTEXT stop. Step 1 is the only rep
 
 ### Step 1: Write report
 
-Write `<SESSION_DIR>/report.md`. The report starts with the GSTACK REVIEW REPORT table. Its `Branch:` and `Commit:` come from `session.yaml`. Empty cluster lists and "Items Written to TODOS.md" read `None`.
+Write `<SESSION_DIR>/report.md`. The report starts with the GSTACK REVIEW REPORT table. Its `Branch:` and `Commit:` come from `session.yaml`. Empty cluster lists and "Items Filed" read `None`.
 
 ```markdown
 # Full Review Report
@@ -749,29 +783,33 @@ Commit: <short hash from session.yaml>
 ### <Theme> (severity: <severity>, <N> findings)
 <findings list; write None instead of this block when the list is empty>
 
-## Items Written to TODOS.md
-<list of items written, with path to TODOS.md; write None when empty>
+## Items Filed
+<list of committed items with their docs/todos/<id>.md paths; write None when empty>
 
-Already in TODOS.md (skipped): <N>
+Already in intake (skipped): <N>
 ```
 
-Add "Already in TODOS.md (skipped): <N>" for entries the idempotent append skipped. For BLOCKED, add "Untriaged findings in raw-findings.md: <N>".
+Add "Already in intake (skipped): <N>" for deduplicated entries. List unfiled
+findings, filing errors, and any filed but uncommitted paths. For BLOCKED, add
+"Untriaged findings in raw-findings.md: <N>".
 
 Missing counts:
 - On a `status: BLOCKED` run, `clusters_total` and `edge_case_dropped` read "not applicable".
 - On a run that reached Phase 2, a missing `edge_case_dropped` reads "not recorded".
 - A session at `clusters_complete` or later, not BLOCKED, with no `clusters_total` is malformed (NEEDS_CONTEXT). Do not write the report and do not mark it complete.
 
-Update `session.yaml`: set `phase: complete` and `status: <STATUS>`.
+Update `session.yaml`: keep `triage_complete` for pending approved filings,
+otherwise set `phase: complete`. Set `status: <STATUS>`. For pending filings,
+offer `/full-review resume` and stay out of /roadmap.
 
 ### Step 2: Handoff
 
 Present completion summary via AskUserQuestion. The header is "**Full review stopped.**" when the status is BLOCKED, and "**Full review complete.**" otherwise. Name the failed agents for BLOCKED and DONE_WITH_CONCERNS.
 
-- **Question:** "[Action receipt]\n\n**Full review complete.**\n- Status: <STATUS>\n- Report: <SESSION_DIR>/report.md\n- Agents: [N]/3 completed\n- Findings: [N] total, [M] clusters\n- Triage: [A] approved, [R] rejected, [D] deferred\n- Written to TODOS.md: [N] items ([path])\n\n[If BLOCKED, header is '**Full review stopped.**' instead, name the failed agents, and show: 'Run /full-review again; the stopped session is archived automatically. If it fails again, the agent errors above are the cause.']\n[If DONE_WITH_CONCERNS, name the failed agents.]\n[If the TODOS.md commit failed: `git -C <repo root> add <path>` and `git -C <repo root> commit -m "<message>" -- <path>`.]\n[If approved > 0: 'Run /roadmap to organize these findings into your execution topology.']\n[If every agent returned `NO_FINDINGS`: 'No findings from 3/3 agents.']\n[If findings existed but all were edge-case and dropped: 'No retained findings (<N> edge-case findings dropped).']"
+- **Question:** "[Action receipt]\n\n**Full review complete.**\n- Status: <STATUS>\n- Report: <SESSION_DIR>/report.md\n- Agents: [N]/3 completed\n- Findings: [N] total, [M] clusters\n- Triage: [A] approved, [R] rejected, [D] deferred\n- Committed under docs/todos/: [N] items ([paths])\n\n[If BLOCKED, header is '**Full review stopped.**' instead, name the failed agents, and show: 'Run /full-review again; the stopped session is archived automatically. If it fails again, the agent errors above are the cause.']\n[If DONE_WITH_CONCERNS, list the concerns, including any failed agents or pending filings.]\n[If staging or committing the intake files failed: `git -C '<repo root>' add -- <paths>` and `git -C '<repo root>' commit -m '<message>' -- <paths>`.]\n[If complete and committed > 0: 'Run /roadmap to organize these findings into your execution topology.']\n[If every agent returned `NO_FINDINGS`: 'No findings from 3/3 agents.']\n[If findings existed but all were edge-case and dropped: 'No retained findings (<N> edge-case findings dropped).']"
 - **Options** vary:
-  - If approved items > 0: ["Continue to /roadmap", "Done for now"]
-  - If no items approved: ["Done"]
+  - If complete with committed intake (including recovered commits): ["Continue to /roadmap", "Done for now"]
+  - Otherwise: ["Done"]
 
 End the text before the AskUserQuestion with the stage line from Step 3.
 
@@ -783,7 +821,8 @@ Stage handoff: stage-handoff/v1; stage: full-review; next: <roadmap|full-review|
 
 For each exit ([stage-handoff contract](https://github.com/kbitz/gstack-extend/blob/main/docs/workflow-handoffs.md), `docs/workflow-handoffs.md`):
 
-- **Phase 6 finish:** `next: roadmap` when approved items were written to TODOS.md, else `none`; `status: done` or `done-with-concerns` from the rollup; `head` the reviewed commit (`session.yaml`'s `commit` expanded with `git rev-parse --verify "<commit>^{commit}"`); `plan-sha256: none`.
+- **Phase 6 pending filings:** `next: full-review`, `status: paused`, reviewed head, `plan-sha256: none`.
+- **Phase 6 finish:** `next: roadmap` when complete with committed intake, else `none`; `status: done` or `done-with-concerns` from the rollup; `head` the reviewed commit (`session.yaml`'s `commit` expanded with `git rev-parse --verify "<commit>^{commit}"`); `plan-sha256: none`.
 - **PAUSE:** `next: full-review`, `status: paused`, `head` the reviewed commit (`session.yaml`'s `commit` expanded with `git rev-parse --verify "<commit>^{commit}"`), `plan-sha256: none`.
 - **BLOCKED (Phase 6 after a stop) or NEEDS_CONTEXT:** `next: none`, `status: blocked` or `needs-context`, `head` the reviewed commit (or `none` when the session records no commit or it does not resolve), `plan-sha256: none`.
 
@@ -888,7 +927,7 @@ outcomes to the session-level enum at session-done. Rollup rule, first match win
 
 - **NEEDS_CONTEXT** — on resume, `session.yaml` exists but is malformed (including a session at `clusters_complete` or later, not BLOCKED, with no `clusters_total`), or a phase is about to run without its input (`raw-findings.md` for Phase 2, `clusters.md` for Phases 3-5, and `clusters.md` for Phase 6 when `clusters_total` is above 0 and the status is not BLOCKED). Phase 6 does not run and nothing is marked complete. Show the GSTACK REVIEW REPORT table in chat only. The escalation RECOMMENDATION reads "Run /full-review and choose Start fresh. The old files move to an archive; nothing is deleted." A missing `session.yaml` keeps "No active review session".
 - **BLOCKED** — the run stopped before synthesis (Stop at an agent-failure prompt, or all three agents still failed after 3 retries).
-- **DONE_WITH_CONCERNS** — the run finished with one or two failed agents (named), a deferred cluster, `(unstructured)` output, or a TODOS commit failure other than nothing to commit.
+- **DONE_WITH_CONCERNS** — the run finished with one or two failed agents (named), a deferred cluster, `(unstructured)` output, an invalid intake path, a pending intake match, or an intake filing, staging or commit failure. A confirmed already-committed record satisfies the nothing-to-commit case.
 - **DONE** — all three agents completed with structured output and the run finished with approved findings written, zero clusters, or every cluster rejected.
 
 <!-- SHARED:escalation-opener -->
@@ -925,7 +964,7 @@ When you encounter high-stakes ambiguity during this workflow:
 - A destructive or irreversible operation where the scope is unclear (e.g., "restart" — discard clusters? discard triage decisions? rerun the agents?).
 - Missing context that would change the clustering significantly (unknown hot areas, ambiguous ownership, conflicting prior reviews).
 
-STOP. Name the ambiguity in one sentence. Present 2-3 options with tradeoffs. Ask the user via AskUserQuestion. Do not guess on decisions that affect TODOS.md writes or the approval record.
+STOP. Name the ambiguity in one sentence. Present 2-3 options with tradeoffs. Ask the user via AskUserQuestion. Do not guess on decisions that affect filing or the approval record.
 
 This does NOT apply to routine cluster naming, obvious approve/reject calls where the evidence is unambiguous, or small clarifications.
 
@@ -949,11 +988,11 @@ Substitutions:
 
 - `<STATUS>` is the Completion Status Protocol enum computed at session-done: `DONE` / `DONE_WITH_CONCERNS` / `BLOCKED` / `NEEDS_CONTEXT`.
 - `<N>`, `<approved>`, `<deferred>`, `<rejected>` come from the triage record.
-- `<one-line summary>` names the concrete outcome: "3 approved clusters landed in TODOS.md", "2 deferred for next review", "agent dispatch blocked — see BLOCKED entry above", etc.
+- `<one-line summary>` names the concrete outcome: "Findings from 3 approved clusters filed under docs/todos/", "2 deferred for next review", "agent dispatch blocked — see BLOCKED entry above", etc.
 
 Status comes from the Completion Status Protocol rollup above. Verdict shapes:
 
-- DONE — "<N> approved clusters landed in TODOS.md", "no findings after the edge-case drop", or "all <N> clusters rejected".
+- DONE — "Findings from <N> approved clusters filed under docs/todos/", "no findings after the edge-case drop", or "all <N> clusters rejected".
 - DONE_WITH_CONCERNS — "<specifics>".
 - BLOCKED — "<which agents>, <what was tried>".
 - NEEDS_CONTEXT — "<which state is missing>" (chat only).

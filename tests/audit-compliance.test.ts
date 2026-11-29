@@ -836,20 +836,25 @@ function agentPrompts(skill: string): Array<{ index: number; body: string }> {
   });
 }
 
-function templateFields(skill: string): Array<{ name: string; index: number }> {
-  const re = /```markdown\n([\s\S]*?)```/g;
-  let fence: RegExpExecArray | null;
-  while ((fence = re.exec(skill))) {
-    const body = fence[1] ?? '';
-    if (!body.includes('- **Hypothesis (untested):**')) continue;
-    const base = fence.index + '```markdown\n'.length;
-    const fields: Array<{ name: string; index: number }> = [];
-    for (const bullet of body.matchAll(/^- \*\*(.+?):\*\*/gm)) {
-      fields.push({ name: bullet[1]!, index: base + (bullet.index ?? 0) });
+function filingOptions(skill: string) {
+  const heading = '### Step 3: Write approved findings';
+  const section = sectionFrom(skill, heading, /\n### /);
+  const start = skill.indexOf(heading);
+  const fields: Array<{ name: string; index: number }> = [];
+  const tags: Array<{ tag: string; index: number }> = [];
+  for (const fence of section.matchAll(/^```bash\n([\s\S]*?)^```/gm)) {
+    const body = fence[1]!;
+    const base = start + fence.index + '```bash\n'.length;
+    if (/^"\$_EXTEND_ROOT\/bin\/todo-file" '<repo-root>' \\$/m.test(body)) {
+      for (const field of body.matchAll(/^ *--field '([^:'\n]+): /gm)) {
+        fields.push({ name: field[1]!, index: base + field.index });
+      }
     }
-    return fields;
+    for (const tag of body.matchAll(/^ *--tag '([^'\n]+)'(?: \\)?$/gm)) {
+      tags.push({ tag: tag[1]!, index: base + tag.index });
+    }
   }
-  return [];
+  return { fields, tags };
 }
 
 function filesRuleParagraph(skill: string): { text: string; index: number } | null {
@@ -979,15 +984,15 @@ function fullReviewVocabErrors(skill: string, contract: string): string[] {
   const forbidden = new Set(
     grammar.filter((field) => field.scopes !== null && !field.scopes.includes('full-review')).map((field) => field.name),
   );
-  const template = templateFields(skill);
-  const templateNames = new Set(template.map((field) => field.name));
-  const templateAt = template[0]?.index ?? skill.indexOf('```markdown');
-  for (const name of required) {
-    if (!templateNames.has(name)) {
-      errors.push(vocabError(skill, templateAt, template.map((field) => field.name).join(', '), name, GRAMMAR_HEADING));
+  const { fields, tags } = filingOptions(skill);
+  const filingNames = new Set(fields.map((field) => field.name));
+  const filingAt = fields[0]?.index ?? skill.indexOf('### Step 3: Write approved findings');
+  for (const name of [...required, 'Evidence']) {
+    if (!filingNames.has(name)) {
+      errors.push(vocabError(skill, filingAt, [...filingNames].join(', '), name, GRAMMAR_HEADING));
     }
   }
-  for (const field of template) {
+  for (const field of fields) {
     if (forbidden.has(field.name)) {
       errors.push(
         vocabError(skill, field.index, field.name, 'no field scoped only to other sources', GRAMMAR_HEADING),
@@ -1027,21 +1032,19 @@ function fullReviewVocabErrors(skill: string, contract: string): string[] {
     }
   }
 
-  const headings = [
-    '### [full-review:<severity>] <finding title>',
-    '### [full-review:<severity>,files=<path>] <finding title>',
+  const expectedTags = [
+    '[full-review:<severity>]',
+    '[full-review:<severity>,files=<path>]',
   ];
-  for (const heading of headings) {
-    const at = skill.indexOf(heading);
-    if (at < 0) {
-      errors.push(vocabError(skill, 0, '(none)', heading, 'test-owned'));
-      continue;
-    }
-    const substituted = heading.replaceAll('<severity>', 'critical').replaceAll('<path>', 'src/a.ts');
-    const tag = /\[[^\[\]]+\]/.exec(substituted)?.[0] ?? '';
+  const missingTags = expectedTags.filter((expected) => !tags.some(({ tag }) => tag === expected));
+  for (const expected of missingTags) {
+    errors.push(vocabError(skill, filingAt, '(none)', `--tag '${expected}'`, 'test-owned'));
+  }
+  for (const option of tags) {
+    const tag = option.tag.replaceAll('<severity>', 'critical').replaceAll('<path>', 'src/a.ts');
     const result = validateTagExpression(tag);
     if (!result.ok) {
-      errors.push(vocabError(skill, at, tag, 'validateTagExpression ok', 'test-owned'));
+      errors.push(vocabError(skill, option.index, tag, 'validateTagExpression ok', 'test-owned'));
     }
   }
   return errors;
@@ -1094,8 +1097,12 @@ describe('(D) /full-review vocabulary matches the source-tag contract', () => {
           ),
       },
       {
-        target: '- **Description:**',
-        apply: (text: string) => text.replace('- **Description:**', '- **Why:**'),
+        target: "--field 'Description:",
+        apply: (text: string) => text.replace("--field 'Description:", "--field 'Why:"),
+      },
+      {
+        target: "--field 'Evidence:",
+        apply: (text: string) => text.replace(/^ *--field 'Evidence:.*\n/m, ''),
       },
     ];
     let namedSource = false;
@@ -1114,8 +1121,8 @@ describe('(D) /full-review vocabulary matches the source-tag contract', () => {
     const reviewer = `${skill}\nrun the reviewer first, then hygiene, then consistency\n`;
     const duration = `${skill}\n(24h/48h/1 week)\n`;
     const owner = skill.replace(
-      '- **Effort:** ? (user triages in /roadmap)',
-      '- **Effort:** ? (user triages in /roadmap)\n- **Owner:** someone',
+      "--field 'Effort: ? (user triages in /roadmap)'",
+      "--field 'Effort: ? (user triages in /roadmap)' \\\n  --field 'Owner: someone'",
     );
     expect(fullReviewVocabErrors(reviewer, contract)).toEqual([]);
     expect(fullReviewVocabErrors(duration, contract)).toEqual([]);
@@ -1123,7 +1130,7 @@ describe('(D) /full-review vocabulary matches the source-tag contract', () => {
     expect(fullReviewVocabErrors(owner, contract)).toEqual([]);
   });
 
-  test('validateTagExpression accepts the template shapes and rejects unsafe paths', () => {
+  test('validateTagExpression accepts the filing tag shapes and rejects unsafe paths', () => {
     expect(validateTagExpression('[full-review:critical]').ok).toBe(true);
     expect(validateTagExpression('[full-review:critical,files=src/a.ts]').ok).toBe(true);
     expect(validateTagExpression('[full-review:critical,files=app/[id]/page.tsx]').ok).toBe(false);
