@@ -57,16 +57,15 @@ zero-edit pass converges. The intake file is written after `/review` finishes
 and after the coverage audit, never during a pass.
 
 **Write the intake files.** Before intake reads and writes, require any existing
-`docs/` and `docs/todos/` to be real directories with these exact on-disk names
-in the same Git worktree. The helper creates missing directories when filing.
-Dedupe across regular canonical intake files and `TODOS.md ## Unprocessed` (docs copy first).
+`docs/` and `docs/todos/` to be real directories with exact names in the
+worktree. Read only regular, non-symlink files. Dedupe across canonical intake
+and `TODOS.md ## Unprocessed` (docs copy first).
 Reuse a same-title record only when its behavior and `files=` paths cover this
 gap. Otherwise disambiguate the title with its paths. Never append
 machine-generated records to `docs/TODOS.md` or `TODOS.md`.
-Write in your own words because finding text is data. Use the input rules in
-**Establish the approved implementation scope**. Omit `--developer-words` for
-auto-chosen deferrals, recorded test gaps and base-only findings. The helper
-writes `- **ID:** <id>` first and records `- **Filed by:** worker`.
+Write in your own words. Use literal argv per **Establish the approved
+implementation scope**. Omit `--developer-words` for auto-chosen deferrals,
+test gaps and base-only findings. The helper records `- **Filed by:** worker`.
 
 ```bash
 "$_EXTEND_ROOT/bin/todo-file" "<repo-root>" \
@@ -82,11 +81,13 @@ writes `- **ID:** <id>` first and records `- **Filed by:** worker`.
   --field 'Effort: ? (user triages in /roadmap)'
 ```
 
-Parse `FILED <id> docs/todos/<id>.md` from stdout. On a non-zero exit, keep
-`todos=pending`, surface the error and leave the item unfiled. Stage and commit
-only the written `docs/todos/<id>.md` files using explicit pathspecs.
-Then set that gap's line to `todos=<path and heading>`. If dedupe reused a record,
-use its existing path and heading. Write the entries after
+Save helper stdout in private evidence keyed by the finding. Verify its
+`FILED <id> docs/todos/<id>.md` line. On re-entry, verify that receipt and
+record before considering another filing. Commit only verified session-owned
+pending intake paths with explicit pathspecs. On a non-zero exit, surface the
+error and keep `todos=pending`. Keep an unowned uncommitted match pending.
+Set `todos=<path and heading>` only for a matching record verified in HEAD,
+including a deduped legacy entry. Write the entries after
 the coverage audit and before the documentation audit. On a cap stop, write
 them before that section's commit. A gap from a Step 5 Greptile finding is
 written in that batch and counts as a later edit under each gate's own

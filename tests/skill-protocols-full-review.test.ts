@@ -27,7 +27,7 @@ import {
   scopedEnv,
   writeUpdateCheck,
 } from './helpers/extend-root.ts';
-import { makeBaseTmp, makeEmptyRepo } from './helpers/fixture-repo.ts';
+import { GIT_ENV, makeBaseTmp, makeEmptyRepo } from './helpers/fixture-repo.ts';
 import {
   skillSection,
   flatProse,
@@ -230,17 +230,22 @@ const TODOS_CLAUSES: Clause[] = [
   {
     id: 'phase 5: real directories before intake reads',
     heading: '### Step 1: Locate existing intake',
-    text: 'Before reading intake, require `docs/` and `docs/todos/` to be real directories when present.',
+    text: 'Before reading intake, require any existing `docs/` and `docs/todos/` to be real directories with exact on-disk names in the bound worktree. Require existing legacy inboxes to be regular non-symlink files in that worktree.',
   },
   {
     id: 'phase 5: read both new and legacy intake',
     heading: '### Step 2: Read existing content',
-    text: 'Read regular canonical `docs/todos/wi-*.md` records and `## Unprocessed` in any existing `docs/TODOS.md` or `TODOS.md`. Leave existing files and sections as they are.',
+    text: 'Read regular canonical `docs/todos/wi-*.md` records and `## Unprocessed` in any existing `docs/TODOS.md` or `TODOS.md`.',
+  },
+  {
+    id: 'phase 5: interrupted intake commit rejoins its own finding',
+    heading: '### Step 2: Read existing content',
+    text: "Read this session's filing receipts before dedupe. Match each recorded path and record to its approved finding. Count an unchanged record already in HEAD as committed. Queue a verified session-owned uncommitted record for Step 4.",
   },
   {
     id: 'phase 5: skip entries matching Found in and theme',
     heading: '### Step 3: Write approved findings',
-    text: 'Skip any finding whose `**Found in:**` value and cluster theme (in `**Context:**`) both match a `full-review`-tagged intake record or `## Unprocessed` entry.',
+    text: "Use location and theme only to dedupe against pre-existing intake. Skip a finding when its `**Found in:**` and cluster theme (in `**Context:**`) both match a committed `full-review` intake record or `## Unprocessed` entry. Exclude this session's receipted records from that comparison so two distinct findings at one location can both be filed.",
   },
   {
     id: 'phase 5: legacy Context theme is extracted from the quotes',
@@ -265,12 +270,12 @@ const TODOS_CLAUSES: Clause[] = [
   {
     id: 'phase 5: helper refusal with no fallback',
     heading: '### Step 3: Write approved findings',
-    text: "On non-zero exit, surface the helper's error, list the unfiled finding as DONE_WITH_CONCERNS, and continue with the remaining findings. Never fall back to a hand-written `TODOS.md` entry.",
+    text: 'On failure, surface the error and mark the finding unfiled with DONE_WITH_CONCERNS. Continue with remaining findings. Never fall back to a hand-written `TODOS.md` entry.',
   },
   {
     id: 'phase 5: nothing to commit continues',
     heading: '### Step 4: Commit',
-    text: "If the commit fails because there's nothing to commit, that's fine — continue.",
+    text: 'If Git reports nothing to commit, continue only after confirming the records are already committed. Keep receipts available for retries.',
   },
   {
     id: 'phase 5: any other commit failure is DONE_WITH_CONCERNS with recovery',
@@ -304,6 +309,11 @@ const HANDOFF_CLAUSES: Clause[] = [
     id: 'phase 6: commit failure recovery commands',
     heading: '### Step 2: Handoff',
     text: '[If staging or committing the intake files failed: `git -C <repo root> add -- <paths>` and `git -C <repo root> commit -m "<message>" -- <paths>`.]',
+  },
+  {
+    id: 'phase 6: roadmap options depend on committed items',
+    heading: '### Step 2: Handoff',
+    text: '- If this session committed intake items: ["Continue to /roadmap", "Done for now"]',
   },
 ];
 
@@ -341,6 +351,7 @@ describe('Track 22D full-review sections and run state', () => {
       'Description', 'Hypothesis (untested)', 'Evidence', 'Found in', 'Context', 'Effort',
     ]);
     expect(command!.body).not.toContain('--developer-words');
+    expect(flatProse(step)).toContain('Pass substitutions as literal argv elements, never as shell source.');
     const fileTag = fences.flatMap(({ body }) => [...body.matchAll(/^--tag '(\[full-review:<severity>,files=<path>\])'$/gm)])[0]?.[1];
     expect(fileTag).toBeDefined();
 
@@ -360,7 +371,7 @@ describe('Track 22D full-review sections and run state', () => {
     const temp = makeBaseTmp('full-review-intake-');
     try {
       const repo = makeEmptyRepo(temp);
-      const developerWords = 'Keep this for the next roadmap pass';
+      const developerWords = "Keep the owner's $5 example for the next roadmap pass";
       for (const defer of [false, true]) {
         const filingArgs = defer
           ? ['--tag', fileTag!.replace('<severity>', 'necessary').replace('<path>', 'src/cache.ts'), ...args.slice(2), '--developer-words', developerWords]
@@ -378,10 +389,46 @@ describe('Track 22D full-review sections and run state', () => {
           expect(record).toContain('- **Filed by:** worker\n');
           expect(record).not.toContain('- **Deferred by:**');
         } else {
-          expect(record).toMatch(/^- \*\*Deferred by:\*\* developer, \d{4}-\d{2}-\d{2}: "Keep this for the next roadmap pass"$/m);
+          expect(record.match(/^- \*\*Deferred by:\*\* developer, \d{4}-\d{2}-\d{2}: "(.*)"$/m)?.[1]).toBe(developerWords);
           expect(record).not.toContain('- **Filed by:**');
         }
       }
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  });
+
+  test('a rejected intake commit exposes the error and leaves the same path retryable', () => {
+    const step = skillSection(skill, '### Step 4: Commit');
+    const fence = extractFences(step).find(({ body }) => body.includes('git commit -m'))?.body;
+    expect(fence).toBeDefined();
+    const temp = makeBaseTmp('full-review-intake-commit-');
+    try {
+      const repo = makeEmptyRepo(temp);
+      const git = (...args: string[]) => Bun.spawnSync(['git', ...args], { cwd: repo, env: GIT_ENV });
+      const filed = runTodoFileCli([
+        repo, '--tag', '[full-review:necessary]', '--title', 'Resume the same intake record',
+        '--field', 'Description: Preserve the record for retry.', '--field', 'Evidence: Rejected hook fixture.',
+      ]);
+      expect(filed.exitCode, filed.stderr).toBe(0);
+      const path = /^FILED wi-[0-9a-f]{4,8} (docs\/todos\/wi-[0-9a-f]{4,8}\.md)\n$/.exec(filed.stdout)?.[1];
+      expect(path).toBeDefined();
+      writeFileSync(join(repo, 'other.txt'), 'unrelated staged change\n');
+      expect(git('add', '--', 'other.txt').exitCode).toBe(0);
+      const hook = join(repo, '.git', 'hooks', 'pre-commit');
+      writeFileSync(hook, "#!/bin/sh\nprintf 'fixture refused commit\\n' >&2\nexit 1\n", { mode: 0o700 });
+      const commit = fence!.replaceAll('<paths>', path!).replace('<N>', '1');
+      const attempt = () => Bun.spawnSync(['bash', '-ec', commit], { cwd: repo, env: GIT_ENV });
+      const failed = attempt();
+      expect(failed.exitCode).toBe(1);
+      expect(failed.stderr.toString()).toContain('fixture refused commit');
+      expect(git('status', '--porcelain', '--', path!).stdout.toString()).toBe(`?? ${path}\n`);
+      expect(git('diff', '--cached', '--name-only').stdout.toString()).toBe('other.txt\n');
+
+      rmSync(hook);
+      expect(attempt().exitCode).toBe(0);
+      expect(git('show', `HEAD:${path}`).stdout.toString()).toBe(readFileSync(join(repo, path!), 'utf8'));
+      expect(git('diff', '--cached', '--name-only').stdout.toString()).toBe('other.txt\n');
     } finally {
       rmSync(temp, { recursive: true, force: true });
     }
@@ -456,7 +503,7 @@ describe('Track 22D full-review sections and run state', () => {
     expect(report).toContain('not recorded');
     expect(report).toContain('Already in intake (skipped)');
     expect(skillSection(skill, '### Step 2: Handoff')).toContain('Status:');
-    expect(skillSection(skill, '### Step 4: Commit')).toContain('only the newly filed `docs/todos/<id>.md` paths');
+    expect(flatProse(skillSection(skill, '### Step 4: Commit'))).toContain('only verified uncommitted paths filed by this session, including recovered paths.');
     const rollup = skillSection(skill, '## Completion Status Protocol');
     expect(rollup).toContain('DONE');
     expect(rollup).toContain('DONE_WITH_CONCERNS');
@@ -483,8 +530,8 @@ describe('Track 22D full-review sections and run state', () => {
     // why_new=filing now produces individual paths, and prose could mask an unscoped command;
     // seam=none
     const commitFences = extractFences(skillSection(skill, '### Step 4: Commit')).map((fence) => fence.body);
-    expect(commitFences.some((body) => /^git add -- <paths>$/m.test(body))).toBe(true);
-    expect(commitFences.some((body) => /^_OUT=\$\(git commit -m "chore: add full-review findings \(<N> items\)" -- <paths> 2>&1\)$/m.test(body))).toBe(true);
+    expect(commitFences.some((body) => /^git add -- <paths> \|\| exit 1$/m.test(body))).toBe(true);
+    expect(commitFences.some((body) => /^_OUT=\$\(git commit -m "chore: add full-review findings \(<N> items\)" -- <paths> 2>&1\) \|\| _RC=\$\?$/m.test(body))).toBe(true);
 
     // Value: protects=Completion rollup rows define NEEDS_CONTEXT, BLOCKED, DONE_WITH_CONCERNS and DONE in first-match order;
     // fails_when=a row definition is reworded away or the rows are reordered;
@@ -733,7 +780,7 @@ describe('full-review stage line', () => {
     );
     for (const clause of [
       'End the text before the AskUserQuestion with the stage line from Step 3.',
-      '- **Phase 6 finish:** `next: roadmap` when approved items were filed under `docs/todos/`, else `none`; `status: done` or `done-with-concerns` from the rollup; `head` the reviewed commit (`session.yaml`\'s `commit` expanded with `git rev-parse --verify "<commit>^{commit}"`); `plan-sha256: none`.',
+      '- **Phase 6 finish:** `next: roadmap` when this session committed intake items under `docs/todos/`, else `none`; `status: done` or `done-with-concerns` from the rollup; `head` the reviewed commit (`session.yaml`\'s `commit` expanded with `git rev-parse --verify "<commit>^{commit}"`); `plan-sha256: none`.',
       '- **PAUSE:** `next: full-review`, `status: paused`, `head` the reviewed commit (`session.yaml`\'s `commit` expanded with `git rev-parse --verify "<commit>^{commit}"`), `plan-sha256: none`.',
       '- **BLOCKED (Phase 6 after a stop) or NEEDS_CONTEXT:** `next: none`, `status: blocked` or `needs-context`, `head` the reviewed commit (or `none` when the session records no commit or it does not resolve), `plan-sha256: none`.',
       'End the PAUSE message with the stage line (`next: full-review; status: paused`).',

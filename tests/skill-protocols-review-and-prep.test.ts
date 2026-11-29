@@ -2015,21 +2015,23 @@ describe('review-and-prep behavior-changing repair review and repair-cycles=ligh
 
 test('review-and-prep assigns one named intake file per new record', () => {
   const scope = skillSection(coreText('review-and-prep'), '### Establish the approved implementation scope').replace(/\s+/g, ' ');
-  expect(scope).toContain("After the preamble's `_EXTEND_ROOT=…`, file via");
+  expect(scope).toContain('After `_EXTEND_ROOT=…`, use');
   expect(scope).toContain('"$_EXTEND_ROOT/bin/todo-file" "<repo-root>"');
-  expect(scope).toContain('`- **ID:** <id>` first');
-  expect(scope).toContain('It writes `docs/todos/<id>.md`');
-  expect(scope).toContain('Pass `--developer-words "<words>"` verbatim for explicit developer deferrals this session.');
-  expect(scope).toContain('Else omit it (`- **Filed by:** worker`).');
+  expect(scope).toContain("with `--tag '[review]'`, `--title` and `--field` (Description and Evidence; see `--help`).");
+  expect(scope).toContain('as literal argv, never shell source');
+  expect(scope).toContain('Pass verbatim `--developer-words` only on explicit developer deferrals here.');
+  expect(scope).toContain('The helper writes ID first and provenance (`Filed by: worker` by default).');
+  expect(scope).toContain('`FILED <id> docs/todos/<id>.md`, save the receipt and commit only that path.');
   expect(scope).toContain('`--option=value` for leading `-`');
   expect(scope).toContain('Never pass `ID`, `Deferred by` or `Filed by` via `--field`');
-  expect(scope).toContain('Surface non-zero exits and leave the item unfiled');
+  expect(scope).toContain('Report failures and keep the item pending');
   const repairs = REF_REPAIR_GAPS.replace(/\s+/g, ' ');
   expect(scope + repairs).not.toContain('bin/roadmap-id" mint');
   expect(repairs).toContain('Never append machine-generated records to `docs/TODOS.md` or `TODOS.md`.');
-  expect(repairs).toContain('Stage and commit only the written `docs/todos/<id>.md` files using explicit pathspecs.');
-  expect(repairs).toContain('Dedupe across regular canonical intake files and `TODOS.md ## Unprocessed` (docs copy first).');
-  expect(repairs).toContain('On a non-zero exit, keep `todos=pending`');
+  expect(repairs).toContain('Commit only verified session-owned pending intake paths with explicit pathspecs.');
+  expect(repairs).toContain('Dedupe across canonical intake and `TODOS.md ## Unprocessed` (docs copy first).');
+  expect(repairs).toContain('On a non-zero exit, surface the error and keep `todos=pending`.');
+  expect(repairs).toContain('Set `todos=<path and heading>` only for a matching record verified in HEAD');
   expect(repairs).toContain('delete its own `docs/todos/<id>.md` intake file');
   expect(REF_POST_AUDIT_CLASS).toContain('- `todos-only`: only TODOS inbox files (`docs/TODOS.md`, `TODOS.md`, or per-record intake files `docs/todos/wi-<hex>.md`) changed;');
 });

@@ -67,7 +67,12 @@ Behavior for each option:
      only after agent verification and a passing human retest. A linked item's
      failed attempt stays; only a human retest of its own criteria can pass it.
 - **Send to TODOS.md** — cross-branch bug, fix on another branch later.
-  File one intake record for the bug:
+  Use the preamble's `_EXTEND_ROOT=…` line in each fresh shell. Save helper
+  stdout directly in a private session receipt keyed by the parked bug number.
+  Before filing, check that receipt. Verify its path is a regular canonical
+  record under real `docs/todos/` in this worktree and matches this bug.
+  Retry its commit or verify that HEAD already has the unchanged record.
+  Do not refile. If verification fails, report it and keep the bug parked.
 
   ```bash
   "$_EXTEND_ROOT/bin/todo-file" "<repo-root>" \
@@ -92,9 +97,10 @@ Behavior for each option:
   `group=` names the test group that surfaced the bug; `pre-test` records that
   it was parked before testing. Neither promises Roadmap Group routing.
 
-  Pass each value as a single-line argument, quoting it as data. Keep every
-  Repro step in order and use the observed Symptom as Evidence when the bug
-  has no separate agent evidence. Use `--option=value` for option-like values.
+  Pass substitutions as literal argv elements, never as shell source. Keep
+  values single-line and control-free. Keep Repro steps in order and use the
+  observed Symptom as Evidence when there is no separate agent evidence.
+  Use `--option=value` for option-like values.
   The helper supplies ID and filer provenance. Never pass `ID`, `Deferred by`,
   or `Filed by` as `--field` keys.
   Pass the developer's verbatim typed deferral words, or `Send to TODOS.md` if
@@ -106,19 +112,23 @@ Behavior for each option:
   a hand-rolled `TODOS.md` fallback. Leave classification into Groups or Tracks
   to /roadmap triage.
 
-  Stage and commit only the returned path from the repository root:
+  Persist the verified filed path on the bug's entry in `parked-bugs.md` before
+  staging. Stage and commit only that path from the repository root:
 
   ```bash
   git add -- "docs/todos/<id>.md" || exit 1
-  _OUT=$(git commit -m "chore: file parked bug (<description>)" -- "docs/todos/<id>.md" 2>&1)
-  _RC=$?
-  if [ $_RC -ne 0 ]; then echo "$_OUT"; exit "$_RC"; fi
+  _RC=0
+  _OUT=$(git commit -m 'chore: file parked bug (<description>)' -- "docs/todos/<id>.md" 2>&1) || _RC=$?
+  if [ "$_RC" -ne 0 ]; then
+    printf '%s\n' "$_OUT" >&2
+    git restore --staged -- "docs/todos/<id>.md"
+    exit "$_RC"
+  fi
   ```
 
-  The captured `$_OUT` surfaces any real failure (pre-commit hook reject,
-  missing `user.email`, etc.). If staging or committing fails, report the filed
-  path and use it for any commit retry. Update the bug's status to
-  `DEFERRED_TO_TODOS` after the commit succeeds.
+  On failure, keep the recorded path. If the file remains staged, resolve
+  that staging before a later checkpoint or fix commit. Mark
+  `DEFERRED_TO_TODOS` only after verifying the committed record.
 - **Stay parked** — this-branch, non-blocking. Remains for Phase 2.5.
 
 Update `session.yaml` parked_bugs counts after each triage decision. Write to disk.
@@ -135,7 +145,8 @@ triage):
 
 Behavior for each option:
 - **Fix now** — apply the Prepare-the-item safety rules throughout this parked-bug flow; checkpoint, reproduce per the bug's `Repro:` before fixing (a bug that does not reproduce is recorded as not reproduced and is not fixed), agent implements fix, commit, rebuild, verify after the rebuild, record both steps in the bug's `parked-bugs.md` entry, ask the user to verify only a verified fix, mark FIXED only after a passing human retest. Unavailable observation is not non-reproduction: keep the bug parked with its reason and any linked FAILED item unchanged.
-- **Send to TODOS.md** — cross-branch. File one intake record for the bug:
+- **Send to TODOS.md** — cross-branch. Follow the group completion rules for
+  the preamble line and per-bug receipt. File only if no pending record exists:
 
   ```bash
   "$_EXTEND_ROOT/bin/todo-file" "<repo-root>" \
@@ -158,7 +169,7 @@ Behavior for each option:
   **Noticed during:**. Use only a safe item index in `item=`.
   Tags carry no `files=` key; file paths stay in the entry body.
 
-  Follow the group completion rules for quoting single-line arguments, using
+  Follow the group completion rules for literal single-line argv, using
   `--option=value`, and leaving reserved `--field` keys to the helper. Pass the
   developer's verbatim typed deferral words or `Send to TODOS.md` if clicked.
   Omit `--developer-words` only if there was no explicit developer deferral.

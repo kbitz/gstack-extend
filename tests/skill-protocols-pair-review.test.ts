@@ -1047,9 +1047,12 @@ describe('Track 23D routing, archive callers and tag clauses', () => {
     expect(pairSkill).toContain('filed via bin/todo-file under docs/todos/<id>.md');
     const commit = extractFences(groupTriage).find(f => f.body.includes('chore: file parked bug'))?.body;
     expect(commit).toContain('git add -- "docs/todos/<id>.md"');
-    expect(commit).toContain('_OUT=$(git commit -m "chore: file parked bug (<description>)" -- "docs/todos/<id>.md" 2>&1)');
-    expect(commit).toContain('_RC=$?');
-    expect(commit).toContain('echo "$_OUT"; exit "$_RC"');
+    expect(commit).toContain("_OUT=$(git commit -m 'chore: file parked bug (<description>)' -- \"docs/todos/<id>.md\" 2>&1) || _RC=$?");
+    expect(commit).toContain('git restore --staged -- "docs/todos/<id>.md"');
+    expect(commit).toContain('exit "$_RC"');
+    expect(flatProse(groupTriage)).toContain('Before filing, check that receipt.');
+    expect(flatProse(groupTriage)).toContain('Persist the verified filed path on the bug\'s entry in `parked-bugs.md` before staging.');
+    expect(flatProse(groupTriage)).toContain('Pass substitutions as literal argv elements, never as shell source.');
   }, TIMEOUT_23D);
 
   for (const [heading, refHeading] of [
@@ -1078,7 +1081,10 @@ describe('Track 23D routing, archive callers and tag clauses', () => {
       expect(section).toContain('`DEFERRED_TO_TODOS`');
       expect(section).toContain('hand-rolled `TODOS.md` fallback');
       expect(section).toContain('`FILED <id> docs/todos/<id>.md`');
-      if (section !== groupTriage) expect(flatProse(section)).toContain('follow the separate pathspec commit above before updating `DEFERRED_TO_TODOS`');
+      if (section !== groupTriage) {
+        expect(flatProse(section)).toContain('File only if no pending record exists:');
+        expect(flatProse(section)).toContain('follow the separate pathspec commit above before updating `DEFERRED_TO_TODOS`');
+      }
     }, TIMEOUT_23D);
 
     test(`the documented intake command writes both kinds of provenance: ${heading}`, () => {
@@ -1115,7 +1121,7 @@ describe('Track 23D routing, archive callers and tag clauses', () => {
         const result = runTodoFileCli([repo, ...args, ...(words === undefined ? [] : ['--developer-words', words])]);
         expect(result.exitCode, result.stderr).toBe(0);
         expect(result.stderr).toBe('');
-        const filed = /^FILED (wi-[a-f0-9]{6}) (docs\/todos\/\1\.md)\n$/.exec(result.stdout);
+        const filed = /^FILED (wi-[a-f0-9]{4,8}) (docs\/todos\/\1\.md)\n$/.exec(result.stdout);
         expect(filed).not.toBeNull();
         const [recordHeading, id, provenance, ...body] = readFileSync(join(repo, filed![2]!), 'utf8').split('\n');
         expect(recordHeading).toBe('### [pair-review:group=auth,item=2] Login redirects twice');
