@@ -92,8 +92,9 @@ updated skills use the hedged framing.
 Parsers tolerate their absence. Recommended fields:
 
 - `- **ID:**` `wi-<4-8 lowercase hex>` — immutable work-item ID.
-  New entries get an ID from `bin/roadmap-id mint` at creation. `TODOS.md`
-  entries with no ID produce a `MISSING_ID` failure in `WORK_ITEM_IDS`.
+  `bin/todo-file` mints the ID for each per-record intake file it writes.
+  Use `bin/roadmap-id mint` when assigning a new ID by hand. `TODOS.md`
+  entries without an ID produce a `MISSING_ID` failure in `WORK_ITEM_IDS`.
 - `- **Why:**` ... — problem statement or value proposition. Shown in triage.
 - `- **Effort:**` ... — size estimate. Shown in triage.
 - `- **Depends on:**` ... — prerequisites. Flags items that shouldn't be
@@ -208,9 +209,9 @@ amendment to cut; writing `defer=true` does not supply that approval.
 - **critical** — ship-blocker, data loss, security, correctness.
 - **necessary** — reported real defect; verify evidence and target impact before scheduling.
 - **nice-to-have** — legitimate improvement, OK to defer.
-- **edge-case** — hypothetical or extreme-edge scenario. `/full-review` DROPS
-  these at source (never written to TODOS.md). Listed here for completeness;
-  will not appear in practice.
+- **edge-case** — hypothetical or extreme-edge scenario. `/full-review`
+  drops these before clustering and filing. The tag remains valid on legacy
+  records.
 
 `/full-review`'s implicit-state-machine lens places its classification (`[make explicit now]`, `[make explicit later]`, `[plain check]`) inside `**Description:**` (with direction in `**Hypothesis (untested):**`) and maps findings onto the existing four severities with no new severity names or fields.
 
@@ -441,6 +442,9 @@ See [Compatibility](compatibility.md#stable-surfaces).
 - `/review-and-prep`, `/pair-review`, and `/full-review` write new intake
   records as individual files through `bin/todo-file`. Consumers that collect the
   entire inbox read these files alongside `TODOS.md ## Unprocessed`.
+- When `/full-review` reports an uncommitted legacy inbox match as pending,
+  review and commit the matching change separately, then run
+  `/full-review resume`.
 - `/roadmap` reports priority and landing across both sources and removes
   drained files in the same commit that places, defers, kills or discharges
   their records. `bin/roadmap-id mint` reserves filename stems and body IDs
