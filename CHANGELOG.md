@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.133.1] - 2026-11-29
+
+### Fixed
+
+- `bin/review-state build record gate` can credit a narrowed pregate with only recognized secrets or timing warnings when the wrapper passes and at least one test lane is skipped.
+
 ## [0.133.0] - 2026-11-29
 
 ### Added
