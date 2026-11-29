@@ -2700,6 +2700,29 @@ describe('(F) the stage line', () => {
     }
   });
 
+  // Value: protects=the optional merge command is an honored, host-neutral v1 signal shared with docs-ship;
+  // fails_when=the provider, version, variable or neutral wording drifts; why_new=the merge route adds a new contract row;
+  // seam=none; no_claim=consumer implementation or live approval
+  test('orchestration-contract publishes the optional docs-ship merge command without naming a host', () => {
+    const contract = read('docs/orchestration-contract.md');
+    const provides = contract.slice(
+      contract.indexOf('\n## What a host or orchestrator provides\n'),
+      contract.indexOf('\n## What each stage promises\n'),
+    );
+    const row = tableRows(provides).find(([name]) => name === 'Merge command (optional)');
+    const paragraph = provides.split('\n\n').find((text) => text.startsWith('**Merge command'));
+    expect(row).toBeDefined();
+    expect(row![1]).toContain('GSTACK_EXTEND_MERGE_COMMAND');
+    expect(row![2]).toContain("`skills/docs-ship.md` (`## 12. Merge on the user's word`)");
+    expect(row![3]).toBe('`honored`');
+    expect(contract).toMatch(/^# Orchestration contract\n\nContract version 1\./);
+    expect(read('skills/docs-ship.md')).toContain('GSTACK_EXTEND_MERGE_COMMAND');
+    expect(paragraph).toBeDefined();
+    const namedConsumer = /\b(paseo|conductor|mmm-factory|mind-meld)\b/i;
+    expect(row!.join(' | ')).not.toMatch(namedConsumer);
+    expect(paragraph!).not.toMatch(namedConsumer);
+  });
+
   test('/review-and-prep keeps the H-F pause line last and prints no stage line after it', () => {
     const rp = squash(SKILLS['review-and-prep']);
     expect(has(rp, 'This pause prints no stage line: the contract freezes the `External gate:` line as the last line of the turn')).toBe(true);
