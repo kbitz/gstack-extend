@@ -17,14 +17,12 @@ Other rows keep their wrapper behavior:
 | Commit (15) | Commit release metadata only, then run Step 3's trailer check. |
 | Verification Gate (16) | Run declared builds and Release-metadata test selection's run. Check the release-metadata delta directly in place of stages 2–3. In stage 4, pass `--allow-paths` naming only the release-metadata files this run changed. Before Step 17's push, run `gstack-pregate --stage preflight --allow-repo-commands` on the final tree with preparation's policy source, so publication has a current record. That record has no lanes; cite preparation's immutable verified full record for the prepared tree, including its path, SHA-256, policy source and cleared requires-remote obligations, separately from the final preflight record. |
 
-Settle every reuse decision and check-only run before Step 12, so no release
-write precedes a finding. A finding that needs any other change is preparation
-work: documentation drift, a coverage gap the threshold decision does not accept,
-a pregate or test failure, a missing plan item, or actionable review feedback.
-Ship never edits code, tests or docs on this path. Stop and hand back using the release-only hand-back template in **Release-only path** in the core, naming the
-finding.
+Preparation findings include documentation drift, a coverage gap the
+threshold decision does not accept, a pregate or test failure, a missing plan
+item, or actionable review feedback. Use the hand-back under **Release-only
+path** in the core and name the finding.
 
-Print the stage line after the hand-back fence (`next: review-and-prep; status: stopped`, `head` set to the fence's `head:`). A post-write failure, such as a build, a release check or the final preflight, stops before the
+A post-write failure, such as a build, a release check or the final preflight, stops before the
 push. Fix it when the fix stays within release metadata. Otherwise, before any
 push, identify any uncommitted release writes this invocation owns. Restore only
 those named paths from the prepared HEAD after verifying their entire diff is

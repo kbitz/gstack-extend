@@ -8,12 +8,8 @@ with one JSON object (`v:1`, `stage:"ship-and-land"`, the retained
 `session_id`, a fresh lowercase UUID `event_id` you keep stable for that
 event) on stdin. Every ID you mint is lowercase and random (below).
 The launcher always exits 0: inspect the JSON envelope's `status` for capture
-state and preserve the wrapped work's own exit status separately. A disabled,
-unavailable, conflicting or unconfirmed capture is capture state only — it
-never changes a reuse decision, a review requirement, Greptile applicability,
-ship/land readiness, merge approval, or any outward action, and never delays
-the fresh checks that precede one. Never rerun completed work to manufacture
-telemetry. For an `unconfirmed` or missing envelope of a `decision`, `pass` or
+state and preserve the wrapped work's own exit status separately. Never rerun completed work to manufacture telemetry.
+For an `unconfirmed` or missing envelope of a `decision`, `pass` or
 `correction`, keep the exact payload and `event_id`, run
 `metrics read --session-id <id> --event-id <event_id>`, and replay that
 identical payload at most once when the read reports the event present or
@@ -157,12 +153,12 @@ library and both call forms are in
   `replayed` and was not reconciled, also add the literal line
   `Workflow metrics (local, optional): capture=partial (<reason>).` beside
   the snapshot, since the read cannot see a dropped call.
-  The metrics line precedes the readiness report's merge decision, which
-  stays last. `end` the run step just before the legacy telemetry finish.
+  `end` the run step just before the legacy telemetry finish.
   Never write or edit a PR body, comment or report only to refresh metrics,
-  and never after the merge. Existing receipt, handoff and readiness labels
-  are unchanged; the metrics line cannot authorize landing or merge. An
-  interrupted run that produces no receipt needs none for metrics.
+  and never after the merge. Keep existing receipt, handoff and readiness
+  labels. Under the core's **Workflow metrics (optional, local)** rule, the
+  metrics line cannot authorize landing or merge. An interrupted run that
+  produces no receipt needs none for metrics.
 
 Phase mapping and span sites (stable metric phase IDs, anchored to this file's
 headings — the owner of a wrapper change updates this mapping in the same

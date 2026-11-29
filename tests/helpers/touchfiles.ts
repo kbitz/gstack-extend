@@ -302,7 +302,13 @@ export const MANUAL_TOUCHFILES: Record<string, string[]> = {
     'docs/source-tag-contract.md',
     'tests/roadmap-audit/packing-track-edges/**',
   ],
-  'tests/skill-protocols-ship-and-land.test.ts': [skill('ship-and-land'), skillRefs('ship-and-land')],
+  'tests/skill-protocols-ship-and-land.test.ts': [
+    skill('ship-and-land'),
+    skillRefs('ship-and-land'),
+    skill('review-and-prep'),
+    'docs/workflow-handoffs.md',
+    'tests/fixtures/handoffs/d-release-only-handback.txt',
+  ],
   'tests/audit-compliance.test.ts': [
     'skills/**',
     'setup',
