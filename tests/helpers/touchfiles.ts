@@ -9,11 +9,12 @@
  *
  *   1. Detect base branch (TOUCHFILES_BASE > origin/main > origin/master > main > master).
  *   2. `git diff base...HEAD --name-status` → changed files (renames keep both sides).
+ *      TOUCHFILES_INCLUDE_UNCOMMITTED=1 adds staged, unstaged and untracked paths.
  *   3. computeTestSelection() returns {selected, skipped, reason, hits}.
  *   4. Wrapper spawns `bun test ${selected}` and propagates exit + signals.
  *
  * Four safety fallbacks force run-all:
- *   1. empty diff (no commits ahead of base)        → reason: 'empty-diff'
+ *   1. empty diff in the active mode               → reason: 'empty-diff'
  *   2. base branch missing                          → wrapper-side
  *   3. any changed file matches GLOBAL_TOUCHFILES   → reason: 'global: ...'
  *   4. non-empty diff but zero tests selected       → reason: 'no-match-fallback'
@@ -34,7 +35,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 
 const REPO_ROOT_DEFAULT = resolve(import.meta.dir, '..', '..');
@@ -57,7 +58,7 @@ export function matchGlob(file: string, pattern: string): boolean {
     .replace(/\*\*/g, '{{GLOBSTAR}}')
     .replace(/\*/g, '[^/]*')
     .replace(/\{\{GLOBSTAR\}\}/g, '.*');
-  return new RegExp(`^${regexStr}$`).test(file);
+  return new RegExp(`^${regexStr}$`, 's').test(file);
 }
 
 // ─── Touchfile maps ─────────────────────────────────────────────────────
@@ -94,6 +95,7 @@ function skillRefs(name: string): string {
  * selection and `bun run test` read the same edges.
  */
 export const MANUAL_TOUCHFILES: Record<string, string[]> = {
+  'tests/claude-md-rules.test.ts': ['.gstack/pregate.json', 'CLAUDE.md'],
   'tests/bun-prereq.test.ts': [
     'bin/lib/bun-prereq.sh',
     'bin/roadmap-audit',
@@ -565,33 +567,48 @@ export const GLOBAL_TOUCHFILES: string[] = [
 /** The global input a version-only change narrows. */
 export const PACKAGE_JSON = 'package.json';
 
+export type DiffMode = 'committed' | 'committed+uncommitted';
+
+export function resolveDiffMode(env: NodeJS.ProcessEnv = process.env): DiffMode {
+  return env.TOUCHFILES_INCLUDE_UNCOMMITTED === '1' ? 'committed+uncommitted' : 'committed';
+}
+
 /**
- * How `package.json` changed between the merge base of `baseRef` and HEAD:
- * `version-only` when the two parsed documents are equal once `version` is
- * removed (formatting does not count), otherwise `other`. Anything unreadable,
- * an added or deleted file, or invalid JSON is `other`, which keeps the file
- * global.
+ * A manifest is version-only when it matches the merge-base document after
+ * removing the version field. Opt-in mode checks HEAD, index and working tree.
+ * An added, deleted, unreadable or invalid manifest stays global. In opt-in
+ * mode a working-tree manifest must also be a regular file.
  */
-export function packageJsonChange(baseRef: string, cwd: string): 'version-only' | 'other' {
+export function packageJsonChange(baseRef: string, cwd: string, options: { mode?: DiffMode } = {}): 'version-only' | 'other' {
   const git = (args: string[]) => spawnSync('git', ['-C', cwd, ...args], { stdio: 'pipe', timeout: 5000, encoding: 'utf8' });
   const mergeBase = git(['merge-base', baseRef, 'HEAD']);
   if (mergeBase.status !== 0) return 'other';
-  const read = (rev: string): Record<string, unknown> | null => {
-    const r = git(['show', `${rev}:${PACKAGE_JSON}`]);
-    if (r.status !== 0) return null;
-    try {
-      const parsed: unknown = JSON.parse(r.stdout);
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
-    } catch {
-      return null;
-    }
+  const withoutVersion = (contents: string): Record<string, unknown> | null => {
+    const parsed: unknown = JSON.parse(contents);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const { version: _version, ...rest } = parsed as Record<string, unknown>;
+    return rest;
   };
-  const before = read(mergeBase.stdout.trim());
-  const after = read('HEAD');
-  if (!before || !after) return 'other';
-  const { version: _beforeVersion, ...beforeRest } = before;
-  const { version: _afterVersion, ...afterRest } = after;
-  return Bun.deepEquals(beforeRest, afterRest, true) ? 'version-only' : 'other';
+  const read = (rev: string) => {
+    const r = git(['show', `${rev}:${PACKAGE_JSON}`]);
+    return r.status === 0 ? withoutVersion(r.stdout) : null;
+  };
+  try {
+    const before = read(mergeBase.stdout.trim());
+    const after = read('HEAD');
+    if (!before || !after || !Bun.deepEquals(before, after, true)) return 'other';
+    if (options.mode === 'committed+uncommitted') {
+      const staged = read('');
+      if (!staged || !Bun.deepEquals(before, staged, true)) return 'other';
+      const manifest = join(cwd, PACKAGE_JSON);
+      if (!lstatSync(manifest).isFile()) return 'other';
+      const working = withoutVersion(readFileSync(manifest, 'utf8'));
+      if (!working || !Bun.deepEquals(before, working, true)) return 'other';
+    }
+    return 'version-only';
+  } catch {
+    return 'other';
+  }
 }
 
 /**
@@ -652,14 +669,18 @@ function scanTypeOnlyImports(src: string): string[] {
  */
 const REPO_ROOT_IMPORT_CACHE = new Map<string, string[]>();
 
-export function analyzeTestImports(testFile: string, repoRoot: string = REPO_ROOT_DEFAULT): string[] {
+export function analyzeTestImports(
+  testFile: string,
+  repoRoot: string = REPO_ROOT_DEFAULT,
+  removedPaths?: ReadonlySet<string>,
+): string[] {
   const visited = new Set<string>();
   const out = new Set<string>();
   const root = resolve(testFile)
     .startsWith(resolve(repoRoot))
     ? resolve(testFile)
     : resolve(repoRoot, testFile);
-  const useCache = resolve(repoRoot) === REPO_ROOT_DEFAULT;
+  const useCache = removedPaths === undefined && resolve(repoRoot) === REPO_ROOT_DEFAULT;
   if (useCache) {
     const cached = REPO_ROOT_IMPORT_CACHE.get(root);
     if (cached) return [...cached];
@@ -694,17 +715,25 @@ export function analyzeTestImports(testFile: string, repoRoot: string = REPO_ROO
     for (const spec of specs) {
       if (!spec.startsWith('.')) continue;
       const candidate = resolve(dirname(file), spec);
+      const tsAlt = candidate.endsWith('.ts') ? null : `${candidate}.ts`;
+      const indexAlt = join(candidate, 'index.ts');
+      // In opt-in mode, a removed module can still be named by a surviving importer.
+      if (removedPaths?.size) {
+        for (const path of [candidate, tsAlt, indexAlt]) {
+          if (!path) continue;
+          const rel = relative(repoRoot, path);
+          if (removedPaths.has(rel)) out.add(rel);
+        }
+      }
       if (existsSync(candidate) && statSync(candidate).isFile()) {
         queue.push(candidate);
         continue;
       }
       // Defensive fallback for extensionless or directory-style imports.
-      const tsAlt = candidate.endsWith('.ts') ? null : `${candidate}.ts`;
       if (tsAlt && existsSync(tsAlt)) {
         queue.push(tsAlt);
         continue;
       }
-      const indexAlt = join(candidate, 'index.ts');
       if (existsSync(indexAlt)) {
         queue.push(indexAlt);
       }
@@ -748,6 +777,7 @@ export type Selection = {
 
 export type SelectionOptions = {
   repoRoot?: string;
+  diffMode?: DiffMode;
   manual?: Record<string, string[]>;
   globals?: string[];
   /**
@@ -787,8 +817,11 @@ export function computeTestSelection(
   const selected: string[] = [];
   const skipped: string[] = [];
   const hits: Record<string, SelectionHit[]> = {};
+  const removedPaths = options.diffMode === 'committed+uncommitted'
+    ? new Set(changedFiles.filter(file => !existsSync(join(repoRoot, file))))
+    : undefined;
   for (const t of testFiles) {
-    const tsDeps = analyzeTestImports(t, repoRoot);
+    const tsDeps = analyzeTestImports(t, repoRoot, removedPaths);
     const manualDeps = manual[t] ?? [];
     const found: SelectionHit[] = [];
     for (const f of changedFiles) {
@@ -853,7 +886,27 @@ export function detectBaseBranch(
  * are returned so a refactored file matches touchfile globs on either
  * side. Returns [] on git failure.
  */
-export function getChangedFiles(baseBranch: string, cwd: string): string[] {
+export function getChangedFiles(baseBranch: string, cwd: string, options: { mode?: DiffMode } = {}): string[] {
+  if (options.mode === 'committed+uncommitted') {
+    const git = (args: string[]) => spawnSync('git', ['-C', cwd, ...args], {
+      stdio: 'pipe', timeout: 5000, encoding: 'utf8',
+    });
+    // One status read sees staged, unstaged and untracked paths together even
+    // when an edit moves to the index. NUL terminators preserve literal paths.
+    const status = git(['--no-optional-locks', 'status', '--porcelain=v1', '-z', '--untracked-files=all']);
+    if (status.status !== 0) return [];
+    const diff = git(['diff', '--name-status', '-z', `${baseBranch}...HEAD`, '--']);
+    if (diff.status !== 0) return [];
+
+    const paths = new Set(parseDiffNameStatus(diff.stdout, 'nul'));
+    const fields = status.stdout.split('\0');
+    for (let i = 0; i < fields.length - 1; i++) {
+      const entry = fields[i];
+      paths.add(entry.slice(3));
+      if (/[RC]/.test(entry.slice(0, 2))) paths.add(fields[++i]);
+    }
+    return [...paths].sort();
+  }
   const r = spawnSync(
     'git',
     ['-C', cwd, 'diff', '--name-status', `${baseBranch}...HEAD`],
@@ -872,8 +925,17 @@ export function getChangedFiles(baseBranch: string, cwd: string): string[] {
  *   R<percent>\told\tnew — rename (returns BOTH paths)
  *   C<percent>\told\tnew — copy   (returns BOTH paths)
  */
-export function parseDiffNameStatus(stdout: string): string[] {
+export function parseDiffNameStatus(stdout: string, format: 'lines' | 'nul' = 'lines'): string[] {
   const out: string[] = [];
+  if (format === 'nul') {
+    const fields = stdout.split('\0');
+    for (let i = 0; i < fields.length - 1;) {
+      const status = fields[i++];
+      out.push(fields[i++]);
+      if (status.startsWith('R') || status.startsWith('C')) out.push(fields[i++]);
+    }
+    return out;
+  }
   for (const raw of stdout.split('\n')) {
     if (!raw) continue;
     const parts = raw.split('\t');
