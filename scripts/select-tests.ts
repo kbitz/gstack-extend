@@ -9,6 +9,7 @@
  *     `bun test --watch foo.test.ts`, `bun test path/to/specific.test.ts`,
  *     etc. Selection only fires for the bare `bun run test` call.
  *   - EVALS_ALL=1 also bypasses selection.
+ *   - TOUCHFILES_INCLUDE_UNCOMMITTED=1 adds staged, unstaged and untracked paths.
  *   - Four safety fallbacks force run-all (logged):
  *       1. empty diff
  *       2. base branch missing
@@ -41,6 +42,8 @@ import {
   getChangedFiles,
   listTestFiles,
   packageJsonChange,
+  resolveDiffMode,
+  type DiffMode,
   type Selection,
 } from '../tests/helpers/touchfiles.ts';
 
@@ -55,6 +58,7 @@ export type SelectionReport = {
   schema: typeof REPORT_SCHEMA;
   /** `select`: the diff chose; `all`: every file runs; `argv`: the caller chose. */
   mode: 'select' | 'all' | 'argv';
+  diffMode?: DiffMode;
   reason: string;
   base: string | null;
   changed: string[];
@@ -90,21 +94,22 @@ function requestedFiles(argv: string[], testFiles: string[]): string[] | null {
 
 /** The diff selection, or why there is none. */
 function diffSelection(env: NodeJS.ProcessEnv, cwd: string, testFiles: string[]):
-  | { base: null }
-  | { base: string; changed: string[]; notes: string[]; sel: Selection } {
+  | { base: null; diffMode: DiffMode }
+  | { base: string; diffMode: DiffMode; changed: string[]; notes: string[]; sel: Selection } {
+  const diffMode = resolveDiffMode(env);
   const base = detectBaseBranch(cwd, env);
-  if (!base) return { base: null };
-  const changed = getChangedFiles(base, cwd);
+  if (!base) return { base: null, diffMode };
+  const changed = getChangedFiles(base, cwd, { mode: diffMode });
   const notes: string[] = [];
   let packageJsonVersionOnly = false;
   if (changed.includes(PACKAGE_JSON)) {
-    packageJsonVersionOnly = packageJsonChange(base, cwd) === 'version-only';
+    packageJsonVersionOnly = packageJsonChange(base, cwd, { mode: diffMode }) === 'version-only';
     notes.push(packageJsonVersionOnly
       ? `${PACKAGE_JSON}: only its version field changed, so it is not a global input`
       : `${PACKAGE_JSON}: more than its version field changed, so it is a global input`);
   }
-  const sel = computeTestSelection(changed, testFiles, { repoRoot: cwd, packageJsonVersionOnly });
-  return { base, changed, notes, sel };
+  const sel = computeTestSelection(changed, testFiles, { repoRoot: cwd, diffMode, packageJsonVersionOnly });
+  return { base, diffMode, changed, notes, sel };
 }
 
 /**
@@ -148,7 +153,7 @@ export function planWrapperAction(opts: {
     return {
       kind: 'argv', args: opts.argv, log,
       report: report({
-        mode: 'argv', reason: 'argv', base: diff.base, changed: diff.base ? diff.changed : [], notes, total,
+        mode: 'argv', reason: 'argv', base: diff.base, diffMode: diff.diffMode, changed: diff.base ? diff.changed : [], notes, total,
         ran: requested.map(file => ({ file, why: 'requested by the caller' })), skipped,
       }),
     };
@@ -161,24 +166,29 @@ export function planWrapperAction(opts: {
     return all('evals_all', 'EVALS_ALL=1 → running all tests', 'EVALS_ALL=1 requests every test');
   }
   const diff = diffSelection(opts.env, opts.cwd, testFiles);
+  const { diffMode } = diff;
+  const optIn = diffMode === 'committed+uncommitted';
+  const fallbackMode = optIn ? `; mode ${diffMode}` : '';
   if (!diff.base) {
-    return all('no-base', 'no base branch found (origin/main, origin/master, main, master) → running all', 'no base branch to diff against');
+    return all('no-base', `no base branch found (origin/main, origin/master, main, master)${fallbackMode} → running all`,
+      'no base branch to diff against', { diffMode });
   }
   const { base, changed, notes, sel } = diff;
-  const context = { base, changed, notes };
+  const context = { base, diffMode, changed, notes };
 
   if (sel.reason === 'empty-diff') {
-    return all('empty-diff', `empty diff vs ${base} → running all`, `no committed change against ${base}`, context);
+    const why = `no committed${optIn ? ' or uncommitted' : ''} change against ${base}`;
+    return all('empty-diff', `empty diff vs ${base}${fallbackMode} → running all`, why, context);
   }
   if (sel.reason.startsWith('global')) {
-    return all('global', `${sel.reason} → running all`, `global input (${sel.reason.replace(/^global: /, '')})`, context);
+    return all('global', `${sel.reason}${fallbackMode} → running all`, `global input (${sel.reason.replace(/^global: /, '')})`, context);
   }
   if (sel.reason === 'no-match-fallback') {
     const sample = changed.slice(0, 3).join(', ');
     const ellipsis = changed.length > 3 ? ', ...' : '';
     return all(
       'no-match-fallback',
-      `${changed.length} changed file(s), 0 tests matched (${sample}${ellipsis}) → running all`,
+      `${changed.length} changed file(s), 0 tests matched (${sample}${ellipsis})${fallbackMode} → running all`,
       'no test depends on the changed files, so every test runs',
       context,
     );
@@ -186,7 +196,7 @@ export function planWrapperAction(opts: {
   return {
     kind: 'select',
     selected: sel.selected,
-    log: `selected: ${sel.selected.length}/${testFiles.length}, skipped: ${sel.skipped.length}, reason: ${sel.reason}`,
+    log: `selected: ${sel.selected.length}/${testFiles.length}, skipped: ${sel.skipped.length}, reason: ${sel.reason}; mode ${diffMode}`,
     report: report({
       mode: 'select', reason: sel.reason, ...context, total,
       ran: sel.selected.map(file => ({ file, why: hitWhy(sel, file) })),
@@ -200,7 +210,10 @@ export function reportLines(r: SelectionReport): string[] {
   const lines: string[] = [];
   if (r.base) {
     const shown = r.changed.slice(0, 8).join(', ');
-    lines.push(`base ${r.base}; ${r.changed.length} changed file(s)${r.changed.length ? `: ${shown}${r.changed.length > 8 ? ', ...' : ''}` : ''}`);
+    const mode = r.diffMode ? `mode ${r.diffMode}; ` : '';
+    lines.push(`base ${r.base}; ${mode}${r.changed.length} changed file(s)${r.changed.length ? `: ${shown}${r.changed.length > 8 ? ', ...' : ''}` : ''}`);
+  } else if (r.diffMode) {
+    lines.push(`mode ${r.diffMode}`);
   }
   for (const note of r.notes) lines.push(`note: ${note}`);
   if (r.mode === 'all') {
@@ -231,7 +244,8 @@ export function writeReport(r: SelectionReport, path: string): string | null {
 }
 
 function log(msg: string): void {
-  process.stderr.write(`[select-tests] ${msg}\n`);
+  const line = msg.replace(/\r/g, '\\r').replace(/\n/g, '\\n');
+  process.stderr.write(`[select-tests] ${line}\n`);
 }
 
 /**
