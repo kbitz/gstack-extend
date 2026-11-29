@@ -94,8 +94,8 @@ Write these lines in the receipt and beside the documentation section, never
 inside it: the section stays the child's unchanged text, so its SHA-256 still
 matches.
 
-**Mechanical merge named risk receipt.** Under active `doc-audit-gap=auto`,
-keep `doc-audit-gap: active; reuse=applied` when reuse applies. Use the
+**Mechanical merge named risk receipt.** When the whole walk qualifies and
+current reuse relies on a named-risk merge, keep `doc-audit-gap: active; reuse=applied`. Use the
 `Post-audit change:` template in re-audit item 4 with `class=base-merge`,
 `owner=not-needed` and `reason=<trigger phase> named risk <failed legs>`. Beside
 the documentation section, add one line per named-risk merge in first-parent
@@ -124,6 +124,8 @@ walk order, oldest first:
 - Recheck when the trigger, HEAD, audit or fetched base changes. If the earlier
   decision is superseded, move both its merge row and named-risk line to
   evidence only and use the latest reuse decision for the status line.
+  If the whole walk declines, keep named-risk qualifications in evidence only
+  and emit no named-risk acceptance line or veto option for that walk.
 - Use the veto option that covers the current binding. When current reuse
   relies on any named-risk merge, including reuse of an accepted extra audit,
   select `accept a named risk <audit_id>`. An extra audit accepted after the

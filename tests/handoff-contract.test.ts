@@ -3965,7 +3965,7 @@ describe('(R) doc-audit-gap=auto', () => {
       ['documents unchanged', ['Reuse `S` with no question', '`REUSE`', '`post-audit: active`', '`carried-audit=<S>`', '`- documentation: not-run`']],
       ['an audited document changed', ['Pre-attempt: decline reuse and spend the remaining upstream re-audit', '`mechanical-correction` pre-attempt or on blocked/failed fallback', '`class=documented-behavior; owner=needed`', 'reuse=not-applied classify-not-applied', '`Doc-audit extra:`']],
       ['user-visible text changed', ['Decline reuse', '`class=documented-behavior; owner=needed`', 'makes a documented claim false', 'reuse=not-applied classify-not-applied']],
-      ['a base merge', ['the whole walk still has to qualify', '`class=base-merge; owner=not-needed; carried-audit=<S>`', '`doc-audit-gap: active; reuse=applied`', '`doc-audit-gap: active; reuse=not-applied <token>', 'or the mechanical merge named risk applies', 'Add `Doc-audit named risk:` for each named-risk merge.']],
+      ['a base merge', ['the whole walk still has to qualify', '`class=base-merge; owner=not-needed; carried-audit=<S>`', '`doc-audit-gap: active; reuse=applied`', '`doc-audit-gap: active; reuse=not-applied <token>', 'or the mechanical merge named risk applies', 'On reuse add `Doc-audit named risk:` per named-risk merge']],
       ['a blocked re-audit', ['reuses `S` with no question and no extra attempt', 'A non-waivable failure stops recovery', '`blocked-re-audit`', 'child-stop proof']],
       ['a failed re-audit', ['reuses `S` with no question and no extra attempt', 'A non-waivable failure stops recovery', '`failed-re-audit`', 'actual failure code']],
     ] as const) {
@@ -4019,7 +4019,7 @@ describe('(R) doc-audit-gap=auto', () => {
     expect(namedRisk).toContain('bun test --timeout 30000 tests/skill-protocols-review-and-prep.test.ts -t E16');
     expect(namedRisk).toMatch(/^doc-audit-gap: active; reuse=not-applied merge-guard-failed .+; named-risk: pr-delta-changed; evidence=\S+\/named-risk-[0-9a-f]{12}-\d+\/inputs\.txt$/m);
     expect(DOC).toContain('or upgrade Git to 2.39+ when the context names it');
-    expect(doc).toContain('Clean and named-risk reuse both record `doc-audit-gap: active; reuse=applied`. Look for a `Doc-audit named risk:` line in the full receipt or the `accept a named risk` veto option');
+    expect(doc).toContain('Clean and named-risk reuse both record `doc-audit-gap: active; reuse=applied`. Look for a `Doc-audit named risk:` line in the full receipt or the chosen `→ accept a named risk <audit_id>` veto option in H-F.');
     expect(DOC).toContain('| `Doc-audit named risk:` lines | receipt-present |');
     expect(PREP_POLICY_ROWS).toMatch(/\|[^|\n]*`Post-audit change:`[^|\n]*`Doc-audit named risk:`[^|\n]*\|[^|\n]*\| yes \| yes \| yes \|/);
   });

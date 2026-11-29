@@ -196,8 +196,8 @@
    documentation section) and append to `doc-audit-extra.txt`:
    `Doc-audit extra: action=<extra-audit|result|today>; audit=<carried audit_id> <section-sha256>|none; new-audit=<audit_id|none>; result=<accepted|blocked|invalid|refused|interrupted|none>; head=<full SHA>; reason=<one line>; evidence=<evidence locator>`
    (`audit=none` when this invocation has no accepted audit). When the value
-   continues past a gap (any `undocumented-internal` or `base-merge` line, or an
-   accepted extra audit), the receipt and the PR body carry one veto line under
+   continues past a gap (reuse relying on `undocumented-internal` or `base-merge`,
+   or an accepted extra audit), the receipt and the PR body carry one veto line under
    **Take recommended fix-scope options without asking**:
    `Auto-chosen (veto by replying on this PR): documentation audit gap (blocked recovery's owner question) → <continue on carried audit <audit_id>|extra audit <audit_id>|accept a named risk <audit_id>>`
    See **Mechanical merge named risk receipt** for named-risk recording and veto details.

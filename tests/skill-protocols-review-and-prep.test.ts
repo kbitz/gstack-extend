@@ -1181,6 +1181,7 @@ function checkDocAuditGapAutoLock(
     'Capture `.out`, `.err` and `.status` for each of `merge-base`, `before.diff`, `after.diff`, `patch-id-before`, `patch-id-after` and `merge-local-paths`.',
     'Patch-id reads only the diff\'s `.out` file. Point `evidence=` at `inputs.txt`',
     'move both its merge row and named-risk line to evidence only',
+    'If the whole walk declines, keep named-risk qualifications in evidence only and emit no named-risk acceptance line or veto option for that walk.',
     'When current reuse relies on any named-risk merge, including reuse of an accepted extra audit, select `accept a named risk <audit_id>`. An extra audit accepted after the named-risk decision supersedes it and selects `extra audit <audit_id>`.',
     '`undocumented-internal`, `base-merge`), comma-separated with no spaces.',
     'up to three entries joined by ` | `',
@@ -1206,7 +1207,7 @@ function checkDocAuditGapAutoLock(
   }
 
   // E6: every git diff and git log command guards against filtering and formatting from config.
-  const gitDiffLogCmds = [...under.matchAll(/`git (?:-c \S+ )*(?:diff|log)\b[^`]+`/g)].map((m) => m[0]!);
+  const gitDiffLogCmds = [...under.matchAll(/`(?:GIT_DIFF_OPTS= )?git (?:-c \S+ )*(?:diff|log)\b[^`]+`/g)].map((m) => m[0]!);
   if (gitDiffLogCmds.length < 7) {
     violations.push(`expected at least 7 git diff/log commands in paragraph group, got ${gitDiffLogCmds.length}`);
   }
@@ -2527,15 +2528,15 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
         baseDiff: pick(/`(git diff [^`]+ <merge>\^1\.\.\.<merge>\^2)`/, 'baseDiff'),
         prDiff: pick(/`(git diff [^`]+ <fetched base tip>\.\.\.HEAD)`/, 'prDiff'),
         mergeBase: pick(/`(git merge-base --all <merge>\^1 <merge>\^2)`/, 'mergeBase'),
-        deltaDiff: pick(/`(git (?:-c \S+ )*diff [^`]+ <old> <new>)`/, 'deltaDiff'),
+        deltaDiff: pick(/`((?:GIT_DIFF_OPTS= )?git (?:-c \S+ )*diff [^`]+ <old> <new>)`/, 'deltaDiff'),
         patchId: pick(/`(git patch-id(?: [^`]+)?)`/, 'patchId'),
       };
     }
 
-    const git = (cwd: string, args: string[], allowFail = false, input?: string) => {
+    const git = (cwd: string, args: string[], allowFail = false, input?: string, diffOpts?: string) => {
       const r = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], {
         cwd,
-        env: GIT_ENV,
+        env: diffOpts === undefined ? GIT_ENV : { ...GIT_ENV, GIT_DIFF_OPTS: diffOpts },
         encoding: 'utf8',
         timeout: 15_000,
         input,
@@ -2544,9 +2545,10 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
       return r;
     };
 
-    const runCmd = (cwd: string, cmdLine: string, input?: string) => {
-      const args = cmdLine.replace(/^git\s+/, '').split(/\s+/);
-      return git(cwd, args, true, input);
+    const runCmd = (cwd: string, cmdLine: string, input?: string, diffOpts?: string) => {
+      const args = cmdLine.replace(/^(?:GIT_DIFF_OPTS= )?git\s+/, '').split(/\s+/);
+      const effectiveDiffOpts = cmdLine.startsWith('GIT_DIFF_OPTS= ') ? '' : diffOpts;
+      return git(cwd, args, true, input, effectiveDiffOpts);
     };
 
     const splitNul = (out: string): string[] => out.split('\0').filter(Boolean);
@@ -2578,7 +2580,7 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
     function evalMerge(
       cwd: string,
       cmds: ReturnType<typeof extractMergeCommands>,
-      opts: { s: string; merge: string; baseTip: string; contracts?: string[]; projectSpec?: string },
+      opts: { s: string; merge: string; baseTip: string; contracts?: string[]; projectSpec?: string; diffOpts?: string },
     ) {
       const walkHead = runCmd(cwd, cmds.walkHead);
       expect(walkHead.status).toBe(0);
@@ -2645,10 +2647,11 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
 
       const before = cmds.deltaDiff.replace('<old>', bases[0]!).replace('<new>', `${opts.merge}^1`);
       const after = cmds.deltaDiff.replace('<old>', `${opts.merge}^2`).replace('<new>', opts.merge);
-      const beforeDiff = runCmd(cwd, before);
+      const runDelta = (command: string) => runCmd(cwd, command, undefined, opts.diffOpts);
+      const beforeDiff = runDelta(before);
       if (beforeDiff.status !== 0) return { outcome: 'command-failed' as const, detail: 'before.diff' };
       if (beforeDiff.stdout === '') return decline(namedRiskContext('empty-delta'));
-      const afterDiff = runCmd(cwd, after);
+      const afterDiff = runDelta(after);
       if (afterDiff.status !== 0) return { outcome: 'command-failed' as const, detail: 'after.diff' };
       if (afterDiff.stdout === '') return decline(namedRiskContext('pr-delta-changed'));
 
@@ -2668,7 +2671,7 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
       }
       if (beforeId.stdout !== afterId.stdout) return decline(namedRiskContext('pr-delta-changed'));
 
-      const mergeLocalDiff = runCmd(cwd, before.replace(` ${bases[0]} `, ` --name-only -z ${bases[0]} `));
+      const mergeLocalDiff = runDelta(before.replace(` ${bases[0]} `, ` --name-only -z ${bases[0]} `));
       if (mergeLocalDiff.status !== 0) return { outcome: 'command-failed' as const, detail: 'merge-local paths' };
       const spec = [...basePaths, ...prPaths, ...splitNul(mergeLocalDiff.stdout)].find((path) => isSpec(path, opts.projectSpec));
       if (spec) return decline(namedRiskContext('spec-path ', spec));
@@ -2731,6 +2734,35 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
       );
       return { cwd, opts };
     }
+
+    // Value: protects=the documented patch comparison is independent of Git context and hunk alignment settings; fails_when=removing either pin carries a changed PR delta; why_new=Track 108A review reproduced both settings changing the verdict; seam=E16 extracted delta command
+    test.each(['GIT_DIFF_OPTS=', '--indent-heuristic'])('E16 refuses a changed PR delta with ambient %s overridden', (pin) => {
+      const cmds = extractMergeCommands(postAuditRaw);
+      const changedDelta = { outcome: 'merge-guard-failed', context: 'named-risk: pr-delta-changed' };
+      const carried = { outcome: 'base-merge', namedRisk: { guard: ['overlap'] } };
+
+      let fixture;
+      if (pin === 'GIT_DIFF_OPTS=') {
+        const { cwd, opts } = sharedEdits(1, 3);
+        fixture = { cwd, opts: { ...opts, diffOpts: '--unified=0' } };
+      } else {
+        const cwd = initRepo();
+        const shared = 'src/shared.ts';
+        put(cwd, shared, '\n\n  beta\n    alpha\nend\n');
+        commit(cwd, 'prepare repeated indented lines');
+        const opts = lateMerge(cwd,
+          () => put(cwd, shared, '\n\n  beta\n    alpha\n  beta\n    alpha\nend\n'),
+          () => put(cwd, shared, 'base revised\n\n  beta\n    alpha\nend\n'),
+        );
+        git(cwd, ['config', 'diff.indentHeuristic', 'false']);
+        fixture = { cwd, opts };
+      }
+
+      const { cwd, opts } = fixture;
+      expect(evalMerge(cwd, cmds, opts)).toMatchObject(changedDelta);
+      const mutated = extractMergeCommands(postAuditRaw.replace(cmds.deltaDiff, cmds.deltaDiff.replace(`${pin} `, '')));
+      expect(evalMerge(cwd, mutated, opts)).toMatchObject(carried);
+    });
 
     // Value: protects=the committed-only reuse check sees pending submodule content even with diff.ignoreSubmodules=all; fails_when=the status command hides the pending submodule; why_new=Track 91A review found the clean-tree command missed this configuration; seam=skills/review-and-prep.md
     test('the skill clean-tree command sees pending submodule content', () => {
