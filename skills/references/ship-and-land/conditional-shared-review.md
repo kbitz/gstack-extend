@@ -12,10 +12,9 @@ confirm every reader/writer is terminal before edits, then deduplicate/synthesiz
 once. Pass these overrides and the project's Shell Rules to every subagent.
 Record each reader in `voices.jsonl` as `/review-and-prep`'s evidence rules
 describe (Reviewer join file in `docs/telemetry.md`): local only, never in a
-receipt or the PR body. Use a unique branch/invocation subdirectory under an
-existing `<state-root>/projects/<slug>/ship-and-land/`, otherwise
-`~/scratch/ship-and-land/`. `<state-root>` is `${GSTACK_STATE_ROOT:-${GSTACK_HOME:-$HOME/.gstack}}` (empty counts as unset); a set absolute root counts as existing and is created, a relative one never does. A
-failed required reader still needs coverage; a peer's output is not its substitute.
+receipt or the PR body. Record readers in this invocation's directory under the
+supplementary location in **3. Execute ship and verify its final changes** in
+the core. A failed required reader still needs coverage; a peer's output is not its substitute.
 Re-dispatch only that reader once on the same frozen snapshot, keeping completed
 peers' outputs; if it fails again, record incomplete coverage and ask the user.
 

@@ -2,8 +2,8 @@
 
 ## From Test evidence
 
-For a new declared-runner run, use `/review-and-prep`'s **Pregate and test lanes**
-procedure: prepare every declared JS package's missing dependencies with its
+For a new declared-runner run, follow **Pregate and test lanes.** in
+`/review-and-prep`'s **Prove /ship's release gates on this head**: prepare every declared JS package's missing dependencies with its
 documented frozen-lockfile install, inspect lifecycle scripts under the same
 repository-command authorization, require ignored install outputs, and retain
 the install commands and exits. Then run `gstack-evidence run --label tests --

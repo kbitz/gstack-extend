@@ -32,6 +32,10 @@ Run the start command above exactly as written, with no `cd`, expansion, absolut
 
 If the shell cannot run `~/.gstack-extend/bin/preamble` (exit 127 or 126), tell the user: `PREAMBLE_MISSING: gstack-extend's start command ~/.gstack-extend/bin/preamble is missing or not executable: this install predates it, or setup has not run since the checkout was updated. Fix: in your gstack-extend checkout (README: Installation), run ./setup --host auto, then start this skill again. See docs/installation.md#start-command.` If the command exits 2 with stderr starting `preamble: PREAMBLE_USAGE:`, tell the user: `PREAMBLE_ARGS: gstack-extend's start command rejected this skill's arguments, most likely because the installed command is older than this skill text. Fix: first rerun the skill's start line exactly as written; if it is rejected again, in your gstack-extend checkout (README: Installation), run ./setup --host auto, then start this skill again. See docs/installation.md#start-command.` On any other non-zero exit (or exit 2 without that stderr prefix), relay stderr verbatim, then tell the user: `PREAMBLE_FAILED: gstack-extend's start command failed unexpectedly. Fix: in your gstack-extend checkout (README: Installation), run ./setup --host auto, then start this skill again; if it fails again, report the output of bash -x ~/.gstack-extend/bin/preamble ship-and-land. See docs/installation.md#start-command.` On any of these three start-command failures, every skill except plan-track relays the applicable message and stops without Telemetry finish; plan-track relays the message once in its final message, skips Telemetry finish for this run, and continues.
 
+In this skill, `<extend-root>` is the path on the preamble's `EXTEND_ROOT:` line; when no `EXTEND_ROOT:` line was printed, every `<extend-root>` helper or document counts as missing.
+
+`<state-root>` is `${GSTACK_STATE_ROOT:-${GSTACK_HOME:-$HOME/.gstack}}` (empty counts as unset); a set absolute root counts as existing and is created, a relative one never does.
+
 If output shows `UPGRADE_AVAILABLE <old> <new>`: follow the **Inline upgrade flow** below.
 If `JUST_UPGRADED <from> <to>`: tell user "Running gstack-extend v{to} (just updated!)" and continue.
 
@@ -130,12 +134,12 @@ opaque session ID this invocation's start printed (`GE_TELEMETRY: session=…`)
 solely as the `session_id` of `metrics` calls in this invocation. Never replay
 or alter a legacy start/finish call, never use an ID from another invocation,
 and never start a new legacy run to feed metrics. If the ID is unavailable,
-metrics capture is unavailable; continue the workflow. Full contract:
-[docs/telemetry.md](https://github.com/kbitz/gstack-extend/blob/main/docs/telemetry.md#workflow-metrics).
+metrics capture is unavailable; continue the workflow. See
+[docs/telemetry.md#workflow-metrics](https://github.com/kbitz/gstack-extend/blob/main/docs/telemetry.md#workflow-metrics).
 
-Metrics capture is optional and never changes reuse, review, Greptile, ship/land readiness, or merge approval. If this reference cannot be read, set `GX_CAPTURE=0`, skip metrics wrappers, continue the workflow, and record `Workflow metrics (local, optional): capture=partial (reference-unavailable).` in receipts.
+Metrics capture is optional. It never changes reuse, review, Greptile, ship or land readiness, merge approval, or any outward action, and never delays the fresh checks before an action. Put any metrics line before the readiness report's final merge decision. If this reference cannot be read, set `GX_CAPTURE=0`, skip metrics wrappers, continue the workflow, and record `Workflow metrics (local, optional): capture=partial (reference-unavailable).` in receipts.
 
-Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-workflow-metrics --expect b04fbb875b2f1ad4` before the workflow metrics run `begin` when this invocation retained a telemetry session ID.
+Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-workflow-metrics --expect 47151b67652eea48` before the workflow metrics run `begin` when this invocation retained a telemetry session ID.
 
 - Once, before other metrics: `begin` with `kind:"run"`, `phase:"run"`, a fresh
   run `step_id` (retain it as `GX_RUN`), `parent_step_id:null`, and `context`
@@ -218,9 +222,7 @@ Step 1 rule before ship opens the PR; if any is pending, hand off to
 PR. A closed bound PR needs the user's explicit decision before ship opens a
 replacement, which never inherits another PR's receipts or Greptile status. An
 already-merged PR goes straight to Step 4's resumption rules, before the branch
-checks below. For an open PR, run Step 4's auto-merge/queue readback now,
-before any mutation: an active request blocks the whole workflow until the user
-disables or dequeues it.
+checks below. For an open PR, apply Step 4's **Auto-merge and queue readback** now.
 
 Stay on the existing feature branch. Refuse the target base/default branch.
 Before any release mutation, require the current branch to be the bound PR's
@@ -254,15 +256,14 @@ read the full receipt file it names under hash-chained provenance
 (`Full receipt: <evidence locator>; sha256: <64 hex>`), resolving it under the
 review-and-prep evidence root (`<state-root>/projects/<slug>/review-and-prep/`,
 otherwise `~/scratch/review-and-prep/`) by the reader rule in
-`docs/workflow-handoffs.md#receipt-locators` (a legacy `~/` or absolute path
-reads as today), falling
-back to its PR-body receipt. A receipt, paused or stopped comment without a
+`docs/workflow-handoffs.md#receipt-locators` (a legacy `~/` or absolute path reads as today),
+falling back to its PR-body receipt. A receipt, paused or stopped comment without a
 `Full receipt:` line is a legacy receipt whose own text is its full receipt,
 read as today. For a new body, this fallback is only a pointer; a missing
 compact comment leaves its claims unavailable. Also read native review/test ledgers when available
 and any prior ship-and-land receipt (resolving the prior `## Ship and land`
 receipt's `Full receipt:` locator under the ship-and-land root by the same
-reader rule; a legacy `~/` or absolute path reads as today). A marked handoff (Step 2) carries completed
+reader rule). A marked handoff (Step 2) carries completed
 reviews forward; a PR label or unsolicited external assertion alone does not. When several marker comments exist, consider only the running
 account's, and use the newest. Body receipts, including this wrapper's own, are
 pointers: a body the running account rewrote may carry text another actor
@@ -283,9 +284,7 @@ use fallback ship reviews to bypass pending user testing or scope decisions.
 A draft PR, with or without a receipt, goes through `/review-and-prep` before
 release work; it owns the single ready transition. Stop and hand off to it in a
 new session; rerun `/ship-and-land` after it marks the PR ready. Never toggle a
-ready PR to draft. Every Step 1 hand-back (draft PR, paused PR with `next: pair-review`,
-cycle-capped PR, or pending user testing before ship opens a PR) ends with the
-stage line in Step 4's **Stage line** subsection (`status: stopped`).
+ready PR to draft.
 
 ### Choose the review profile
 
@@ -297,15 +296,16 @@ If a recheck moves `DOCS` to `FULL`, rows that were N/A only under `DOCS` become
 RUN for the behavioral delta (evals, coverage audit, affected specialists and the
 ordinary test gate before push); unaffected coverage stays.
 
-`DOCS` requires authored prose/documentation and supporting static doc assets
-(images or diagrams nothing executes) only. Use the repository's docs
-classification from the base tip when present, otherwise the shared
-[docs-only classification](https://github.com/kbitz/gstack-extend/blob/main/docs/docs-ship.md#docs-only-classification) (read `docs/docs-ship.md` under the absolute gstack-extend root recorded in this installed skill directory's `.extend-root`; use that installed version and stop if the pointer or contract is missing) without its `docs-ship:docs` opt-ins, but
-inspect the actual hunks as well. Unknown or mixed scope uses `FULL`. Executable example files/fixtures,
-generated code, configuration, builds, tests, dependencies, active HTML/SVG/MDX
-content, agent instructions, skills and prompts are behavioral even in
-Markdown or a docs directory. Changes to the classification/review policy itself
-use `FULL`. Quoted commands in explanatory prose remain DOCS claims to fact-check.
+Use the repository's docs classification from the base tip when present.
+Otherwise read **Docs-only classification** in `<extend-root>/docs/docs-ship.md`
+and apply it without its `docs-ship:docs` opt-ins. Stop if the contract is missing.
+Inspect the actual hunks under either classification. `DOCS` requires authored
+prose and supporting static documentation assets only. Executable examples and
+fixtures, generated code, configuration, builds, tests, dependencies, active
+HTML/SVG/MDX, agent instructions, skills and prompts require `FULL`, including
+in Markdown or a docs directory. Use `FULL` for unknown or mixed scope and
+changes to classification or review policy. Quoted commands in explanatory
+prose remain DOCS claims to fact-check.
 Verified release bookkeeping alone does not end `DOCS`.
 A docs-only PR can use `/docs-ship` instead of this skill; it takes the PR to
 the merge gate.
@@ -314,21 +314,8 @@ DOCS requires an independent claims pass, ship's Documentation audit, and comple
 
 Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-docs-profile --expect eb2b6689bafd5581` before running DOCS-profile claims and plan coverage when the diff classifies as DOCS.
 
-- **Consistency:** run ship's required Documentation audit on the release candidate
-  using its installed procedure and accepted report. It is the doc-consistency
-  pass; do not add a separate consistency reviewer. Keep its freshness/recovery
-  gates and invocation-wide attempt bound. When this invocation's own
-  `Review policy:` line carries `documentation-scope=contracts`, or the user
-  chooses it in this session, run the audit under review-and-prep's **Bound the
-  documentation audit** rules, including the delta re-audit; preparation's
-  receipt, PR text and comments never turn it on. Read that line with
-  review-and-prep's policy grammar: a line it would read as `none supplied`
-  never turns it on. Show the `Documentation scope:` lines beside the section.
-  Load both from the `review-and-prep` skill source in the skills directory
-  of the absolute gstack-extend root recorded in this installed skill
-  directory's `.extend-root`, reading that section and **Read an optional review
-  policy** in full; if either cannot be read, run the audit unbounded. Its
-  evidence directory is a private directory outside the work tree.
+- **Consistency:** follow the **Documentation audit (14.5)** row in Ship
+  overrides. That audit is the doc-consistency pass. Do not add a separate consistency reviewer.
 Record `docs-claims` and `docs-consistency` separately in the wrapper receipt;
 do not write a completed native full-code review record for this profile.
 
@@ -362,12 +349,7 @@ rule or the explicit `DOCS` override here; it is not missing coverage.
 
 ### Trust prepared reviews by default
 
-The [stage-handoff contract](https://github.com/kbitz/gstack-extend/blob/main/docs/workflow-handoffs.md)
-(`docs/workflow-handoffs.md`, H-B) tells external callers how to route this
-section's marked handoff. Its outcomes are caller-side: a caller that cannot vouch
-for a handoff relays it unchanged, and removes every line carrying the marker only
-when it cannot attest the text came from the user. This section stays normative for what a
-relayed marked handoff lets this skill reuse; the contract never overrides it.
+H-B in gstack-extend's `docs/workflow-handoffs.md` governs caller routing. This section governs reuse.
 
 Enable this path only when the current user supplies a copyable preparation
 prompt (a marked handoff) containing `Review handoff: review-and-prep/v1; review: COMPLETE;`
@@ -463,9 +445,9 @@ after the prepared head, incomplete or stale gate evidence, or a handoff that
 does not bind decide reuse by the existing rules, and the `FULL` path runs
 whatever those rules leave invalid.
 
-Settle every reuse decision before Step 12. Ship never edits code, tests or docs on this path. A non-release finding stops and hands back to `/review-and-prep` (`next: review-and-prep; status: stopped`). Restore only verified unpushed release writes. Preserve published commits.
+Settle every reuse decision and check-only run before Step 12. Ship never edits code, tests or docs on this path. A non-release finding stops and hands back to `/review-and-prep` (`next: review-and-prep; status: stopped`). Restore only verified unpushed release writes. Preserve published commits.
 
-Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-release-only --expect 4d189366a31bd42b` before executing ship stages on the release-only path after all release-only preconditions pass.
+Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-release-only --expect 1dd7966d32329252` before executing ship stages on the release-only path after all release-only preconditions pass.
 
 ```text
 /ship-and-land stopped on the release-only path; it made no change for this finding.
@@ -597,10 +579,10 @@ specified here; retain every other substantive gate.
 | Scope Drift Detection (8.2) | Reuse only an explicit scope reconciliation for this diff and approved scope; otherwise run it. |
 | Pre-Landing Review, design, specialists, Red Team, synthesis (9) | DOCS runs/reuses this invocation's single claims pass, with code/design specialists and separate Red Team N/A. FULL reuses a marked handoff's completed review (see Trust prepared reviews), otherwise equivalent stages or the direct user's prior-review choice, then runs missing passes using the shared rules below. A core-only review cannot stand in for specialists. Write a completed native `review` record only for a full pass from its own start token on this content; a partial rerun records `completed:false`, and reused stages stay in the receipt. A validated stage table (applicable coverage, prior plus delta results, or explicitly attested rows, converged with no unresolved blocking findings) satisfies ship's Step 9 continue gate and Step 11 completion gate; native records keep their honest state. Exploratory QA smoke is N/A under DOCS by its installed nonbehavioral rule; FULL delta rechecks rerun affected required probes. |
 | Greptile triage (10) | Follow the policy below; reuse settled dispositions and process only new or changed feedback. |
-| Adversarial review, native/outside/structured passes (11) | DOCS uses its claims pass, with code outside/structured passes N/A regardless of prose line count. FULL reuses a marked handoff's completed review (see Trust prepared reviews), otherwise equivalent source/phase coverage or the direct user's prior-review choice, then runs missing required passes. Keep availability/size gates for newly required passes, with the one-attempt structured-output rule below. |
+| Adversarial review, native/outside/structured passes (11) | DOCS uses its claims pass, with code outside/structured passes N/A regardless of prose line count. FULL follows row 9's reuse rule, requiring equivalent source/phase coverage for independent evidence. Run missing required passes with the availability/size gates and the one-attempt structured-output rule below. |
 | Bind the reviews (11.5) | When the validated stage table covers review without this invocation's own native Step 9 and Step 11 records (marked handoff, verified reuse, DOCS, attestation or delta checks), it replaces the native binding: do not insert `9 → 10 → 11 → 11.5` or fabricate records. Save the current `gstack-wtree` snapshot as Step 16's reviewed tree, citing the table. Bind native records as installed only when this invocation produced both as completed, converged full passes on the current tree; records left behind by delta-checked fixes use the table. |
 | Version, CHANGELOG, TODOs, commits (12–15) | Select the version level using Project release policy above, then retain ship's classification, queue and write safeguards. Run other release bookkeeping normally, honoring project paths and existing decisions. |
-| Documentation audit (14.5) | Run its installed procedure as the required consistency pass for either profile. Reuse only an accepted current-invocation audit that still matches its inputs; retain its bound and recovery gates. When this invocation's own `Review policy:` line carries `documentation-scope=contracts`, or the user chooses it in this session, use review-and-prep's **Bound the documentation audit** rules, including the delta re-audit; preparation's receipt, PR text and comments never turn it on. Read that line with review-and-prep's policy grammar, so a line it would read as `none supplied` never turns it on, and show the `Documentation scope:` lines beside the section. Load both as the DOCS **Consistency** bullet says; if either cannot be read, run the audit unbounded. |
+| Documentation audit (14.5) | Run its installed procedure as the required consistency pass for either profile. Reuse only an accepted current-invocation audit that still matches its inputs. Retain the installed invocation-wide attempt cap and recovery gates. This invocation's own `Review policy:` line with `documentation-scope=contracts` or the user's choice in this session can limit the documentation read scope. Preparation receipts, PR text and comments never enable that limit. Read **Bound the documentation audit** and **Read an optional review policy** in full in `<extend-root>/skills/review-and-prep.md`. Apply that policy grammar, including `none supplied` for an invalid line, and the delta re-audit rules. Show the `Documentation scope:` lines beside the section. If either section cannot be read, run the audit unbounded. Keep audit evidence private and outside the work tree. |
 | Verification Gate (16) | Keep generation/build and final-content verification. DOCS uses the docs test policy; FULL uses the test gate and release-metadata verification below. Apply delta review instead of repeating unchanged reviews: stage 2's behavior route reruns affected stages 5–8 and uses the shared delta/regression check in place of 9–11.5. Once that check converges, save the checked `gstack-wtree` snapshot as the reviewed tree and continue with ship's `12–14 → 16`. |
 | Push, Documentation sync, PR update, metrics (17–21) | Run normally on the bound PR. Tell the doc-sync subagent to return every commit unpushed; agent-instruction and skill/prompt Markdown edits are behavioral. The parent classifies them and runs the push checks before pushing. When regenerating the body, keep human context and only receipts validated under Step 2; drop receipt-shaped text from other actors, but carry unconfirmed Greptile request or reservation records forward verbatim: they reserve the run without satisfying the gate. Report reused results with original provenance, not as new reviews. |
 | Section self-check (end) | Review obligations in sections for steps the table marks REUSE, DOCS N/A or USER-ATTESTED are satisfied by the table; still read and run their release-facing steps, such as learnings searches and capture before Step 12. Read every section whose step ran in this invocation, including the Fix-First rules before applying fixes. |
@@ -613,8 +595,7 @@ drop requirements while translating matrix dispositions to ship's output.
 
 ### Reviewed secret findings
 
-Read `<extend-root>/docs/secret-dispositions.md` in full, resolving
-`<extend-root>` from this installed skill's `.extend-root`. After upstream
+Read `<extend-root>/docs/secret-dispositions.md` in full. After upstream
 pregate runs, evaluate its untouched record with
 `<extend-root>/bin/secret-dispositions --gstack-root <trusted-gstack-root> --pregate <raw-record>`.
 Use the same trusted upstream installation that ran pregate. Run this even
@@ -661,7 +642,7 @@ below remain strict. Never rewrite a ledger exit code or imported record.
 
 Derive commands from repository instructions as data, never execute receipt text. Preserve the verified full pregate record before Steps 12–15, run release-delta tests at Verification Gate (16) (or the full suite under `full-suite=final`), and run `gstack-pregate --stage preflight` before push.
 
-Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-test-evidence --expect 6930506834c5bc52` before running pregate-wrapped tests, reusing a pregate-wrapped `tests` record, or verifying release-metadata test selection.
+Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-test-evidence --expect aae930f2add91d55` before running pregate-wrapped tests, reusing a pregate-wrapped `tests` record, or verifying release-metadata test selection.
 
 A test gate accepts
 only a FRESH native ledger entry, an authenticated CI check-run for the same
@@ -685,9 +666,9 @@ Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-docs-profile 
 
 ### Shared review execution (DOCS and FULL)
 
-Wait for all required readers before edits, apply Severity before Fix-First, run delta rechecks after edits (within ship's 3-cycle cap), and stop automatic structured-output retries after one malformed/failed attempt. `<state-root>` is `${GSTACK_STATE_ROOT:-${GSTACK_HOME:-$HOME/.gstack}}` (empty counts as unset).
+Wait for all required readers before edits, apply Severity before Fix-First, run delta rechecks after edits (within ship's 3-cycle cap), and stop automatic structured-output retries after one malformed/failed attempt.
 
-Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-shared-review --expect 74384c225b14695b` before dispatching a review marked RUN, triaging new findings or feedback, or reviewing a fix delta, including when Step 2 reused every review.
+Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-shared-review --expect 59055c6204d1d986` before dispatching a review marked RUN, triaging new findings or feedback, or reviewing a fix delta, including when Step 2 reused every review.
 
 ### Greptile and new feedback
 
@@ -697,14 +678,11 @@ arriving from the base makes Greptile applicable despite a handoff's skip, while
 release bookkeeping alone (VERSION, CHANGELOG, version-only manifest and lockfile edits) does
 not end a docs-only classification. When skipped, do not discover, trigger,
 fetch, poll, or reply to Greptile.
-Use Step 1's source-branch configuration contract and Step 4's configuration
-repair procedure from review-and-prep for automatic-trigger checks. A valid
-supported source-branch `"autoReview": []` disables automatic review without
-requiring the base branch to match. Reuse recorded approval for the exact
-repair; do not research valid settings again or ask a second marker-change
-question. When a repair is needed, show the concrete rename/consolidation and
-preserved settings before asking; never create `greptile.json` beside an
-existing `.greptile.json` or silently discard its labels.
+For automatic triggers, use review-and-prep's Step 1 source-branch configuration
+contract and **Configuration repair** in Step 4. Reuse recorded approval for the
+exact repair without repeating research or the marker-change question. Show
+the concrete repair and preserved settings before asking. Never create
+`greptile.json` beside an existing `.greptile.json` or silently discard its labels.
 Always check authorized human blocking reviews separately. List each
 `Auto-chosen (veto by replying on this PR):` line from the corroborated
 review-and-prep receipt in land's readiness report, before merge approval. A
@@ -720,7 +698,7 @@ the wait. A known queued/running or failed run is not that fallback.
 
 When Greptile applies, hold landing until its one review completed with findings resolved, or the qualifying no-response fallback or acknowledged exclusion is verified. Never make a ready PR draft to trigger review. Before every push, check applicable automatic triggers against the one-run allowance. If a push would start a second run, stop before it and ask the user how to resolve that trigger.
 
-Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-greptile-feedback --expect 073ea65ac2698971` before triggering, monitoring, triaging Greptile feedback, or checking the landing gate when Greptile applies.
+Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-greptile-feedback --expect 9601ac9450b020a0` before triggering, monitoring, triaging Greptile feedback, or checking the landing gate when Greptile applies.
 
 ## 3. Execute ship and verify its final changes
 
@@ -746,7 +724,7 @@ ordinary test invalidation (including docs/TODO inputs consumed by the lane).
 
 ### Commit without co-author trailers
 
-Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-greptile-feedback --expect 073ea65ac2698971` before checking automatic review settings for each push when Greptile applies.
+Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-greptile-feedback --expect 9601ac9450b020a0` before checking automatic review settings for each push when Greptile applies.
 
 Drop the `Co-Authored-By` line from ship's commit template. Some hosts' commit
 wrappers append a trailer anyway; Cursor adds `Co-authored-by: Cursor`, even on
@@ -853,28 +831,28 @@ in this file; execute every other landing step as installed:
   stops at the merge gate, apply First-run setup when stopping at the merge
   gate below instead: detection runs read-only and an unconfirmed setup is
   recorded, not confirmed.
-- **No deploy target (deployment facts, deploy route and verdict):** classify
-  the bound checkout's `## Deploy Configuration` with the read-only check in
-  Projects with no deploy target below whenever deployment facts are gathered.
-  `NO_DEPLOY` is the explicit no-deploy confirmation land's verdicts already
-  accept. Anything else keeps land's steps exactly as installed.
+- **No deploy target (deployment facts, deploy route and verdict):** apply
+  **Projects with no deploy target** below.
 
 None of these adapters accepts a generic `prepared`/`ship succeeded` claim (the review
 adapter also accepts a marked handoff or the explicit prior-review choice; the test
 adapter accepts only Step 2's test gate), missing required coverage under the
 selected profile, or implementation changes labeled as release bookkeeping.
 Refresh evidence after CI waits and immediately before merge approval, then
-recheck for new blocking feedback just before the merge command. Re-read
-`autoMergeRequest` and `mergeQueueEntry` after every push and on each CI or
-approval wait. If either is active before the user approves that exact head
-in this session, stop and ask the user to disable or dequeue it before
-continuing. A merge from that armed request before this session's approval
-is an approval bypass, not a successful landing. A changed
-head, retargeted base, scope, test input, or newly actionable review invalidates
-affected rows and voids any approval; it returns through ship before landing.
-Whenever an approval is voided, or the user declines, while an auto-merge
-request or queue entry is armed, report it and ask the user to disable or
-dequeue it; keep checking for blocking feedback while land waits on its request.
+recheck for new blocking feedback just before the merge command and while land
+waits on its request. A changed head, retargeted base, scope, test input, or
+newly actionable review invalidates affected rows and voids any approval.
+Return through ship before landing.
+
+**Auto-merge and queue readback.** Read `autoMergeRequest` and `mergeQueueEntry`
+through GraphQL at invocation start before any mutation, before and after
+every push, and on each CI or approval wait, whoever enabled them. An unknown
+readback blocks. An active request blocks at start, before a push, and before
+the user approves the exact head in this session. Stop and ask the user to
+disable or dequeue it before continuing. Report a merge from the armed request
+before that approval as a blocking approval bypass. When approval is voided or declined
+while a request is armed, report it and ask the user to disable or dequeue it.
+
 A moved base tip follows Step 3's rule. If upstream readiness requirements are
 no longer equivalent to these mappings, run the new requirements normally.
 Where upstream STOP guidance sends the user to standalone `/ship`, `/review`,
@@ -889,21 +867,27 @@ session that cannot take the user's answer must still reach the readiness
 report; it must never manufacture the confirmation instead. The stop happens
 before any merge, so nothing can merge or deploy on an unconfirmed setup.
 
-On `FIRST_RUN` or `CONFIG_CHANGED`, record `first-run setup unconfirmed (<token>): the landing run confirms it` without writing the fingerprint. No token, or the detection itself failed: unknown state, not `FIRST_RUN`. Stop with that blocker. Never guess a token or read a broken check as unconfirmed setup.
+On `FIRST_RUN` or `CONFIG_CHANGED`, record `first-run setup unconfirmed (<token>): the landing run confirms it` without writing the fingerprint, then continue to the merge gate. No token, or the detection itself failed: unknown state, not `FIRST_RUN`. Stop with that blocker. Never guess a token or read a broken check as unconfirmed setup.
 
-Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-land-adapters --expect 307056659e4bf93b` before running Step 1.5 read-only detection when stopping at the merge gate (`--no-land` or direct stop request).
+Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-land-adapters --expect 657bb3ed521a632d` before running Step 1.5 read-only detection when stopping at the merge gate (`--no-land` or direct stop request).
 
 ### Projects with no deploy target
 
-A project can record that it does not deploy: a `## Deploy Configuration`
-section in the bound checkout's CLAUDE.md whose deploy fields are all `none`,
-as `/setup-deploy` writes for a project with no deploy target. That recorded
-configuration is the user's explicit no-deploy confirmation. Land must not
-re-ask it after merge as a production-URL question.
+Whenever gathering deployment facts, classify the bound checkout's
+`## Deploy Configuration` with the read-only check in the reference below.
+`NOT_NO_DEPLOY` keeps land's installed procedure. `NO_DEPLOY` records the
+user's explicit confirmation of no deploy target. When current deployment
+facts support it and the caller provided no verification URL,
+record the no-deploy target before approval. Omit the promise of a later production URL
+question. Landing runs still complete Step 1.5's first-run confirmation and
+follow every pre-merge gate, including merge approval and queue handling.
 
-`NO_DEPLOY` requires `## Deploy Configuration` with `Platform: none` and every deploy field `none`; still run post-merge deploy detection, and finish `MERGED — NO DEPLOY NEEDED` (`NOT_NEEDED`) only when no deployment is observed or expected.
+Still run land's post-merge deploy detection. After successful detection with
+no observed or expected deployment and no explicit verification URL, skip the
+production-route question, staging offer, deploy wait and canary. Finish with
+`MERGED — NO DEPLOY NEEDED` (`NOT_NEEDED`) as a verified no-deploy outcome.
 
-Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-land-adapters --expect 307056659e4bf93b` before classifying `## Deploy Configuration` or applying the `NO_DEPLOY` landing adapter.
+Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-land-adapters --expect 657bb3ed521a632d` before classifying `## Deploy Configuration` or applying the `NO_DEPLOY` landing adapter.
 
 On every path, when land reaches its readiness report and merge-approval gate,
 record the measured wall time from invocation start in the PR's `Ship and land`
@@ -914,8 +898,8 @@ in the same receipt update.
 
 **Stop at the merge gate on request.** When the caller passed `--no-land`, or
 directly asked to stop before landing, run land-and-deploy with these adapters
-— Step 1.5 read-only, never confirmed — through its readiness report, then
-stop where it would ask for merge approval.
+through its readiness report, then stop where it would ask for merge approval.
+Use the merge-gate mode in **First-run setup (Step 1.5)** above.
 Do not merge, enqueue, or enable auto-merge. Do not ask land's no-CI,
 check-exclusion or merge-approval questions: this run cannot act on the
 answers. Run telemetry finish (`--outcome success` at the gate, `error` with a
@@ -925,7 +909,7 @@ plain text, not AskUserQuestion: its answer belongs to the next run.
 
 With a blocker, name each blocker and its repair instead of offering to land. A merge-gate stop that names blockers prints `status: blocked` and `next: none` on the stage line.
 
-Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-land-adapters --expect 307056659e4bf93b` before printing the merge-gate stop decision when stopping at the merge gate on caller request.
+Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-land-adapters --expect 657bb3ed521a632d` before printing the merge-gate stop decision when stopping at the merge gate on caller request.
 
 For example, for a head with no CI:
 
@@ -949,23 +933,17 @@ time and fresh evidence, and its own acceptance and merge-approval questions
 on the head it finds. A reply that leaves the PR open needs nothing further.
 
 Continue to the installed land-and-deploy procedure on the exact shipped PR and
-verification URL. Retain CI/protection checks, version-drift detection, first-run
-setup validation (full confirmation on a landing run; read-only only when this
-invocation stops at the merge gate), concrete merge approval, merge/queue state
-handling, deployment revision checks, canary, rollback decisions and truthful
-final verdicts. Pass the
-same exact test command/lane facts so it can reuse fresh native test evidence.
+verification URL. Follow **First-run setup (Step 1.5)** above. Retain
+CI/protection checks, version-drift detection, concrete merge approval,
+merge/queue state handling, deployment revision checks, canary, rollback
+decisions and truthful final verdicts. Pass the same exact test command/lane facts so it can reuse fresh native test evidence.
 Do not interpret a ship success as permission to bypass a landing blocker.
 
 A rerun is a new invocation: reconstruct progress from live PR/merge/deploy
 state and validated receipts. An OPEN PR resumes at the first incomplete stage,
 with idempotent release actions and fresh evidence decisions. Merge approval
-never carries across invocations. Read `autoMergeRequest` and `mergeQueueEntry`
-through GraphQL at the start of every invocation and before every push,
-whoever enabled them: an active request can merge a newly pushed head without
-this session's approval, so block the push and ask the user to disable or
-dequeue it first. An unknown readback is a blocker. If it already merged, never
-replay ship or merge: follow land's already-merged guidance and report
+never carries across invocations. If it already merged, never replay ship or
+merge: follow land's already-merged guidance and report
 deployment as unverified unless this invocation verifies it.
 
 Finish with PR URL, version, merged/deploy verdict, a brief reused-versus-run
@@ -985,7 +963,7 @@ End every final message (after the prose report, the merge-gate stop decision, t
 
 Stage handoff: stage-handoff/v1; stage: ship-and-land; next: <ship-and-land|review-and-prep|pair-review|none>; status: <done|done-with-concerns|stopped|blocked>; head: <full HEAD SHA|none>; plan-sha256: <SHA-256|none>
 
-For each exit ([stage-handoff contract](https://github.com/kbitz/gstack-extend/blob/main/docs/workflow-handoffs.md), `docs/workflow-handoffs.md`):
+Exit mappings follow gstack-extend's `docs/workflow-handoffs.md`.
 
 - **Landed (merged, including an already-merged rerun):** `next: none`, `status: done` (`done-with-concerns` when deployment is unverified, CI is pending or canary is unavailable), `head` the PR's merge commit (`gh pr view --json mergeCommit`), `plan-sha256` the `Plan` SHA-256 of the marked handoff this invocation validated (else `none`).
 - **Merge-gate stop with no blocker (`--no-land` or a direct stop request):** `next: ship-and-land`, `status: stopped`, `head` the PR head it checked, `plan-sha256` as above.
