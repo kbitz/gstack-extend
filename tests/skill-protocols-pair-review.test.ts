@@ -1054,7 +1054,7 @@ describe('Track 23D routing, archive callers and tag clauses', () => {
     expect(flatProse(groupTriage)).toContain('Persist the verified path as `Intake:` on the bug\'s entry in `parked-bugs.md` before staging.');
     expect(flatProse(groupTriage)).toContain('`<SESSION_DIR>/intake/bug-<N>.txt`');
     expect(flatProse(groupTriage)).toContain("A known no-write refusal is retryable after clearing that attempt's empty receipt.");
-    expect(flatProse(pairSkill)).toContain('Hold on staged intake and report its exact paths for separate recovery before staging other work.');
+    expect(flatProse(pairSkill)).toContain('git diff --cached --name-only -- ":(top)docs/todos/"');
     expect(flatProse(groupTriage)).toContain('Pass substitutions as literal argv elements, never as shell source.');
   }, TIMEOUT_23D);
 

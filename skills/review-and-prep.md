@@ -493,10 +493,10 @@ Pass single-line, control-free literal argv. In Bash, single-quote arguments
 and encode apostrophes as `'\''`. Use `--option=value` for leading `-`.
 Use verbatim `--developer-words` only for explicit deferrals in this session.
 The helper owns ID and provenance fields and defaults to `Filed by: worker`.
-Reconcile each item's private evidence `intake/<item-sha256>.txt` before filing.
-Create its parent and redirect stdout to it. Commit only the matching regular
+Bind each scope item to a private `intake/scope-<n>.txt` in evidence before
+filing. Create its parent, reconcile any receipt and redirect stdout there. Commit only the matching regular
 `FILED` path under real, exact worktree parents. Reuse unchanged HEAD records.
-On failure report pending and unstage only this attempt's path.
+Hold ambiguous receipts. Report failures and unstage only this attempt's path.
 Record the SPEC release-policy path and checkpoint evidence in the PR receipt,
 not the handoff. Leave version selection to release.
 
@@ -505,8 +505,8 @@ Read its full text, revisions and criteria. Record path/link, SHA-256 and approv
 Approval sets scope. Verify completion separately. Hold for a missing, unreadable,
 ambiguous or undecided known plan. Ask for the input. Never infer it from commits.
 
-Without a plan, use the agreed task and criteria. Save the verbatim scope or
-a complete, accurate snapshot and its SHA-256 in the receipt.
+If no plan ever existed, use the agreed task and criteria without autoplan.
+Save the verbatim or complete accurate scope and SHA-256 in the receipt.
 
 Build a completion matrix with stable item IDs, source section/item, requirement
 and acceptance criteria, verification evidence, and disposition. Cover **every

@@ -313,7 +313,7 @@ const HANDOFF_CLAUSES: Clause[] = [
   {
     id: 'phase 6: roadmap options depend on committed items',
     heading: '### Step 2: Handoff',
-    text: '- If this session committed intake items: ["Continue to /roadmap", "Done for now"]',
+    text: '- If this session committed intake items (including recovered commits): ["Continue to /roadmap", "Done for now"]',
   },
 ];
 

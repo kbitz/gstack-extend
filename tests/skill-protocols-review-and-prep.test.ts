@@ -2021,10 +2021,10 @@ test('review-and-prep assigns one named intake file per new record', () => {
   expect(scope).toContain('Pass single-line, control-free literal argv.');
   expect(scope).toContain('Use verbatim `--developer-words` only for explicit deferrals in this session.');
   expect(scope).toContain('The helper owns ID and provenance fields and defaults to `Filed by: worker`.');
-  expect(scope).toContain('Reconcile each item\'s private evidence `intake/<item-sha256>.txt` before filing.');
+  expect(scope).toContain('Bind each scope item to a private `intake/scope-<n>.txt` in evidence before filing.');
   expect(scope).toContain('`--option=value` for leading `-`');
   expect(scope).toContain('Commit only the matching regular `FILED` path under real, exact worktree parents.');
-  expect(scope).toContain('On failure report pending and unstage only this attempt\'s path.');
+  expect(scope).toContain('Hold ambiguous receipts. Report failures and unstage only this attempt\'s path.');
   expect(scope).toContain('Verify completion separately.');
   const repairs = REF_REPAIR_GAPS.replace(/\s+/g, ' ');
   expect(scope + repairs).not.toContain('bin/roadmap-id" mint');

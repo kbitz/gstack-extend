@@ -17,7 +17,8 @@ Before offering choices, reconcile any pending filing for the bug. Check
 `<SESSION_DIR>/intake/bug-<N>.txt` and its `Intake:` path in `parked-bugs.md`.
 Use either path and require agreement if both exist. Require real directories
 named exactly `docs/` and `docs/todos/` in the bound worktree and a regular
-canonical record matching the bug. Retry the commit or verify the unchanged
+canonical record matching the bug. Retry via the isolated commit and rollback
+under Send to TODOS.md, or verify the unchanged
 record in HEAD. On confirmation mark `DEFERRED_TO_TODOS`, refresh the parked counts and move on.
 Keep unresolved cases parked and skip their choices. A known no-write refusal
 is retryable after clearing that attempt's empty receipt.
@@ -112,7 +113,8 @@ Behavior for each option:
   or `Filed by` as `--field` keys.
   Pass the developer's verbatim typed deferral words, or `Send to TODOS.md` if
   they clicked that option. Omit `--developer-words` only if there was no
-  explicit developer deferral. The helper then records `Filed by: worker`.
+  explicit developer deferral. The helper then records `Filed by: worker`. Ask for
+explicit single-line wording if the typed words cannot be passed verbatim.
 
   Read `FILED <id> docs/todos/<id>.md` from the receipt. On a non-zero exit, report
   the refusal and keep the bug parked. Clear the empty receipt immediately on a
