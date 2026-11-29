@@ -108,7 +108,7 @@ function diffSelection(env: NodeJS.ProcessEnv, cwd: string, testFiles: string[])
       ? `${PACKAGE_JSON}: only its version field changed, so it is not a global input`
       : `${PACKAGE_JSON}: more than its version field changed, so it is a global input`);
   }
-  const sel = computeTestSelection(changed, testFiles, { repoRoot: cwd, packageJsonVersionOnly });
+  const sel = computeTestSelection(changed, testFiles, { repoRoot: cwd, diffMode, packageJsonVersionOnly });
   return { base, diffMode, changed, notes, sel };
 }
 
@@ -244,7 +244,8 @@ export function writeReport(r: SelectionReport, path: string): string | null {
 }
 
 function log(msg: string): void {
-  process.stderr.write(`[select-tests] ${msg}\n`);
+  const line = msg.replace(/\r/g, '\\r').replace(/\n/g, '\\n');
+  process.stderr.write(`[select-tests] ${line}\n`);
 }
 
 /**

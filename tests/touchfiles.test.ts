@@ -34,7 +34,7 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { spawnSync } from './helpers/child-stdio.ts';
 import { join, posix, relative } from 'node:path';
 
@@ -388,6 +388,36 @@ describe('getChangedFiles', () => {
     writeFileSync(join(repo, 'tracked.txt'), 'after');
     fixtureGit(repo, 'add', 'tracked.txt');
     expect(getChangedFiles('main', repo, UNCOMMITTED)).toEqual([renamed, original, 'tracked.txt']);
+  });
+
+  test('opt-in keeps a tracked edit when it moves to the index during collection', () => {
+    const repo = makeEmptyRepo(baseTmp);
+    const bin = join(repo, '.git', 'test-bin');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'git'), `#!/bin/sh
+if [ "$3" = diff ] && [ "$6" = --cached ]; then
+  "$FIXTURE_GIT" "$@" || exit
+  exec "$FIXTURE_GIT" -C "$2" add -- tracked.txt
+fi
+if [ "$3" = --no-optional-locks ] && [ "$4" = status ]; then
+  "$FIXTURE_GIT" -C "$2" add -- tracked.txt || exit
+fi
+exec "$FIXTURE_GIT" "$@"
+`, { mode: 0o700 });
+    writeFileSync(join(repo, 'tracked.txt'), 'before');
+    commitFixture(repo, 'seed tracked file');
+    writeFileSync(join(repo, 'tracked.txt'), 'after');
+    const result = spawnSync(process.execPath, ['--no-env-file', '-e', `
+      const { getChangedFiles } = await import(process.argv[1]);
+      console.log(JSON.stringify(getChangedFiles('main', process.argv[2], { mode: 'committed+uncommitted' })));
+    `, join(REPO_ROOT, 'tests/helpers/touchfiles.ts'), repo], {
+      env: { ...GIT_ENV, FIXTURE_GIT: Bun.which('git')!, PATH: `${bin}:${process.env.PATH}` },
+      encoding: 'utf8',
+    });
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(['tracked.txt']);
+    expect(spawnSync('git', ['-C', repo, 'diff', '--cached', '--name-only'], { encoding: 'utf8' }).stdout.trim())
+      .toBe('tracked.txt');
   });
 
   test('opt-in sorts and deduplicates all four sources and excludes ignored files', () => {
@@ -1314,6 +1344,45 @@ describe('wrapper E2E with uncommitted changes', () => {
     expectSelection(repo, ['tests/a.test.ts', 'tests/b.test.ts']);
   });
 
+  test('a removed source still selects its test alongside a mapped edit', () => {
+    const repo = checkout();
+    writeFileSync(join(repo, 'tests/b.test.ts'), "import { b } from '../src/b';\n");
+    commitFixture(repo, 'use an extensionless import');
+    rmSync(join(repo, 'src/b.ts'));
+    writeFileSync(join(repo, 'src/a.ts'), 'export const a = 10;\n');
+    expectSelection(repo, ['tests/a.test.ts', 'tests/b.test.ts']);
+  });
+
+  test('newline paths select globstar consumers and stay on one stderr line', () => {
+    const repo = checkout();
+    const selector = 'scripts/select-tests.ts';
+    const helper = 'tests/helpers/touchfiles.ts';
+    mkdirSync(join(repo, 'scripts'));
+    mkdirSync(join(repo, 'tests/helpers'));
+    for (const file of [selector, helper]) {
+      copyFileSync(join(REPO_ROOT, file), join(repo, file));
+    }
+    const suite = 'tests/audit-no-stray-shellouts.test.ts';
+    writeFileSync(join(repo, suite), "import { test } from 'bun:test'; test('fixture', () => {});\n");
+    commitFixture(repo, 'seed selector and directory consumer');
+    const changed = 'src/audit/new\nfile.ts';
+    mkdirSync(join(repo, 'src/audit'));
+    writeFileSync(join(repo, changed), 'export {};\n');
+    writeFileSync(join(repo, 'src/a.ts'), 'export const a = 10;\n');
+    const out = join(repo, '.git', 'selection.json');
+    const result = spawnSync(process.execPath, ['--no-env-file', selector], {
+      cwd: repo,
+      env: { ...GIT_ENV, ...INCLUDE_UNCOMMITTED, TOUCHFILES_BASE: 'main', EVALS_ALL: '', TEST_SELECTION_OUT: out },
+      encoding: 'utf8',
+    });
+    expect(result.status).toBe(0);
+    const report = JSON.parse(readFileSync(out, 'utf8'));
+    expect(report.changed).toContain(changed);
+    expect(report.ran.map((row: { file: string }) => row.file)).toContain(suite);
+    expect(result.stderr).toContain('src/audit/new\\nfile.ts');
+    expect(result.stderr).not.toContain('src/audit/new\nfile.ts');
+  });
+
   test('empty diff and missing base still run all', () => {
     const repo = checkout();
     expect(expectFallback(repo, 'empty-diff').at(-1)).toContain('no committed or uncommitted change against main');
@@ -1450,6 +1519,15 @@ describe('packageJsonChange', () => {
       writeFileSync(manifest, contents);
       expect(packageJsonChange('main', checkout, UNCOMMITTED)).toBe('other');
     }
+  });
+
+  test('opt-in keeps a manifest type change global even when the JSON is identical', () => {
+    const checkout = manifestCheckout();
+    const manifest = join(checkout, 'package.json');
+    rmSync(manifest);
+    writeFileSync(join(checkout, 'package-copy.json'), BEFORE);
+    symlinkSync('package-copy.json', manifest);
+    expect(packageJsonChange('main', checkout, UNCOMMITTED)).toBe('other');
   });
 });
 

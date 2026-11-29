@@ -35,7 +35,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 
 const REPO_ROOT_DEFAULT = resolve(import.meta.dir, '..', '..');
@@ -58,7 +58,7 @@ export function matchGlob(file: string, pattern: string): boolean {
     .replace(/\*\*/g, '{{GLOBSTAR}}')
     .replace(/\*/g, '[^/]*')
     .replace(/\{\{GLOBSTAR\}\}/g, '.*');
-  return new RegExp(`^${regexStr}$`).test(file);
+  return new RegExp(`^${regexStr}$`, 's').test(file);
 }
 
 // ─── Touchfile maps ─────────────────────────────────────────────────────
@@ -576,7 +576,8 @@ export function resolveDiffMode(env: NodeJS.ProcessEnv = process.env): DiffMode 
 /**
  * A manifest is version-only when it matches the merge-base document after
  * removing the version field. Opt-in mode checks HEAD, index and working tree.
- * An added, deleted, unreadable or invalid manifest stays global.
+ * An added, deleted, unreadable or invalid manifest stays global. In opt-in
+ * mode a working-tree manifest must also be a regular file.
  */
 export function packageJsonChange(baseRef: string, cwd: string, options: { mode?: DiffMode } = {}): 'version-only' | 'other' {
   const git = (args: string[]) => spawnSync('git', ['-C', cwd, ...args], { stdio: 'pipe', timeout: 5000, encoding: 'utf8' });
@@ -598,8 +599,11 @@ export function packageJsonChange(baseRef: string, cwd: string, options: { mode?
     if (!before || !after || !Bun.deepEquals(before, after, true)) return 'other';
     if (options.mode === 'committed+uncommitted') {
       const staged = read('');
-      const working = withoutVersion(readFileSync(join(cwd, PACKAGE_JSON), 'utf8'));
-      if (!staged || !working || !Bun.deepEquals(before, staged, true) || !Bun.deepEquals(before, working, true)) return 'other';
+      if (!staged || !Bun.deepEquals(before, staged, true)) return 'other';
+      const manifest = join(cwd, PACKAGE_JSON);
+      if (!lstatSync(manifest).isFile()) return 'other';
+      const working = withoutVersion(readFileSync(manifest, 'utf8'));
+      if (!working || !Bun.deepEquals(before, working, true)) return 'other';
     }
     return 'version-only';
   } catch {
@@ -665,14 +669,18 @@ function scanTypeOnlyImports(src: string): string[] {
  */
 const REPO_ROOT_IMPORT_CACHE = new Map<string, string[]>();
 
-export function analyzeTestImports(testFile: string, repoRoot: string = REPO_ROOT_DEFAULT): string[] {
+export function analyzeTestImports(
+  testFile: string,
+  repoRoot: string = REPO_ROOT_DEFAULT,
+  removedPaths?: ReadonlySet<string>,
+): string[] {
   const visited = new Set<string>();
   const out = new Set<string>();
   const root = resolve(testFile)
     .startsWith(resolve(repoRoot))
     ? resolve(testFile)
     : resolve(repoRoot, testFile);
-  const useCache = resolve(repoRoot) === REPO_ROOT_DEFAULT;
+  const useCache = removedPaths === undefined && resolve(repoRoot) === REPO_ROOT_DEFAULT;
   if (useCache) {
     const cached = REPO_ROOT_IMPORT_CACHE.get(root);
     if (cached) return [...cached];
@@ -707,17 +715,25 @@ export function analyzeTestImports(testFile: string, repoRoot: string = REPO_ROO
     for (const spec of specs) {
       if (!spec.startsWith('.')) continue;
       const candidate = resolve(dirname(file), spec);
+      const tsAlt = candidate.endsWith('.ts') ? null : `${candidate}.ts`;
+      const indexAlt = join(candidate, 'index.ts');
+      // In opt-in mode, a removed module can still be named by a surviving importer.
+      if (removedPaths?.size) {
+        for (const path of [candidate, tsAlt, indexAlt]) {
+          if (!path) continue;
+          const rel = relative(repoRoot, path);
+          if (removedPaths.has(rel)) out.add(rel);
+        }
+      }
       if (existsSync(candidate) && statSync(candidate).isFile()) {
         queue.push(candidate);
         continue;
       }
       // Defensive fallback for extensionless or directory-style imports.
-      const tsAlt = candidate.endsWith('.ts') ? null : `${candidate}.ts`;
       if (tsAlt && existsSync(tsAlt)) {
         queue.push(tsAlt);
         continue;
       }
-      const indexAlt = join(candidate, 'index.ts');
       if (existsSync(indexAlt)) {
         queue.push(indexAlt);
       }
@@ -761,6 +777,7 @@ export type Selection = {
 
 export type SelectionOptions = {
   repoRoot?: string;
+  diffMode?: DiffMode;
   manual?: Record<string, string[]>;
   globals?: string[];
   /**
@@ -800,8 +817,11 @@ export function computeTestSelection(
   const selected: string[] = [];
   const skipped: string[] = [];
   const hits: Record<string, SelectionHit[]> = {};
+  const removedPaths = options.diffMode === 'committed+uncommitted'
+    ? new Set(changedFiles.filter(file => !existsSync(join(repoRoot, file))))
+    : undefined;
   for (const t of testFiles) {
-    const tsDeps = analyzeTestImports(t, repoRoot);
+    const tsDeps = analyzeTestImports(t, repoRoot, removedPaths);
     const manualDeps = manual[t] ?? [];
     const found: SelectionHit[] = [];
     for (const f of changedFiles) {
@@ -868,19 +888,23 @@ export function detectBaseBranch(
  */
 export function getChangedFiles(baseBranch: string, cwd: string, options: { mode?: DiffMode } = {}): string[] {
   if (options.mode === 'committed+uncommitted') {
-    // NUL terminators preserve filenames containing tabs, newlines or quotes.
     const git = (args: string[]) => spawnSync('git', ['-C', cwd, ...args], {
       stdio: 'pipe', timeout: 5000, encoding: 'utf8',
     });
-    const paths = new Set<string>();
-    for (const args of [[`${baseBranch}...HEAD`], ['--cached'], []]) {
-      const diff = git(['diff', '--name-status', '-z', ...args, '--']);
-      if (diff.status !== 0) return [];
-      for (const path of parseDiffNameStatus(diff.stdout, 'nul')) paths.add(path);
+    // One status read sees staged, unstaged and untracked paths together even
+    // when an edit moves to the index. NUL terminators preserve literal paths.
+    const status = git(['--no-optional-locks', 'status', '--porcelain=v1', '-z', '--untracked-files=all']);
+    if (status.status !== 0) return [];
+    const diff = git(['diff', '--name-status', '-z', `${baseBranch}...HEAD`, '--']);
+    if (diff.status !== 0) return [];
+
+    const paths = new Set(parseDiffNameStatus(diff.stdout, 'nul'));
+    const fields = status.stdout.split('\0');
+    for (let i = 0; i < fields.length - 1; i++) {
+      const entry = fields[i];
+      paths.add(entry.slice(3));
+      if (/[RC]/.test(entry.slice(0, 2))) paths.add(fields[++i]);
     }
-    const untracked = git(['ls-files', '-z', '--others', '--exclude-standard']);
-    if (untracked.status !== 0) return [];
-    for (const path of untracked.stdout.split('\0').filter(Boolean)) paths.add(path);
     return [...paths].sort();
   }
   const r = spawnSync(
