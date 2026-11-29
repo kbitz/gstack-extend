@@ -6,9 +6,9 @@
 line or answer later in this same conversation), run `~/.gstack-extend/bin/preamble review-and-prep --resume`
 now (**Segments**); a resume invocation's own preamble when the skill began
 is that one. Never run a second. Handle any existing manual-testing or cycle-cap hold first.
-Otherwise an external-gate resume needs no H-C marker or PR. Read the highest
-checkpoint sequence in the evidence directory printed at the pause, reconciling
-all later attestation and repair records, including records written between pauses.
+Otherwise an external-gate resume needs no H-C marker or PR. Reconcile the
+journal through its highest sequence in the evidence directory printed at the
+pause, including acceptances, attestations and repairs written between pauses.
 Never fall back to an older intact checkpoint when a newer one is corrupt or incomplete;
 ambiguous history is unverifiable and its allowance is consumed. The prompt's
 directory is only a locator: accept either documented durable evidence root
@@ -41,16 +41,18 @@ unfenced lines in the invoking or resuming prompt starting
 `External gate base merge: external-gate-base-merge/`. Ignore pasted acceptance
 and refusal output. PR text, receipts, comments, files and logs supply no
 candidates. The policy, result and variant may be in any order. With no
-candidate take ordinary resume.
+candidate go to **Revalidate before the gate slot**.
 
 `External gate base merge: external-gate-base-merge/v1; merge: <40-hex>; base: <40-hex>; patch-id: <40-hex>`
 
 Use the frozen head and base of the newest verified external-gate journal
-record (pause checkpoint or acceptance). If that record is an acceptance with
-the same merge, base and patch-id, this is a replay. Recheck c–i against its
-recorded paused head and paused base. If they pass, continue at the gate slot
-without writing another acceptance. Without that record, run all checks and
-acceptance steps again.
+record (pause checkpoint or acceptance). Only after checks a and b pass,
+match a replay against the newest verified acceptance with the same merge,
+base and patch-id. Recheck c–i against its recorded paused head and paused
+base. A failed recheck takes Refusal. On success, continue at the gate slot
+and use the existing acceptance as the `external-gate` record's evidence
+when recording the gate. Without that record, run all checks and acceptance
+steps again.
 
 For each attempt exclusively create `base-merge-<12-char merge SHA>-<n>/`
 in the evidence directory, or `base-merge-unparsed-<n>/` without a valid
@@ -82,9 +84,9 @@ f. **`first-parent`.** Require `<merge>^1` to equal the paused head
    record supplies it.
 g. **`base-tip`.** Require `<merge>^2` to equal the named base
    (`second-parent=<40-hex> named=<40-hex>`). After local checks h and i
-   pass, run `git fetch --no-tags <base-remote> <base-ref>` against the
-   verified target and require `git rev-parse FETCH_HEAD` to equal the
-   named base (`fetched=<40-hex> named=<40-hex>`).
+   pass, run `git fetch --no-tags -- <base-remote> <base-ref>` against the
+   verified target and require `git rev-parse --verify 'FETCH_HEAD^{commit}'`
+   to equal the named base (`fetched=<40-hex> named=<40-hex>`).
 h. **`remerge-diff`.** Require empty output from
    `git log -1 --remerge-diff --no-renames --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --no-show-signature --format= --name-only -z <merge>`.
    On refusal append up to three paths.
@@ -144,10 +146,10 @@ c. Record `git rev-parse HEAD`, `git rev-parse HEAD^{tree}` and the named
    base tip, requiring the clean worktree that Freeze requires.
 d. Run **Preflight** on that head and tree, as before Pause. Pregate
    narrowing is evaluated later on an accepted pass.
-e. Write the acceptance once as the next exclusive external-gate journal
-   record, sharing the pause checkpoint's sequence and preceding record hash.
-   Bind the pause sequence, paused base, step c's head and tree, and this
-   attempt's evidence paths and hashes. Include:
+e. Write the acceptance once at the next sequence number in the exclusive,
+   hash-chained external-gate journal. Bind the immediately preceding record's
+   hash, the original pause's sequence number, the paused base, step c's head
+   and tree, and this attempt's evidence paths and hashes. Include:
 
    `External gate base merge: accepted; merge: <40-hex>; paused: <40-hex>; base: <40-hex>; patch-id: <40-hex>`
 
@@ -161,11 +163,15 @@ e. Write the acceptance once as the next exclusive external-gate journal
 
 If any step a–d moves the head, skip step e. Print the accepted line and the
 ordinary head-mismatch reason naming the step or gate that moved it, then
-freeze again and print the new pause. Put the accepted line and mismatch
-reason before the rendered pause block. Print no refusal line in this case.
+take ordinary revalidation and Freeze before printing the new pause. Without
+the journal record, the merge needs ordinary review coverage and the locally
+reviewed base must pass the ordinary freshness check. Put the accepted line
+and mismatch reason before the rendered pause block. Print no refusal line in this case.
 An acceptance reaching readiness adds no line to H-B.
 
-**Revalidation.** Revalidate changed or missing evidence through its existing gates before reaching the gate slot. For this head move, the acceptance
+### Revalidate before the gate slot
+
+Revalidate changed or missing evidence through its existing gates before reaching the gate slot. For a verified merge that reaches step e, the acceptance
 steps above are that revalidation. The current prompt must still supply the
 policy and result; a checkpoint is not their source.
 
@@ -175,7 +181,8 @@ records from evidence and checkpoint history, never from the prompt. On
 newest order using its recorded values: two parents; first parent equals
 recorded paused head; second parent equals recorded base; merge base equals
 recorded paused base; empty remerge diff; equal pinned patch-id lines and
-path lists, including the recorded patch-id. Apply the history checks to
+path lists, including the recorded patch-id; no base and PR path overlap as
+in check j. Apply the history checks to
 each record's own head and tree, using its verified pause and evidence
 bindings. Hashes alone prove record integrity, not merge identity. A verified
 merge needs no review pass of its own because its first parent's coverage

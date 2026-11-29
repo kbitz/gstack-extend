@@ -4620,14 +4620,14 @@ describe('Track 110D verified external-gate base merge', () => {
       const replay = prior?.merge === claim.merge && prior.base === claim.base && prior.patchId === claim.patchId;
       const checked = replay ? { head: prior.paused, base: prior.pausedBase } : latest?.snapshot;
       const { basePaths, prPaths } = localProof(checks, claim, checked ?? null);
-      checks('base-tip', producerCommand('git fetch --no-tags <base-remote> <base-ref>'), { 'base-remote': 'origin', 'base-ref': BASE_REF });
-      const fetched = checks('base-tip', producerCommand('git rev-parse FETCH_HEAD')).toString().trimEnd();
+      checks('base-tip', producerCommand('git fetch --no-tags -- <base-remote> <base-ref>'), { 'base-remote': 'origin', 'base-ref': BASE_REF });
+      const fetched = checks('base-tip', producerCommand("git rev-parse --verify 'FETCH_HEAD^{commit}'")).toString().trimEnd();
       if (fetched !== claim.base) throw new Error(`base-tip fetched=${fetched} named=${claim.base}`);
-      const overlap = basePaths.filter((path) => prPaths.includes(path));
-      if (overlap.length) throw new Error(`behavior-impact overlap ${extractPaths(overlap)}`);
-      if (options.behaviorImpact) throw new Error(`behavior-impact ${options.behaviorImpact}`);
 
       if (!replay) {
+        const overlap = basePaths.filter((path) => prPaths.includes(path));
+        if (overlap.length) throw new Error(`behavior-impact overlap ${extractPaths(overlap)}`);
+        if (options.behaviorImpact) throw new Error(`behavior-impact ${options.behaviorImpact}`);
         if (options.interrupt === 'before-record') return { result: 'interrupted' };
         const sequence = records.length + 1;
         const record: JournalRecord = {
@@ -4700,12 +4700,20 @@ describe('Track 110D verified external-gate base merge', () => {
       const order = join(root, 'caller-file-order');
       const config = join(root, `caller-${setting}-config`);
       writeFileSync(attrs, '*.txt -diff\n');
-      writeFileSync(order, 'pr-extra.txt\nproduct.txt\n');
+      writeFileSync(order, 'product.txt\npr-extra.txt\n');
       git(cwd, 'config', '--file', config, setting, ({
         'core.attributesFile': attrs,
         'diff.orderFile': order,
       } as Record<string, string>)[setting] ?? 'true');
-      const output = quickstart(cwd, { env: { ...GIT_ENV, GIT_CONFIG_GLOBAL: config } });
+      const callerEnv = { ...GIT_ENV, GIT_CONFIG_GLOBAL: config };
+      if (setting === 'diff.orderFile') {
+        const args = ['diff', '--name-only', pausedBase, paused];
+        expect(git(cwd, ...args)).toBe('pr-extra.txt\nproduct.txt');
+        const reordered = processResult('git', args, cwd, undefined, callerEnv);
+        expect(reordered.status).toBe(0);
+        expect(reordered.out.toString().trimEnd()).toBe('product.txt\npr-extra.txt');
+      }
+      const output = quickstart(cwd, { env: callerEnv });
       expect(output.status, output.out.toString() + output.err.toString()).toBe(0);
       expect(output.out.toString().trimEnd()).toBe(variant(mergeClaim(cwd, git(cwd, 'rev-parse', 'HEAD'))));
     },
@@ -4756,6 +4764,16 @@ describe('Track 110D verified external-gate base merge', () => {
     expect(output.status).not.toBe(0);
     expect(output.out.toString()).toMatch(/^base-merge self-check: command-failed merge; exit [1-9]\d*\n$/);
     expect(git(cwd, 'rev-parse', 'HEAD')).toBe(paused);
+    expect(git(cwd, 'status', '--porcelain=v1')).toBe('');
+    expect(processResult('git', ['rev-parse', '--verify', 'MERGE_HEAD'], cwd).status).not.toBe(0);
+  });
+
+  test.each(['--no-commit', '--squash'])('quickstart completes the merge with branch mergeOptions %s', (option) => {
+    const cwd = clone(`merge-option-${option.slice(2)}`);
+    git(cwd, 'config', 'branch.feature.mergeOptions', option);
+    const output = quickstart(cwd);
+    expect(output.status, output.out.toString() + output.err.toString()).toBe(0);
+    expect(output.out.toString().trimEnd()).toBe(variant(mergeClaim(cwd, git(cwd, 'rev-parse', 'HEAD'))));
     expect(git(cwd, 'status', '--porcelain=v1')).toBe('');
     expect(processResult('git', ['rev-parse', '--verify', 'MERGE_HEAD'], cwd).status).not.toBe(0);
   });
@@ -4909,6 +4927,13 @@ describe('Track 110D verified external-gate base merge', () => {
       } else {
         git(cwd, 'remote', 'set-url', 'origin', join(root, 'missing-remote'));
       }
+      if (which === 'rewritten base') {
+        const check = quickstart(cwd);
+        expect(check.status).toBe(1);
+        expect(check.out.toString().trimEnd()).toBe(`base-merge self-check: base-tip rewritten merge-base=${ancestor} paused-base=${pausedBase}`);
+        expect(git(cwd, 'rev-parse', 'HEAD')).toBe(paused);
+        expect(git(cwd, 'status', '--porcelain=v1')).toBe('');
+      }
       const claim = mergeClaim(cwd, merge(cwd, tip), tip);
       const result = verifyResume(cwd, dir, resumePrompt(dir, snapshot(cwd, tip), claim));
       if (which === 'rewritten base') {
@@ -4936,10 +4961,11 @@ describe('Track 110D verified external-gate base merge', () => {
     const accepted = readJournal(dir).records;
     expect(accepted).toHaveLength(2);
     expect(accepted[1]!.acceptance).toMatchObject({ ...claim, paused, pausedBase });
+    expect(verifyResume(cwd, dir, prompt, { blocked: 'pending-repair' })).toEqual({ result: 'new-pause', refusal: 'pending-repair' });
     expect(verifyResume(cwd, dir, prompt)).toEqual({ result: 'accept-pass', replay: true });
     expect(readJournal(dir).records).toEqual(accepted);
     for (const [name, content] of firstEvidence) expect(readFileSync(join(first, name))).toEqual(content);
-    expect(readdirSync(dir).filter((path) => path.startsWith('base-merge-'))).toHaveLength(3);
+    expect(readdirSync(dir).filter((path) => path.startsWith('base-merge-'))).toHaveLength(4);
   });
 
   test('readiness checks two acceptances against historical commits below a repair', () => {
@@ -4962,7 +4988,8 @@ describe('Track 110D verified external-gate base merge', () => {
       const acceptance = record.acceptance;
       if (!acceptance || !walk.includes(acceptance.merge)) return [];
       const checks = recordedRunner(cwd, attemptDir(dir, acceptance.merge));
-      localProof(checks, acceptance, { head: acceptance.paused, base: acceptance.pausedBase });
+      const { basePaths, prPaths } = localProof(checks, acceptance, { head: acceptance.paused, base: acceptance.pausedBase });
+      expect(basePaths.filter((path) => prPaths.includes(path))).toEqual([]);
       return [acceptance];
     });
     expect(acceptances.map(({ merge }) => merge)).toEqual([first.merge, second.merge]);

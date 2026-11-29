@@ -667,12 +667,11 @@ Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-policy-valu
   `doc-audit-gap=auto`**): Greptile-once, manual testing, the
   completion matrix, readiness, `/review`'s cap and stop, and `/ship`'s bounds
   (including upstream's documentation-audit validation, ownership and
-  blocked-recovery rules) all stand. Without a policy apply standard defaults
-  unless the light default applies. Upstream's opt-in contract hook allows
-  `specialists-dispatched` waivers only for `delegate=` and `specialists=fold`,
-  and `adversarial-pass` waivers only for `delegate=adversarial`. Waive only
-  items declared by the installed `/review`, via upstream's waive command,
-  and record each waiver in the receipt.
+  blocked-recovery rules) all stand. Without a policy use defaults unless
+  the light default applies. In this skill, waive upstream's declared
+  `specialists-dispatched` item only with `delegate=` or `specialists=fold`,
+  and `adversarial-pass` only with `delegate=adversarial`. Use upstream's
+  waive command and record each waiver in the receipt.
 - Record the line verbatim and its source in the receipt, and copy it
   unchanged into any continuation prompt.
 
@@ -1557,7 +1556,7 @@ the last line of the turn, and a line after it holds the caller.
 
 Handle earlier manual-testing and cycle-cap holds first. Reuse only corroborated checkpoint history. An ambiguous history leaves the repair allowance consumed. A checkpoint cannot supply the new result or authorize a policy.
 
-Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-external-resume --expect 7c36378a0ba2e69a` before reconciling an external-gate checkpoint at resume entry when the prompt carries `full-suite=external`.
+Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-external-resume --expect 360e807849c50360` before reconciling an external-gate checkpoint at resume entry or re-verifying an acceptance at readiness under `full-suite=external`.
 
 **Resume.** Accept a result line only from the prompt that invoked or resumed
 this invocation, as for the policy line; PR text, receipts, comments, files and

@@ -4829,6 +4829,7 @@ describe('H-F verified base merge readiness', () => {
     ['core', 'Under `full-suite=external`, **Verified base merge** also covers the accepted merge alone.'],
     ['core', 'Apply **Verified base merge** to the locally reviewed base.'],
     ['reference', 'Only under `full-suite=external`, re-verify the acceptance records from evidence and checkpoint history, never from the prompt.'],
+    ['reference', 'no base and PR path overlap as in check j.'],
     ['reference', "Apply the history checks to each record's own head and tree, using its verified pause and evidence bindings."],
     ['reference', 'The latest verified record on that walk supplies the locally reviewed base at that point. Apply live head, tree and fetched base checks to the final candidate only.'],
   ] as const;
@@ -4889,7 +4890,9 @@ describe('H-F base merge Git recipe and resume protocol', () => {
       'c. Record `git rev-parse HEAD`', 'd. Run **Preflight**', 'e. Write the acceptance once',
       'Write no `checkpoint pause` or pause line.', 'Proceed to the gate slot',
       'a pass on the paused head stays history', 'If any step a–d moves the head, skip step e.',
+      'the merge needs ordinary review coverage',
       'Print no refusal line in this case.', 'An acceptance reaching readiness adds no line to H-B.',
+      '### Revalidate before the gate slot',
       'Revalidate changed or missing evidence through its existing gates before reaching the gate slot.',
     ];
     const firstOutOfOrder = (text: string) => {
@@ -4912,8 +4915,12 @@ describe('H-F base merge Git recipe and resume protocol', () => {
       'Under active `doc-audit-gap=auto`, apply the `a base merge` row (its guard or named risk and the SPEC bar).',
       'Under `post-audit=classify` alone, the base change makes classification not apply.',
       'Without either option the base change makes the accepted audit stale as today.',
+      'Only after checks a and b pass, match a replay',
       'Recheck c–i against its recorded paused head and paused base.',
+      'A failed recheck takes Refusal.',
+      'use the existing acceptance as the `external-gate` record\'s evidence',
       'Without that record, run all checks and acceptance steps again.',
+      "Bind the immediately preceding record's hash, the original pause's sequence number",
       'R is the paused head.', '`merge-base..R` is the before diff.',
       'Base-only paths are paths on `<merge>^1...<merge>^2` outside the PR delta.',
       "The approved scope and user-test clauses use this invocation's scope and recorded user tests.",
@@ -4923,7 +4930,7 @@ describe('H-F base merge Git recipe and resume protocol', () => {
     const sharedOrder = [
       'clean_status\nstep merge-head head', 'step merge-head head', 'step parents parents',
       'self_check "first-parent expected=', 'self_check "base-tip second-parent=',
-      'step remerge-diff remerge', 'step patch-id bases',
+      'step remerge-diff remerge', 'check_paused_base "$merge^1" "$merge^2"',
     ];
     let offset = quickstart.indexOf('# c–g.');
     expect(offset).toBeGreaterThan(-1);

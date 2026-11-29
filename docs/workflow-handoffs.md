@@ -1709,6 +1709,9 @@ classification still holds as `F-PAUSE-BASE`.
    and its full target ref (for example, `origin refs/heads/main`). To pass
    those six arguments when pasting the block on stdin, use
    `sh -s -- "$workspace" "$branch" "$paused_head" "$paused_base" "$remote" "$base_ref"`.
+   The quickstart checks the paused base before creating a merge. A later
+   self-check failure leaves any completed merge on the feature branch for
+   ordinary re-freeze. Resume without the variant for that merge.
 3. Run the full suite on the merge's head and tree after the self-check
    prints the variant line. A prior pass for the paused head stays history.
 4. Immediately before resuming, run `git fetch --no-tags -- "$remote" "$base_ref"`
@@ -1747,12 +1750,14 @@ self_check() {
   exit 1
 }
 
-test "$#" -eq 6 || self_check 'command-failed arguments; exit 2'
+test "$#" -eq 6 || self_check 'command-failed arguments; exit 1'
+test -n "$1" || self_check workspace
 worktree=$(cd -P -- "$1" && pwd -P) || self_check 'command-failed workspace; exit 1'
 branch=$2 paused_head=$3 paused_base=$4 remote=$5 base_ref=$6
 root=$(git rev-parse --show-toplevel) || self_check 'command-failed workspace; exit 1'
 test "$(cd -P -- "$root" && pwd -P)" = "$worktree" || self_check workspace
-test "$(git symbolic-ref --quiet --short HEAD)" = "$branch" || self_check branch
+live_branch=$(git symbolic-ref --quiet --short HEAD) || self_check branch
+test "$live_branch" = "$branch" || self_check branch
 
 scratch=$(mktemp -d) || self_check 'command-failed scratch; exit 1'
 trap 'rm -r -- "$scratch"' EXIT
@@ -1794,6 +1799,14 @@ clean_status() {
   fi
 }
 
+check_paused_base() {
+  step patch-id bases git merge-base --all "$1" "$2"
+  bases=$(awk 'END { print NR }' "$scratch/bases")
+  test "$bases" -eq 1 || self_check "patch-id merge-bases=$bases"
+  mb=$(cat "$scratch/bases")
+  test "$mb" = "$paused_base" || self_check "base-tip rewritten merge-base=$mb paused-base=$paused_base"
+}
+
 step merge-head head git rev-parse HEAD
 head=$(cat "$scratch/head")
 test "$head" = "$paused_head" || self_check "merge-head live=$head"
@@ -1812,7 +1825,8 @@ case "$status" in
   1) ;;
   *) self_check "command-failed base-tip; exit $status" ;;
 esac
-git merge --no-ff --no-edit --no-rerere-autoupdate "$base" >"$scratch/merge" 2>"$scratch/merge.err"
+check_paused_base "$head" "$base"
+git merge --no-ff --no-edit --no-rerere-autoupdate --no-squash --commit "$base" >"$scratch/merge" 2>"$scratch/merge.err"
 status=$?
 if test "$status" -ne 0; then
   if test -e "$merge_head_file"; then git merge --abort; fi
@@ -1846,11 +1860,7 @@ if test -s "$scratch/remerge"; then
 fi
 
 # i. Compare the paused and merged product changes.
-step patch-id bases git merge-base --all "$merge^1" "$merge^2"
-bases=$(awk 'END { print NR }' "$scratch/bases")
-test "$bases" -eq 1 || self_check "patch-id merge-bases=$bases"
-mb=$(cat "$scratch/bases")
-test "$mb" = "$paused_base" || self_check "base-tip rewritten merge-base=$mb paused-base=$paused_base"
+check_paused_base "$merge^1" "$merge^2"
 pinned_diff() {
   GIT_DIFF_OPTS= GIT_ATTR_NOSYSTEM=1 git -c diff.suppressBlankEmpty=false -c core.quotePath=true -c core.attributesFile=/dev/null diff --no-color --binary --unified=3 --inter-hunk-context=0 --diff-algorithm=myers --indent-heuristic --submodule=short --no-renames --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --src-prefix=a/ --dst-prefix=b/ "$@"
 }
@@ -1893,9 +1903,10 @@ under the ordinary rules.
 `External gate base merge: accepted; merge: <40-hex>; paused: <40-hex>; base: <40-hex>; patch-id: <40-hex>`
 
 The accepted line is preparation evidence. If a subsequent gate moves the
-head, preparation shows the accepted line, names the gate that moved the head
-and re-freezes. A mismatch between the result and the proposed merge itself
-instead refuses the variant.
+head before the acceptance record is written, preparation shows the accepted
+line, names the gate that moved the head and revalidates through ordinary
+review before re-freezing. A mismatch between the result and the proposed
+merge itself refuses the variant.
 
 <a id="base-merge-refusal-tokens"></a>
 
@@ -1913,8 +1924,8 @@ tree. Otherwise run the suite on the new frozen pair.
 | `pending-repair` | A repair chain still awaits its full-gate rerun. | Resume without the variant until the chain closes. |
 | `dirty-tree` | The workspace contains changes, with a count and up to three paths. | Commit or remove the listed paths. |
 | `merge-head` | `live=<sha>` names a different HEAD or `result=<sha>` names the result whose head or tree failed to match. | Name the live HEAD and send a result for its head and tree. |
-| `parents=` | The merge has a different parent count. | Rebuild from the paused head with the quickstart or resume without the variant. |
-| `first-parent` | `expected=<sha> got=<sha>` or `no-checkpoint`. | Rebuild from the paused head with the quickstart or resume without the variant. |
+| `parents=` | The merge has a different parent count. | Resume without the variant, or use the quickstart if the checkout is back at the paused head. |
+| `first-parent` | `expected=<sha> got=<sha>` or `no-checkpoint`. | Resume without the variant, or use the quickstart if the checkout is back at the paused head. |
 | `base-tip` | `second-parent=<sha> named=<sha>`, `fetched=<sha> named=<sha>` or `rewritten merge-base=<sha> paused-base=<sha>`. | Resume without the variant. |
 | `remerge-diff` | Reproducing the merge differs on the listed paths. | Resume without the variant. |
 | `patch-id` | `merge-bases=<n>`, `empty-delta`, `pr-delta-changed`, `patch-id-lines=<n>` or `named computed=<sha>`. | Resume without the variant. |
