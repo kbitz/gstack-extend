@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.134.0] - 2026-11-29
+
+### Added
+
+- `/docs-ship` can route a live-approved merge through a caller-owned executable when `GSTACK_EXTEND_MERGE_COMMAND` is set, with the GitHub CLI as the default when it is unset or empty.
+
+### Upgrade notes
+
+- Nothing changes unless `GSTACK_EXTEND_MERGE_COMMAND` is set; once it is set, a refusal by that command, or a value that is not an absolute path to an executable file, leaves the pull request unmerged with no fallback to the GitHub CLI.
+
 ## [0.133.1] - 2026-11-29
 
 ### Fixed
