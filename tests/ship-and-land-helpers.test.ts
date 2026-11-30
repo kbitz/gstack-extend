@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test';
-import { accessSync, chmodSync, constants, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, constants, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { scopedEnv } from './helpers/extend-root.ts';
@@ -337,6 +337,32 @@ exec "$TEST_REAL_GIT" "$@"
     expect(r.status).toBe(1);
     expect(r.stdout).toBe('');
     expect(git(cwd, ['rev-parse', 'HEAD'])).toBe(tip);
+  });
+
+  // Value: protects=the signed commit when signature detection fails; fails_when=grep errors are treated as no match; why_new=the ordinary signature fixture uses a working grep; seam=trailer-check CLI and signature detection
+  test('keeps the branch unchanged after a failed signature check', () => {
+    const { cwd, since } = repo();
+    const tip = sign(cwd, commit(cwd, 'a.txt', `fix: fixture${TRAILERS}`));
+    const commands = join(tmp, 'failed-signature-check');
+    mkdirSync(commands);
+    writeFileSync(join(commands, 'grep'), '#!/bin/sh\nexit 2\n', { mode: 0o700 });
+    const r = run(cwd, since, since, { PATH: `${commands}:${gitEnv.PATH}` });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toBe('');
+    expect(git(cwd, ['rev-parse', 'HEAD'])).toBe(tip);
+  });
+
+  // Value: protects=caller-relative temp storage and cleanup; fails_when=changing checkout also changes the temp path; why_new=the other fixtures use the default temp base; seam=trailer-check CLI and temporary files
+  test('uses and cleans a relative temp directory from the caller', () => {
+    const { cwd, since } = repo();
+    commit(cwd, 'a.txt', `fix: fixture${TRAILERS}`);
+    const tempDir = join(tmp, 'caller-temp');
+    mkdirSync(tempDir);
+    const r = run(cwd, since, since, { TMPDIR: 'caller-temp' });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toStartWith('TRAILERS: STRIPPED ');
+    expect(message(cwd, 'HEAD')).toBe('fix: fixture');
+    expect(readdirSync(tempDir)).toEqual([]);
   });
 
   // Value: protects=direct invocation of the helper; fails_when=the executable bit is lost; why_new=the reference invokes the helper by path; seam=filesystem mode

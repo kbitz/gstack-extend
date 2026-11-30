@@ -68,6 +68,11 @@ done
 [ -n "$_REPO" ] || argument_error "--repo is required"
 full_sha "$_SINCE" || argument_error "--since requires a full lowercase commit SHA"
 full_sha "$_BASE" || argument_error "--base requires a full lowercase commit SHA"
+_TMP_ROOT=${TMPDIR:-/tmp}
+case "$_TMP_ROOT" in
+  /*) ;;
+  *) _TMP_ROOT=$(pwd -P)/$_TMP_ROOT || exit 1 ;;
+esac
 [ "$_REPO" != - ] || _REPO=./-
 [ -d "$_REPO" ] && CDPATH= cd -- "$_REPO" >/dev/null 2>&1 ||
   argument_error "cannot enter checkout directory: $_REPO"
@@ -92,7 +97,7 @@ if [ -n "$_COMMITS" ]; then
 fi
 _BAD=$(git log --no-show-signature --first-parent --format=%H --basic-regexp --regexp-ignore-case --grep='^co-authored-by:' "$_SINCE..$_HEAD" "^$_BASE") || exit 1
 if [ -z "$_BAD" ]; then echo "TRAILERS: CLEAN"; exit 0; fi
-_TMP=$(mktemp -d "${TMPDIR:-/tmp}/trailer-check.XXXXXXXX") || exit 1
+_TMP=$(mktemp -d "${_TMP_ROOT%/}/trailer-check.XXXXXXXX") || exit 1
 trap 'rm -f -- "$_TMP/raw" "$_TMP/rewritten"; rmdir -- "$_TMP"' 0
 _TIP=$_SINCE
 for _C in $(printf '%s\n' "$_COMMITS"); do
@@ -120,11 +125,13 @@ for _C in $(printf '%s\n' "$_COMMITS"); do
   ' < "$_TMP/raw" > "$_TMP/rewritten" || exit 1
   _NEW=$(git hash-object -t commit -w --stdin < "$_TMP/rewritten") || exit 1
   if [ "$_NEW" != "$_C" ]; then
-    _HEADERS=$(sed '/^$/q' "$_TMP/raw") || exit 1
-    if printf '%s\n' "$_HEADERS" | grep -q '^gpgsig'; then
-      echo "TRAILERS: BLOCKED — $_C is signed; a rewrite would invalidate its signature"
-      exit 1
-    fi
+    _HEADERS=$(LC_ALL=C sed '/^$/q' "$_TMP/raw") || exit 1
+    printf '%s\n' "$_HEADERS" | LC_ALL=C grep -q '^gpgsig'
+    case $? in
+      0) echo "TRAILERS: BLOCKED — $_C is signed; a rewrite would invalidate its signature"; exit 1 ;;
+      1) ;;
+      *) exit 1 ;;
+    esac
   fi
   [ -n "$(git log -1 --no-show-signature --format=%s "$_NEW")" ] || { echo "TRAILERS: BLOCKED — $_C would have an empty message"; exit 1; }
   _TIP=$_NEW
