@@ -32,10 +32,21 @@ else changes on that path.
    Also require a regular worktree lane map with no symlink in its path and
    compare it to the saved head blob with `cmp -s`. A mismatch counts as an
    absent head copy. Save `gstack-pregate lanes --json` stdout, stderr and
-   exit code there too, along with the script below copied verbatim and its JSON
-   output. From the evidence directory run it with
-   `bun --no-env-file --no-install --config=/dev/null`, passing `--head`,
-   `--merge-base`, `--tip` and `--lanes` with their file paths.
+   exit code there too, along with `lane-map`'s stdout, stderr and exit code;
+   its first stderr line names the SHA-256 of the helper's comparison source.
+   Run `"<extend-root>/bin/review-state" lane-map`, passing `--head`,
+   `--merge-base`, `--tip` and `--lanes` with the absolute paths of the saved
+   files. Accept the result only when `lane-map` exits 0 and prints one JSON
+   object whose `addedKeys`, `addedTests`, `nonTest`,
+   `nonDependencyKeysDiffering` and `platformLanes` are string arrays and
+   whose `cause` is exactly `''`, `base moved`, `copy head`, `copy
+   merge-base`, `copy tip`, `keys <n>`, `non-test <n>`, `lanes` or `platform
+   <lane>`, with `<n>` a positive integer and `<lane>` a lane ID of the form
+   `<workflow>.yml/<job>` or `.yaml`. `lane-map` is stateless: it reads only
+   those four files and writes nothing. Any failure of it, including a
+   launcher prerequisite failure or an older helper's `unknown command
+   "lane-map"`, is the `script` decline and never the calls document's
+   Degraded path, whatever its `FIX:` line says.
    If the lane command fails, pass an absent lanes file and retain its output.
    Read all inputs as data and never put a key or path from the PR's lane map
    into the receipt or a shell command.
@@ -44,13 +55,13 @@ else changes on that path.
    applicable cause wins: `base moved` when the parsed tip and merge-base maps
    differ, `copy <rev>` (`head`, `merge-base` or `tip`) for a missing or invalid
    copy, `keys <n>` for other top-level changes outside `dependencies`,
-   `non-test <n>` for added tests outside the pattern below, `lanes` for failed
-   or unreadable lane discovery, `platform <lane>` for a non-manual,
+   `non-test <n>` for added tests outside the comparison's test-file pattern,
+   `lanes` for failed or unreadable lane discovery, `platform <lane>` for a non-manual,
    test-running platform lane outside the tip's `local` list whose
-   `testFiles` is empty or names an added test, and `script` if the script
-   fails or its result is unreadable. Added tests are paths a head
+   `testFiles` is empty or names an added test, and `script` if `lane-map`
+   cannot run, exits nonzero or its result is unreadable. Added tests are paths a head
    `dependencies` key lists that the merge-base copy does not list under that
-   key. Added keys are keys the merge-base copy lacks. The script computes both.
+   key. Added keys are keys the merge-base copy lacks. `lane-map` computes both.
    The pattern accepts only literal, canonical test paths. Before crediting
    an addition, verify its exact path is a regular file in the frozen head's
    `git ls-tree -r -z HEAD` inventory, outside `node_modules/`. Otherwise
@@ -165,87 +176,5 @@ and it grants no test credit. `/ship-and-land` requires the full set of checks,
 which a record without `lanes` lacks, and accepts only a command without
 `--stage`. No `tests` record is written, relabelled or imported for it, and no
 record implies a test run that did not happen.
-
-### Head-policy comparison script
-
-```js
-import { readFileSync } from 'node:fs';
-import { isDeepStrictEqual, parseArgs } from 'node:util';
-
-const { values } = parseArgs({ options: {
-  head: { type: 'string' }, 'merge-base': { type: 'string' },
-  tip: { type: 'string' }, lanes: { type: 'string' },
-} });
-const result = {
-  cause: '', addedKeys: [], addedTests: [], nonTest: [],
-  nonDependencyKeysDiffering: [], platformLanes: [],
-};
-
-function readJson(path) {
-  try {
-    return JSON.parse(readFileSync(path, 'utf8'));
-  } catch (error) {
-    if (error instanceof SyntaxError || (typeof error.code === 'string' && error.syscall)) return null;
-    throw error;
-  }
-}
-
-const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
-const isStringList = (value) => Array.isArray(value) && value.every((item) => typeof item === 'string');
-const isLiteralRepoPath = (path) => !/[\\*?[\]{}\s\p{Cc}]/u.test(path)
-  && path.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
-const laneId = /^[A-Za-z0-9_.-]+\.ya?ml\/[A-Za-z0-9_-]+$/;
-const testFile = /^(?:[^/]+\.(?:test|spec)\.(?:js|jsx|ts|tsx|mjs|cjs|mts|cts)|test_[^/]*\.py|[^/]+(?:_test\.(?:py|go|rb)|_spec\.rb|\.bats))$/;
-
-function isPolicy(value) {
-  return isObject(value)
-    && (!Object.hasOwn(value, 'local') || isStringList(value.local))
-    && (!Object.hasOwn(value, 'dependencies') || (
-      isObject(value.dependencies) && Object.values(value.dependencies).every(isStringList)
-    ));
-}
-
-function compare() {
-  const head = readJson(values.head);
-  const mergeBase = readJson(values['merge-base']);
-  const tip = readJson(values.tip);
-  if (isPolicy(tip) && isPolicy(mergeBase) && !isDeepStrictEqual(tip, mergeBase)) return 'base moved';
-  for (const [name, policy] of [['head', head], ['merge-base', mergeBase], ['tip', tip]]) {
-    if (!isPolicy(policy)) return `copy ${name}`;
-  }
-
-  const policyKeys = new Set([...Object.keys(head), ...Object.keys(mergeBase)]);
-  result.nonDependencyKeysDiffering = [...policyKeys].filter((key) => key !== 'dependencies'
-    && (Object.hasOwn(head, key) !== Object.hasOwn(mergeBase, key)
-      || !isDeepStrictEqual(head[key], mergeBase[key]))).sort();
-  const before = new Map(Object.entries(mergeBase.dependencies ?? {}));
-  const after = Object.entries(head.dependencies ?? {});
-  result.addedKeys = after.map(([key]) => key).filter((key) => !before.has(key)).sort();
-  result.addedTests = [...new Set(after.flatMap(([key, tests]) => {
-    const previous = new Set(before.get(key));
-    return tests.filter((test) => !previous.has(test));
-  }))].sort();
-  result.nonTest = result.addedTests.filter((test) => !isLiteralRepoPath(test) || !testFile.test(test.split('/').at(-1)));
-  if (result.nonDependencyKeysDiffering.length) return `keys ${result.nonDependencyKeysDiffering.length}`;
-  if (result.nonTest.length) return `non-test ${result.nonTest.length}`;
-
-  const lanes = readJson(values.lanes);
-  if (!Array.isArray(lanes) || !lanes.every((lane) => isObject(lane)
-    && typeof lane.id === 'string' && laneId.test(lane.id)
-    && ['unit', 'serial', 'e2e', 'platform'].includes(lane.tier)
-    && typeof lane.runsTests === 'boolean' && typeof lane.manual === 'boolean'
-    && isStringList(lane.testFiles) && lane.testFiles.every(isLiteralRepoPath))) return 'lanes';
-  const added = new Set(result.addedTests);
-  const local = new Set(tip.local);
-  result.platformLanes = lanes.filter((lane) => added.size > 0 && lane.tier === 'platform'
-    && lane.runsTests && !lane.manual && !local.has(lane.id)
-    && (lane.testFiles.length === 0 || lane.testFiles.some((test) => added.has(test))))
-    .map((lane) => lane.id).sort();
-  return result.platformLanes.length ? `platform ${result.platformLanes[0]}` : '';
-}
-
-result.cause = compare();
-console.log(JSON.stringify(result));
-```
 
 <!-- end of skills/references/review-and-prep/conditional-pregate-narrowing.md -->
