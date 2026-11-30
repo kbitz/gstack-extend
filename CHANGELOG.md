@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.137.0] - 2026-11-30
+
+### Added
+
+- The stateless `bin/review-state lane-map` command compares saved pregate lane maps, and `/review-and-prep` uses it to evaluate narrowed pregate coverage.
+
 ## [0.136.0] - 2026-11-29
 
 ### Changed
