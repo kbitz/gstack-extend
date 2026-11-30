@@ -2,6 +2,7 @@ import { isAbsolute, join } from 'node:path';
 import { buildHelp, executeBuild, type BuildOverride } from './build.ts';
 import { executeExport, EXPORT_SCHEMA } from './export.ts';
 import { FULL_REVIEW_RECORD_PREFIX, fullReviewRecordHelp, runFullReviewRecord } from './fence.ts';
+import { LANE_MAP_USAGE, laneMapHelp, laneMapSourceHash, parseLaneMapArgs, runLaneMap, type LaneMapArgumentError } from './lane-map.ts';
 import { executeRender, RENDER_EXAMPLES, RENDER_SCHEMA, RENDER_SHAPES } from './render.ts';
 import { executeShow, SHOW_SCHEMA } from './show.ts';
 import { isObj, REASON_TABLE, REQUEST_EXAMPLES, REQUEST_SHAPES, SCHEMA_VERSION, truncate80, type CommandName } from './state.ts';
@@ -30,6 +31,10 @@ Usage:
 show and export are read-only: no --input, no lock, and no state writes.
 render reads review-run-state.json without locking or modifying it and writes output files in --dir.
 full-review-record prints one FULL_REVIEW_RECORD: line with its own exit codes (full-review-record --help). /review-and-prep calls it when the fence command is available, including when state recording is unavailable.
+
+Stateless utilities (not run-state calls):
+  ${LANE_MAP_USAGE}
+  lane-map has its own exit codes (lane-map --help).
 
 Environment:
   GSTACK_EXTEND_REVIEW_STATE_LOCK_WAIT_MS  Lock wait in ms (integer 0..60000, default 5000)
@@ -84,6 +89,20 @@ const priorImportFixes = new Map([
   ['digest-mismatch', 'copy the stopped run state again and use the digest from its full receipt'],
   ['unusable-file', 'copy a regular state file into --dir as prior-run-state.json'],
 ]);
+
+const laneMapUsageFix = `Rerun as: ${LANE_MAP_USAGE}, each flag once with an absolute path (see lane-map --help). In /review-and-prep, apply the narrowing reference's lane-map failure rule; this refusal is not a run-state failure and leaves run-state recording as it was.`;
+const laneMapInternalFix = "lane-map is not a run-state call. In /review-and-prep, apply the narrowing reference's lane-map failure rule and leave run-state recording as it was. Keep this stderr in the evidence directory and report the ERROR line.";
+
+function laneMapUsageMessage(error: LaneMapArgumentError): string {
+  switch (error.kind) {
+    case 'unknown': return `unknown argument ${truncate80(error.argument)}`;
+    case 'required': return `${error.flag} is required`;
+    case 'valueless': return `${error.flag} requires a value`;
+    case 'duplicate': return `duplicate ${error.flag} flag`;
+    case 'equals': return `${error.flag}=value form is not accepted; use ${error.flag} FILE`;
+    case 'absolute': return `${error.flag} requires an absolute path`;
+  }
+}
 
 function emitResult(res: StoreResult, io: CliIo, err?: unknown): number {
   const { exitCode, ...envelope } = res;
@@ -140,6 +159,26 @@ export function main(argv: string[], io: CliIo): number {
         io.stderr(`WARNING BUILD_OVERRIDE: ${res.command} ${ov.flag} sent ${JSON.stringify(ov.sent)}; used ${JSON.stringify(ov.used)}; rule ${ov.rule}\n`);
       }
       return emitResult(res, io);
+    }
+    if (argv[0] === 'lane-map') {
+      const version = readHelperVersion(io.versionPath);
+      io.stderr(`lane-map: source sha256 ${laneMapSourceHash()}; helper ${version ?? 'unknown'}\n`);
+      try {
+        if (argv.length === 2 && (argv[1] === '--help' || argv[1] === '-h')) {
+          io.stdout(laneMapHelp());
+          return 0;
+        }
+        const parsed = parseLaneMapArgs(argv.slice(1));
+        if ('error' in parsed) {
+          const detail = { message: laneMapUsageMessage(parsed.error) };
+          return emitResult(makeEnvelope('lane-map', 'usage', detail, null, null, laneMapUsageFix, version), io);
+        }
+        io.stdout(runLaneMap(parsed.paths));
+        return 0;
+      } catch (err) {
+        const result = internalErrorResult('lane-map', err, null, version);
+        return emitResult({ ...result, fix: laneMapInternalFix }, io, err);
+      }
     }
     if (argv.length === 1 && argv[0] === '--version') {
       io.stdout(`review-state ${readHelperVersion(io.versionPath) ?? 'unknown'}\n`);
