@@ -20,7 +20,7 @@ these rules and fails when the doc, the four producers and the fixtures drift.
 | H-C | PAUSED hold, then `/pair-review` to `/review-and-prep resume` | 1 | none; additive-only | `Run /pair-review for draft PR` (prefix of the pause prompt), `<!-- review-and-prep:paused:<full-sha> -->`, `Run /review-and-prep resume` (prefix of the resume prompt) |
 | H-D | blocked and partial outputs | 1 | none; additive-only | the status words `BLOCKED`, `NEEDS_CONTEXT`, `DONE_WITH_CONCERNS`, `DONE` |
 | H-E | STOPPED hold at `/review`'s cycle cap, then `/review-and-prep continue` | 1 | none; additive-only | `Run /review-and-prep continue` (prefix of the first line) |
-| H-F | external full-suite gate: the `/review-and-prep` pause, then the caller's result line | 1 | `external-gate/v1` | `External gate: external-gate/v1;` (prefix of the pause line), `External gate result:` (prefix of the result line) |
+| H-F | external full-suite gate: the `/review-and-prep` pause, then the caller's result line and optional verified base merge | 1 | `external-gate/v1`, `external-gate-base-merge/v1` | `External gate: external-gate/v1;` (prefix of the pause line), `External gate result:` (prefix of the result line), `External gate base merge: external-gate-base-merge/v1;` (prefix of the variant line) |
 | H-G | caller to `/review-and-prep refresh` | 1 | `review-and-prep-refresh/v1` | `Refresh: review-and-prep-refresh/v1;` (prefix of the refresh line), `Refresh escalated: review-and-prep-refresh/v1;` (prefix of the escalation line), `Refresh refused: review-and-prep-refresh/v1;` (prefix of the refusal line) |
 | Stage line | the last line of the final message of `/plan-track`, `/implement`, `/review-and-prep`, `/pair-review`, `/ship-and-land`, `/full-review`, `/roadmap` and `/project-spec`, after the handoff and outside it | 1 | `stage-handoff/v1` | `Stage handoff: stage-handoff/v1;` (prefix of the line) |
 | Release disclosures | optional lines in a `/plan-track` plan file and before the stage line of a `/review-and-prep` `next: ship-and-land` exit | 1 | none; additive-only | `Release note:` / `Release notes:`, `Upgrade risk:` / `Upgrade risks:`, `User-facing change:` / `User-facing changes:` |
@@ -50,7 +50,8 @@ and never change it. Identity mismatches (repository, PR, branch) are decided be
 bare summary is considered. **No outcome authorizes a merge.** An idle agent or its
 success summary cannot authorize the next stage. Outcomes are not leases: a caller
 allows at most one in-flight stage per PR, and classifies again after a stage starts or
-the head moves.
+the head moves. The caller's own [verified base merge](#verified-base-merge) after
+classifying an H-F pause uses its self-check in place of reclassifying that pause.
 
 Outcomes route the caller's next action. They never override `/ship-and-land`'s own
 rules for what a relayed marked handoff lets it reuse (its "Trust prepared reviews by
@@ -1558,8 +1559,9 @@ The caller flow, in order:
    and classify it against the case list; an unknown version holds. Only a match
    of the caller's own policy, head, tree and base reaches `FULL_CHECK_REQUIRED`.
 4. Run the caller's own full-suite command on that head and tree, outside the
-   stage. For H-F the next action is that command, not a stage; the stage does
-   not run it.
+   stage. If the base moves after step 3, the caller can use the
+   [verified base merge](#verified-base-merge) variant and run its full suite on
+   the merge. The stage never runs the external command.
 5. Resume with `/review-and-prep resume` in the same workspace and branch, with
    the evidence directory printed at the pause, the same policy line and exactly
    one result line. Preparation restores its verified local checkpoint, including
@@ -1570,8 +1572,10 @@ The caller flow, in order:
    missing. Ordinary preparation without a checkpoint rebuilds missing
    preparation evidence before evaluating the result and never resets a
    consumed repair allowance or claims a missing repair chain. A head that moved
-   since the pause, a dirty checkout or a base merge makes the line unusable and the
-   preparation prints a new pause line; run the command again on that one.
+   since the pause, a dirty checkout or a base merge makes the line unusable unless
+   the clean merge qualifies under [Verified base merge](#verified-base-merge) and
+   the result names that merge's head and tree. Otherwise preparation re-freezes
+   and normally prints a new pause line.
 
 Text after the pause line, a PR that exists but is not `OPEN` and a PR that is
 already ready hold as `external-gate-line`, `pr-state` and `pr-ready`.
@@ -1689,6 +1693,252 @@ External gate result: pass; head: a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1; tree
 ```text fixture=f-result-fail.txt
 External gate result: fail; head: a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1; tree: b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2; command: bun run test:full; exit: 1; log: /home/example/logs/full-suite-2.log
 ```
+
+#### Verified base merge
+
+The caller can use this variant after classifying the pause as
+`FULL_CHECK_REQUIRED` and then seeing the target base move. A base move before
+classification still holds as `F-PAUSE-BASE`.
+
+1. Probe the loaded copy using
+   `grep -F 'External gate base merge: external-gate-base-merge/v1; merge:' "<installed skill dir>/SKILL.md"`.
+   When the probe fails, resume on the ordinary path. An older installation
+   ignores the variant and re-freezes.
+2. Run the quickstart below from the bound workspace. Supply the workspace path,
+   branch, the head and base SHAs from the pause, and the verified remote name
+   and its full target ref (for example, `origin refs/heads/main`). To pass
+   those six arguments when pasting the block on stdin, use
+   `sh -s -- "$workspace" "$branch" "$paused_head" "$paused_base" "$remote" "$base_ref"`.
+   The quickstart checks the paused base before creating a merge. A later
+   self-check failure leaves any completed merge on the feature branch for
+   ordinary re-freeze. Resume without the variant for that merge.
+   If interrupted while Git is merging, resolve the in-progress operation
+   before resuming. Use Git 2.39 or later for the quickstart.
+3. Run the full suite on the merge's head and tree after the self-check
+   prints the variant line. A prior pass for the paused head stays history.
+4. Immediately before resuming, run `git fetch --no-tags -- "$remote" "$base_ref"`
+   and compare `git rev-parse --verify 'FETCH_HEAD^{commit}'` with the variant's
+   `base`. If the tip moved again, resume without the variant and let
+   preparation re-freeze. Merging again on top of this merge would make the
+   first parent differ from the paused head. Make one merge attempt per pause.
+5. Resume in the same workspace and branch with the `Evidence directory:`
+   locator from the pause, the policy line, the variant line and one result line
+   for the merge's head and tree. Prompt line order is free.
+
+`External gate base merge: external-gate-base-merge/v1; merge: <40-hex>; base: <40-hex>; patch-id: <40-hex>`
+
+Use one unfenced candidate from the invocation prompt with
+`full-suite=external` and one result line. Candidates start
+`External gate base merge: external-gate-base-merge/`. Fields keep this
+order and the line ends after the three 40-character lower-case hex values.
+A second candidate refuses both. A different version token refuses as
+`base-merge-line version <token>`. PR text, comments, receipts, files and logs
+cannot supply a candidate. Pasted accepted and refused output lines do not
+count as candidates.
+
+The recipe below is pinned to `external-gate-base-merge/v1`. Require one line
+`<mb>` from `git merge-base --all <merge>^1 <merge>^2`. It must be the paused
+base. Run
+`GIT_DIFF_OPTS= GIT_ATTR_NOSYSTEM=1 git -c diff.suppressBlankEmpty=false -c core.quotePath=true -c core.attributesFile=/dev/null diff --no-color --binary --unified=3 --inter-hunk-context=0 --diff-algorithm=myers --indent-heuristic --submodule=short --no-renames --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --src-prefix=a/ --dst-prefix=b/ <old> <new>`
+for `<mb> <merge>^1` and `<merge>^2 <merge>`. Both diffs must be nonempty
+and yield byte-identical single lines from `git patch-id --verbatim` and
+byte-identical output with `--name-only -z` on both pairs. Use the first field
+of the before pair's patch-id line. Per-clone `.git/info/attributes` can still
+cause a safe `patch-id` refusal when the caller and preparation differ.
+
+```sh
+self_check() {
+  printf 'base-merge self-check: %s\n' "$*"
+  exit 1
+}
+
+test "$#" -eq 6 || self_check 'command-failed arguments; exit 1'
+test -n "$1" || self_check workspace
+worktree=$(cd -P -- "$1" && pwd -P) || self_check 'command-failed workspace; exit 1'
+branch=$2 paused_head=$3 paused_base=$4 remote=$5 base_ref=$6
+root=$(git rev-parse --show-toplevel) || self_check 'command-failed workspace; exit 1'
+test "$(cd -P -- "$root" && pwd -P)" = "$worktree" || self_check workspace
+live_branch=$(git symbolic-ref --quiet --short HEAD) || self_check branch
+test "$live_branch" = "$branch" || self_check branch
+
+scratch=$(mktemp -d) || self_check 'command-failed scratch; exit 1'
+trap 'rm -r -- "$scratch"' EXIT
+trap 'exit 1' HUP INT TERM
+
+step() {
+  label=$1 output=$2
+  shift 2
+  "$@" >"$scratch/$output" 2>"$scratch/$output.err"
+  status=$?
+  test "$status" -eq 0 && return 0
+  if test "$label:$output:$status" = patch-id:bases:1 &&
+     test ! -s "$scratch/$output" && test ! -s "$scratch/$output.err"; then
+    return 0
+  fi
+  self_check "command-failed $label; exit $status"
+}
+
+require_git() {
+  version=$(git --version) || self_check 'command-failed git-version; exit 1'
+  if printf '%s\n' "$version" | awk -v floor="$2" '
+    $1 == "git" && $2 == "version" && $3 ~ /^[0-9]+\.[0-9]+/ {
+      split($3, parts, ".")
+      old = parts[1] < 2 || (parts[1] == 2 && parts[2]+0 < floor)
+    }
+    END { exit !old }
+  '; then
+    self_check "git-too-old $1; $version; needs Git 2.$2+"
+  fi
+}
+
+clean_status() {
+  step dirty-tree status git status --porcelain=v1 -z --untracked-files=all --ignore-submodules=none
+  if test -s "$scratch/status"; then
+    step dirty-tree status-labels git -c core.quotePath=true status --porcelain=v1 --untracked-files=all --ignore-submodules=none
+    count=$(awk 'END { print NR }' "$scratch/status-labels")
+    paths=$(awk 'NR <= 3 { printf "%s%s", (NR == 1 ? "" : ", "), substr($0, 4) }' "$scratch/status-labels")
+    self_check "dirty-tree $count $paths"
+  fi
+}
+
+check_paused_base() {
+  step patch-id bases git merge-base --all "$1" "$2"
+  bases=$(awk 'END { print NR }' "$scratch/bases")
+  test "$bases" -eq 1 || self_check "patch-id merge-bases=$bases"
+  mb=$(cat "$scratch/bases")
+  test "$mb" = "$paused_base" || self_check "base-tip rewritten merge-base=$mb paused-base=$paused_base"
+}
+
+step merge-head head git rev-parse HEAD
+head=$(cat "$scratch/head")
+test "$head" = "$paused_head" || self_check "merge-head live=$head"
+clean_status
+step merge merge-head git rev-parse --git-path MERGE_HEAD
+merge_head_file=$(cat "$scratch/merge-head")
+test ! -e "$merge_head_file" || self_check merge-in-progress
+
+step base-tip fetch git fetch --no-tags -- "$remote" "$base_ref"
+step base-tip base git rev-parse --verify 'FETCH_HEAD^{commit}'
+base=$(cat "$scratch/base")
+git merge-base --is-ancestor "$base" "$head"
+status=$?
+case "$status" in
+  0) self_check base-included ;;
+  1) ;;
+  *) self_check "command-failed base-tip; exit $status" ;;
+esac
+check_paused_base "$head" "$base"
+require_git remerge-diff 36
+require_git patch-id 39
+git merge --no-ff --no-edit --no-rerere-autoupdate --no-squash --commit "$base" >"$scratch/merge" 2>"$scratch/merge.err"
+status=$?
+if test "$status" -ne 0; then
+  if test -e "$merge_head_file"; then git merge --abort; fi
+  self_check "command-failed merge; exit $status"
+fi
+step merge-head merge git rev-parse HEAD
+merge=$(cat "$scratch/merge")
+
+# c–g. Check the clean live head, its two parents, and the pinned fetched tip.
+clean_status
+step merge-head head git rev-parse HEAD
+head=$(cat "$scratch/head")
+test "$head" = "$merge" || self_check "merge-head live=$head"
+step parents parents git rev-parse "$merge^@"
+parents=$(awk 'END { print NR }' "$scratch/parents")
+test "$parents" -eq 2 || self_check "parents=$parents"
+first=$(sed -n '1p' "$scratch/parents")
+second=$(sed -n '2p' "$scratch/parents")
+test "$first" = "$paused_head" || self_check "first-parent expected=$paused_head got=$first"
+test "$second" = "$base" || self_check "base-tip second-parent=$second named=$base"
+
+# h. Reproduce the merge.
+remerge_paths() {
+  git log -1 --remerge-diff --no-renames --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --no-show-signature --format= --name-only "$@"
+}
+step remerge-diff remerge remerge_paths -z "$merge"
+if test -s "$scratch/remerge"; then
+  step remerge-diff remerge-labels remerge_paths "$merge"
+  paths=$(awk 'NF && ++n <= 3 { printf "%s%s", (n == 1 ? "" : ", "), $0 }' "$scratch/remerge-labels")
+  self_check "remerge-diff $paths"
+fi
+
+# i. Compare the paused and merged product changes.
+check_paused_base "$merge^1" "$merge^2"
+pinned_diff() {
+  GIT_DIFF_OPTS= GIT_ATTR_NOSYSTEM=1 git -c diff.suppressBlankEmpty=false -c core.quotePath=true -c core.attributesFile=/dev/null diff --no-color --binary --unified=3 --inter-hunk-context=0 --diff-algorithm=myers --indent-heuristic --submodule=short --no-renames --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --src-prefix=a/ --dst-prefix=b/ "$@"
+}
+step patch-id before pinned_diff "$mb" "$merge^1"
+test -s "$scratch/before" || self_check 'patch-id empty-delta'
+step patch-id after pinned_diff "$merge^2" "$merge"
+test -s "$scratch/after" || self_check 'patch-id pr-delta-changed'
+patch_id() { git patch-id --verbatim <"$scratch/$1"; }
+for pair in before after; do
+  step patch-id "$pair.id" patch_id "$pair"
+  lines=$(awk 'END { print NR }' "$scratch/$pair.id")
+  test "$lines" -eq 1 || self_check "patch-id patch-id-lines=$lines"
+done
+cmp -s "$scratch/before.id" "$scratch/after.id" || self_check 'patch-id pr-delta-changed'
+step patch-id before.paths pinned_diff --name-only -z "$mb" "$merge^1"
+step patch-id after.paths pinned_diff --name-only -z "$merge^2" "$merge"
+cmp -s "$scratch/before.paths" "$scratch/after.paths" || self_check 'patch-id pr-delta-changed'
+patch_id=$(awk '{ print $1 }' "$scratch/before.id")
+printf 'External gate base merge: external-gate-base-merge/v1; merge: %s; base: %s; patch-id: %s\n' "$merge" "$base" "$patch_id"
+```
+
+```text fixture=f-resume-base-merge.txt
+Run /review-and-prep resume.
+Evidence directory: /home/example/.gstack/projects/example-repo/review-and-prep/feature-handoff-demo
+Review policy: review-and-prep-policy/v1; full-suite=external
+External gate base merge: external-gate-base-merge/v1; merge: d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4; base: e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5; patch-id: f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6
+External gate result: pass; head: d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4; tree: a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7; command: bun run test:full; exit: 0; log: /home/example/logs/full-suite-merge.log
+```
+
+Preparation verifies the checkpoint, reruns the mechanical checks and compares
+the named base with the freshly fetched tip. It also checks for overlapping
+paths and changes to behavior in either dependency direction. A same-file edit
+on both sides can pass the quickstart and still be refused on resume. On acceptance,
+it reruns the gates the merge touched under their ordinary freshness rules,
+carries the merge's review coverage, runs preflight and records the accepted
+merge before evaluating the suite result in the same turn. The accepted merge
+changes the locally reviewed base. The saving is largest with
+`doc-audit-gap=auto`, when the merge may qualify for documentation-audit reuse
+under the ordinary rules.
+
+`External gate base merge: accepted; merge: <40-hex>; paused: <40-hex>; base: <40-hex>; patch-id: <40-hex>`
+
+The accepted line is preparation evidence. If a subsequent gate moves the
+head before the acceptance record is written, preparation shows the accepted
+line, names the gate that moved the head and revalidates through ordinary
+review before re-freezing. A mismatch between the result and the proposed
+merge itself refuses the variant.
+
+<a id="base-merge-refusal-tokens"></a>
+
+On refusal, `External gate base merge: refused (<token> <context>)` is exit
+output before the evidence locator and the new pause line. Neither the accepted
+line nor the refusal authorizes a stage or merge. Preparation revalidates and
+re-freezes through the ordinary path, including its existing BLOCKED stops.
+The refused attempt grants no result credit, even on matching head and tree.
+If re-freezing reaches a new pause, reuse an existing suite result only when
+the new pause names the same head and tree. Otherwise run the suite on the new
+frozen pair.
+
+| Refusal token | Meaning | Caller action |
+|---|---|---|
+| `base-merge-line` | `malformed`, `duplicate`, `no-result` or `version <token>`. | Fix the grammar and send exactly one variant with the result line. |
+| `refresh-checkpoint` | The checkpoint is from a base-move refresh. | Resume H-G without the variant. Never send it on a `refresh--` resume. |
+| `pending-repair` | A repair chain still awaits its full-gate rerun. | Resume without the variant until the chain closes. |
+| `dirty-tree` | The workspace contains changes, with a count and up to three paths, or has a merge in progress (`0 MERGE_HEAD`). | Commit or remove the listed paths. For `0 MERGE_HEAD`, resolve the in-progress merge. |
+| `merge-head` | `live=<sha>` names a different HEAD or `result=<sha>` names the result whose head or tree failed to match. | Name the live HEAD and send a result for its head and tree. |
+| `parents=` | The merge has a different parent count. | Resume without the variant, or use the quickstart if the checkout is back at the paused head. |
+| `first-parent` | `expected=<sha> got=<sha>` or `no-checkpoint`. | Resume without the variant, or use the quickstart if the checkout is back at the paused head. |
+| `base-tip` | `second-parent=<sha> named=<sha>`, `fetched=<sha> named=<sha>` or `rewritten merge-base=<sha> paused-base=<sha>`. | Resume without the variant. |
+| `remerge-diff` | Reproducing the merge differs on the listed paths. | Resume without the variant. |
+| `patch-id` | `merge-bases=<n>`, `empty-delta`, `pr-delta-changed`, `patch-id-lines=<n>` or `named computed=<sha>`. | Resume without the variant. |
+| `behavior-impact` | The base and PR overlap on paths (`overlap <paths>`) or their behavior interacts through the named paths or contract. | Resume without the variant. |
+| `git-too-old` | A failed check reports `<step>; <git --version output>; needs Git 2.36+\|2.39+` on an older Git. | Upgrade Git. |
+| `command-failed` | A check failed and reports `<step>; exit <n>; evidence <invocation-relative path>`. | Read the evidence, retry once, then resume without the variant. |
 
 ### Grammar H-G base-move refresh
 

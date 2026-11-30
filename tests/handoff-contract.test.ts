@@ -22,13 +22,16 @@
  * parser conforms. No network and no live `gh`: live state is fake, per case.
  */
 
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { RECEIPT_KEYS } from '../src/review-delegate/delegate.ts';
 import { composeGreptileValue, evalGrammar, FIELD_FMT, getActiveBinding, makeCtx, renderBlock, renderComment, renderDelegationPolicyLine, renderDisclosures, renderFinal, renderStageHandoffLine } from '../src/review-state/render.ts';
 import { ENUMS, validateStoredState, type ReviewRunState } from '../src/review-state/state.ts';
+import { GIT_ENV as FIXTURE_GIT_ENV } from './helpers/fixture-repo.ts';
 import { referenceText } from './helpers/skill-protocols.ts';
 
 const ROOT = join(import.meta.dir, '..');
@@ -960,14 +963,14 @@ describe('(A) the doc is the oracle', () => {
 
   test('embedded fixtures are byte-locked to the fixture files', () => {
     const embedded = [...DOC.matchAll(/^```text fixture=(\S+)\n([\s\S]*?)\n```$/gm)];
-    expect(embedded.map((m) => m[1]).sort()).toEqual(['a-success.txt', 'b-narrowed-pregate-lane-map.txt', 'b-prepared.txt', 'c-pause.txt', 'c-resume.txt', 'e-continue.txt', 'f-pause.txt', 'f-result-fail.txt', 'f-result-pass.txt', 'g-escalated.txt', 'g-invocation.txt', 'g-refreshed.txt', 'g-refused.txt', 'release-disclosures-forms.txt', 'release-disclosures-plan.txt', 'release-disclosures-review.txt', 'stage-line.txt', 'stage-lines.txt']);
+    expect(embedded.map((m) => m[1]).sort()).toEqual(['a-success.txt', 'b-narrowed-pregate-lane-map.txt', 'b-prepared.txt', 'c-pause.txt', 'c-resume.txt', 'e-continue.txt', 'f-pause.txt', 'f-result-fail.txt', 'f-result-pass.txt', 'f-resume-base-merge.txt', 'g-escalated.txt', 'g-invocation.txt', 'g-refreshed.txt', 'g-refused.txt', 'release-disclosures-forms.txt', 'release-disclosures-plan.txt', 'release-disclosures-review.txt', 'stage-line.txt', 'stage-lines.txt']);
     for (const m of embedded) expect(m[2], m[1]).toBe(readFileSync(join(FIXTURES, m[1]), 'utf8').trimEnd());
   });
 
   test('every detection prefix is a byte-frozen anchor in the Versions table', () => {
     const frozen = tableRows(section('## Versions')).map((r) => r[4]).join(' ');
     for (const p of ['Run /review-and-prep', 'Run /review-and-prep resume', 'Run /review-and-prep continue', 'Run /pair-review for draft PR', 'Run /ship-and-land for this prepared PR',
-      'External gate: external-gate/v1;', 'External gate result:']) {
+      'External gate: external-gate/v1;', 'External gate result:', 'External gate base merge: external-gate-base-merge/v1;']) {
       expect(frozen, p).toContain(`\`${p}`);
     }
   });
@@ -1903,6 +1906,45 @@ function parseResult(line: string): ExternalResult | null {
   return { result: r[1] as 'pass' | 'fail', head: h[1], tree: t[1], command: c[1], exit: code, log: l[1] };
 }
 
+const BASE_MERGE_PREFIX = 'External gate base merge: external-gate-base-merge/';
+const BASE_MERGE_CAPABILITY = BASE_MERGE_PREFIX + 'v1; merge:';
+const BASE_MERGE_TEMPLATE = BASE_MERGE_CAPABILITY + ' <40-hex>; base: <40-hex>; patch-id: <40-hex>';
+const BASE_MERGE_ACCEPTED = 'External gate base merge: accepted; merge: <40-hex>; paused: <40-hex>; base: <40-hex>; patch-id: <40-hex>';
+const BASE_MERGE_REFUSED = 'External gate base merge: refused (<token> <context>)';
+
+type BaseMergeInput =
+  | { kind: 'candidate'; merge: string; base: string; patchId: string }
+  | { kind: 'refused'; reason: string }
+  | { kind: 'absent' };
+
+// Test model of the invoking-prompt grammar. Git bindings are checked separately.
+function parseBaseMerge(prompt: string, source: 'prompt' | 'pr-text', policy: string | null): BaseMergeInput {
+  if (source !== 'prompt' || parsePolicy(policy ?? '')?.get('full-suite') !== 'external') return { kind: 'absent' };
+  const lines: string[] = [];
+  let fence = '';
+  for (const line of prompt.split(/\r?\n/)) {
+    if (fence) {
+      if (new RegExp('^ {0,3}' + fence[0] + '{' + fence.length + ',}\\s*$').test(line)) fence = '';
+      continue;
+    }
+    const opener = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    if (opener) fence = opener[1]!;
+    else lines.push(line);
+  }
+  const candidates = lines.filter((line) => line.startsWith(BASE_MERGE_PREFIX));
+  if (!candidates.length) return { kind: 'absent' };
+  const refuse = (context: string): BaseMergeInput => ({ kind: 'refused', reason: 'base-merge-line ' + context });
+  if (candidates.length !== 1) return refuse('duplicate');
+  const payload = candidates[0]!.slice(BASE_MERGE_PREFIX.length);
+  const version = /^([^;\s]+);/.exec(payload)?.[1];
+  if (version && version !== 'v1') return refuse('version external-gate-base-merge/' + version);
+  const match = /^v1; merge: ([0-9a-f]{40}); base: ([0-9a-f]{40}); patch-id: ([0-9a-f]{40})$/.exec(payload);
+  if (!match) return refuse('malformed');
+  const results = lines.filter((line) => line.startsWith('External gate result:'));
+  if (results.length !== 1 || !parseResult(results[0]!)) return refuse('no-result');
+  return { kind: 'candidate', merge: match[1]!, base: match[2]!, patchId: match[3]! };
+}
+
 interface ResumeLive { head: string; tree: string; clean: boolean }
 type ResumeDecision = 'accept-pass' | 'accept-fail' | 'new-pause' | 'default';
 /** The skill's Resume rule as a model: which result line, if any, the gate slot accepts. Not installed-agent proof. */
@@ -2014,6 +2056,69 @@ describe('(E) the external gate and lean parent reads', () => {
     expect(resumeDecision(pass, 'prompt', null, live).decision).toBe('default');
     // Naming both values is the repeated key that reads as none supplied.
     expect(resumeDecision(pass, 'prompt', 'review-and-prep-policy/v1; full-suite=final; full-suite=external', live).decision).toBe('default');
+  });
+
+  // Value: protects=the variant is bound to one result and its invoking prompt; fails_when=output, malformed, duplicate or future input grants credit; why_new=Track 110D; seam=H-F prompt
+  test('strictly parses the embedded verified base merge resume prompt', () => {
+    const prompt = readFileSync(join(FIXTURES, 'f-resume-base-merge.txt'), 'utf8');
+    const lines = prompt.trimEnd().split('\n');
+    const line = lines.find((entry) => entry.startsWith(BASE_MERGE_PREFIX))!;
+    const result = lines.find((entry) => entry.startsWith('External gate result:'))!;
+    const hashes = line.match(/[0-9a-f]{40}/g)!;
+    const parse = (text: string) => parseBaseMerge(text, 'prompt', POLICY_EXTERNAL);
+    const candidate = { kind: 'candidate', merge: hashes[0]!, base: hashes[1]!, patchId: hashes[2]! };
+    expect(parse(prompt)).toEqual(candidate);
+    expect(parseResult(result)?.head).toBe(candidate.merge);
+    expect(lines.some((entry) => entry.startsWith('Evidence directory: '))).toBe(true);
+    expect(parse(lines.reverse().join('\n'))).toEqual(candidate);
+    const fenced = ['~~~text', line, '~~~'].join('\n');
+    expect(parse(prompt.replace(line, fenced))).toEqual({ kind: 'absent' });
+    expect(parse(fenced + '\n' + prompt)).toEqual(candidate);
+    expect(parse('External gate base merge: refused (dirty-tree 1 work.txt)\n' + prompt)).toEqual(candidate);
+    expect(parse(BASE_MERGE_ACCEPTED + '\n' + BASE_MERGE_REFUSED)).toEqual({ kind: 'absent' });
+    expect(parseBaseMerge(prompt, 'pr-text', POLICY_EXTERNAL)).toEqual({ kind: 'absent' });
+    expect(parseBaseMerge(prompt, 'prompt', null)).toEqual({ kind: 'absent' });
+    for (const [edited, context] of [
+      [line.replace(candidate.merge, 'A'.repeat(40)), 'malformed'],
+      [line.replace(candidate.base, 'a'.repeat(39)), 'malformed'],
+      [line.replace(/(merge: \w+); (base: \w+)/, '$2; $1'), 'malformed'],
+      [line + '; extra', 'malformed'],
+      [line.replace('/v1;', '/v2;'), 'version external-gate-base-merge/v2'],
+      [line + '\n' + line, 'duplicate'],
+    ] as const) {
+      expect(parse(prompt.replace(line, edited))).toEqual({ kind: 'refused', reason: 'base-merge-line ' + context });
+    }
+    expect(parse(prompt.replace(result, ''))).toEqual({ kind: 'refused', reason: 'base-merge-line no-result' });
+    expect(parse(prompt.replace(result, result + '\n' + result))).toEqual({ kind: 'refused', reason: 'base-merge-line no-result' });
+  });
+
+  // Value: protects=only the supported version advertises the feature; fails_when=the literal or templates drift; why_new=Track 110D versioning; seam=installed skill probe
+  test('probes the current base merge capability and locks the H-F templates', () => {
+    const probe = (skill: string) => spawnSync('grep', ['-F', BASE_MERGE_CAPABILITY], { input: skill }).status;
+    expect(probe(SKILLS['review-and-prep'])).toBe(0);
+    expect(probe('No base merge variant.')).toBe(1);
+    expect(probe(BASE_MERGE_CAPABILITY.replace('/v1;', '/v2;'))).toBe(1);
+    const ref = squash(referenceText('review-and-prep', 'conditional-external-resume'));
+    for (const template of [BASE_MERGE_TEMPLATE, BASE_MERGE_ACCEPTED, BASE_MERGE_REFUSED]) {
+      expect(doc).toContain(template);
+      expect(ref).toContain(template);
+    }
+  });
+
+  // Value: protects=optional evidence leaves the pause and ready envelopes unchanged; fails_when=a diagnostic reclassifies a pause or a stale base pause advances; why_new=Track 110D envelopes; seam=classifier
+  test('base merge lines leave H-F and H-B classification unchanged', () => {
+    expect(run('F-PAUSE-BASE').outcome).toBe(HOLD);
+    expect(run('F-PAUSE-BASE').mismatches.map((m) => m.binding)).toEqual(['base']);
+    for (const prefix of [
+      'External gate base merge: refused (dirty-tree 1 work.txt)\n',
+      BASE_MERGE_ACCEPTED.replaceAll('<40-hex>', FIX.vars.HEAD) +
+        '\nExternal gate result no longer matches HEAD after Preflight.\n',
+    ]) {
+      expect(run('F-PAUSE', { prefix }).outcome).toBe(FULL);
+      expect(run('F-PAUSE', { prefix }).handoff).toBe('H-F');
+    }
+    expect(run('B-TRUSTED').handoff).toBe('H-B');
+    expect(run('B-TRUSTED').outcome).toBe(TRUSTED);
   });
 
   // Value: protects=skill and doc print the same three line templates, and a consumer without H-F holds the pause as a bare summary; fails_when=a template drifts between skill and doc or the fallback stops holding; why_new=new line formats; seam=none; no_claim=installed-agent execution
@@ -4246,4 +4351,712 @@ describe('(M) merge-only refresh (H-G)', () => {
       'A consumer without H-G reads the escalation line as H-D `HOLD` (a bare summary with a full SHA) and the refusal line as H-D `REFUSE` (a bare summary with no binding).',
     );
   });
+});
+
+describe('Track 110D verified external-gate base merge', () => {
+  const POLICY = 'review-and-prep-policy/v1; full-suite=external';
+  const REF = referenceText('review-and-prep', 'conditional-external-resume');
+  const localCommands = [...REF.matchAll(/`([^`\n]+)`/g)].map((match) => match[1]!);
+  const BASE_REF = 'refs/heads/main';
+  const GIT_ENV = {
+    ...FIXTURE_GIT_ENV,
+    GIT_AUTHOR_NAME: 'Handoff fixture',
+    GIT_AUTHOR_EMAIL: 'handoff@example.test',
+    GIT_COMMITTER_NAME: 'Handoff fixture',
+    GIT_COMMITTER_EMAIL: 'handoff@example.test',
+  };
+  let root: string;
+  let seed: string;
+  let ancestor: string;
+  let pausedBase: string;
+  let paused: string;
+  let base: string;
+
+  function processResult(executable: string, args: string[], cwd: string, input?: string | Buffer, env = GIT_ENV) {
+    const result = spawnSync(executable, args, { cwd, env, input, timeout: 15_000 });
+    if (result.error) throw result.error;
+    if (result.status === null) throw new Error(`${executable} terminated by ${result.signal}`);
+    return { status: result.status, out: result.stdout, err: result.stderr };
+  }
+
+  function git(cwd: string, ...args: string[]): string {
+    const result = processResult('git', args, cwd);
+    if (result.status !== 0) throw new Error(`git ${args.join(' ')}: ${result.err}`);
+    return result.out.toString().trimEnd();
+  }
+
+  function write(cwd: string, path: string, value: string) {
+    writeFileSync(join(cwd, path), value);
+    git(cwd, 'add', '--', path);
+  }
+
+  function commit(cwd: string, message: string) {
+    git(cwd, 'commit', '--quiet', '-m', message);
+    return git(cwd, 'rev-parse', 'HEAD');
+  }
+
+  function numbered(changes: Record<number, string> = {}) {
+    return Array.from({ length: 24 }, (_, i) => changes[i + 1] ?? `line ${i + 1}`).join('\n') + '\n';
+  }
+
+  beforeAll(() => {
+    const version = git(ROOT, '--version');
+    const [, major, minor] = version.match(/git version (\d+)\.(\d+)/) ?? [];
+    if (!(Number(major) > 2 || (Number(major) === 2 && Number(minor) >= 39))) {
+      throw new Error(`Git 2.39+ required for verified base merge fixture; found ${version}`);
+    }
+    root = mkdtempSync(join(tmpdir(), 'handoff-base-merge-'));
+    seed = join(root, 'seed');
+    git(root, 'init', '--quiet', '--object-format=sha1', '--initial-branch=main', seed);
+    write(seed, 'product.txt', numbered());
+    ancestor = commit(seed, 'common ancestor');
+    write(seed, 'paused-base.txt', 'base at pause\n');
+    pausedBase = commit(seed, 'paused base');
+    git(seed, 'switch', '--quiet', '-c', 'feature');
+    write(seed, 'product.txt', numbered({ 10: 'reviewed product change' }));
+    write(seed, 'pr-extra.txt', 'reviewed addition\n');
+    paused = commit(seed, 'reviewed PR');
+    git(seed, 'switch', '--quiet', 'main');
+    write(seed, 'base.txt', 'new base content\n');
+    base = commit(seed, 'published base update');
+  });
+
+  afterAll(() => {
+    if (root) rmSync(root, { recursive: true, force: true });
+  });
+
+  function clone(name: string, isolatedRemote = false) {
+    const cwd = join(root, name);
+    git(root, 'clone', '--quiet', '--branch', 'feature', seed, cwd);
+    if (isolatedRemote) {
+      const remote = join(root, `${name}-remote.git`);
+      git(root, 'clone', '--quiet', '--bare', seed, remote);
+      git(cwd, 'remote', 'set-url', 'origin', remote);
+    }
+    return cwd;
+  }
+
+  function merge(cwd: string, tip = base) {
+    git(cwd, 'merge', '--quiet', '--no-ff', '--no-edit', '--no-rerere-autoupdate', tip);
+    return git(cwd, 'rev-parse', 'HEAD');
+  }
+
+  function producerCommand(prefix: string): string {
+    if (localCommands.includes(prefix)) return prefix;
+    const matches = Array.from(new Set(localCommands.filter((line) => line.startsWith(prefix))));
+    expect(matches, prefix).toHaveLength(1);
+    return matches[0]!;
+  }
+
+  const quote = (value: string) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
+
+  function runProducer(
+    cwd: string, command: string, values: Record<string, string> = {}, input?: Buffer,
+  ) {
+    const body = command.replace(/<([\w-]+)>/g, (_, key: string) => quote(values[key]!));
+    return processResult('sh', ['-c', body], cwd, input);
+  }
+
+  interface Snapshot { head: string; tree: string; base: string }
+  interface MergeClaim { merge: string; base: string; patchId: string }
+  interface Acceptance extends MergeClaim { paused: string; pausedBase: string; tree: string }
+  interface JournalRecord {
+    sequence: number;
+    pauseSequence: number;
+    previous: string | null;
+    snapshot: Snapshot;
+    acceptance?: Acceptance;
+  }
+  type ResumeStep = 'refresh-checkpoint' | 'pending-repair';
+
+  function snapshot(cwd: string, tip: string): Snapshot {
+    return { head: git(cwd, 'rev-parse', 'HEAD'), tree: git(cwd, 'rev-parse', 'HEAD^{tree}'), base: tip };
+  }
+
+  function mergeClaim(cwd: string, merge: string, tip = base): MergeClaim {
+    const old = git(cwd, 'merge-base', '--all', `${merge}^1`, `${merge}^2`);
+    const delta = runProducer(cwd, producerCommand('GIT_DIFF_OPTS= '), { old, new: `${merge}^1` });
+    const patch = runProducer(cwd, producerCommand('git patch-id --verbatim'), {}, delta.out);
+    expect([delta.status, patch.status]).toEqual([0, 0]);
+    return { merge, base: tip, patchId: patch.out.toString().split(/\s+/)[0]! };
+  }
+
+  function pause(cwd: string, tip = pausedBase) {
+    const dir = mkdtempSync(join(root, 'evidence-'));
+    const state = snapshot(cwd, tip);
+    writeFileSync(join(dir, 'external-gate-1.json'), JSON.stringify({
+      sequence: 1, pauseSequence: 1, previous: null, snapshot: state,
+    } satisfies JournalRecord), { flag: 'wx' });
+    return dir;
+  }
+
+  const hash = (text: string) => createHash('sha256').update(text).digest('hex');
+
+  // The prose binds each acceptance to the original pause and to the preceding record.
+  function readJournal(dir: string) {
+    const entries = readdirSync(dir).filter((name) => /^external-gate-\d+\.json$/.test(name));
+    const records: JournalRecord[] = [];
+    let previous: string | null = null;
+    let pauseSequence = 0;
+    for (let sequence = 1; sequence <= entries.length; sequence++) {
+      const raw = readFileSync(join(dir, `external-gate-${sequence}.json`), 'utf8');
+      const record = JSON.parse(raw) as JournalRecord;
+      if (!record.acceptance) pauseSequence = sequence;
+      expect(record).toMatchObject({ sequence, pauseSequence, previous });
+      records.push(record);
+      previous = hash(raw);
+    }
+    return { records, previous };
+  }
+
+  function attemptDir(dir: string, sha: string) {
+    for (let n = 1; ; n++) {
+      const path = join(dir, `base-merge-${sha.slice(0, 12)}-${n}`);
+      try {
+        mkdirSync(path);
+        return path;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      }
+    }
+  }
+
+  function recordedRunner(cwd: string, evidence: string) {
+    let number = 0;
+    return (step: string, command: string, values: Record<string, string> = {}, input?: Buffer): Buffer => {
+      const result = runProducer(cwd, command, values, input);
+      const name = `${++number}-${step}`;
+      for (const [suffix, content] of [['out', result.out], ['err', result.err], ['status', String(result.status)]] as const) {
+        writeFileSync(join(evidence, `${name}.${suffix}`), content, { flag: 'wx' });
+      }
+      const noMergeBase = command.startsWith('git merge-base --all ') && result.status === 1 &&
+        result.out.length === 0 && result.err.length === 0;
+      if (result.status !== 0 && !noMergeBase) {
+        throw new Error(`command-failed ${step}; exit ${result.status}; evidence ${evidence.split('/').at(-1)}/${name}.err`);
+      }
+      return result.out;
+    };
+  }
+
+  type RunCheck = ReturnType<typeof recordedRunner>;
+  const asLines = (output: Buffer) => output.toString().split('\n').filter(Boolean);
+  const asPaths = (output: Buffer) => output.toString().split('\0').filter(Boolean);
+  const extractPaths = (pathList: string[]) => pathList.slice(0, 3).join(' ');
+
+  // The fixture executes the reference's Git commands. Journal handling and judgment are models.
+  function localProof(
+    runCheck: RunCheck, claim: MergeClaim, previous: Pick<Snapshot, 'head' | 'base'> | null,
+  ) {
+    const { merge, base: named } = claim;
+    const values = { merge };
+    const parents = asLines(runCheck('parents', producerCommand('git rev-parse <merge>^@'), values));
+    if (parents.length !== 2) throw new Error(`parents=${parents.length}`);
+    const [first, second] = parents as [string, string];
+    if (!previous) throw new Error('first-parent no-checkpoint');
+    if (first !== previous.head) throw new Error(`first-parent expected=${previous.head} got=${first}`);
+    if (second !== named) throw new Error(`base-tip second-parent=${second} named=${named}`);
+    const remerge = asPaths(runCheck('remerge-diff', producerCommand('git log -1 --remerge-diff '), values));
+    if (remerge.length) throw new Error(`remerge-diff ${extractPaths(remerge)}`);
+    const bases = asLines(runCheck('patch-id', producerCommand('git merge-base --all '), values));
+    if (bases.length !== 1) throw new Error(`patch-id merge-bases=${bases.length}`);
+    const [mb] = bases as [string];
+    if (mb !== previous.base) throw new Error(`base-tip rewritten merge-base=${mb} paused-base=${previous.base}`);
+
+    const pinnedDiff = producerCommand('GIT_DIFF_OPTS= ');
+    const before = { old: mb, new: first };
+    const after = { old: second, new: merge };
+    const beforeDiff = runCheck('patch-id', pinnedDiff, before);
+    const afterDiff = runCheck('patch-id', pinnedDiff, after);
+    if (!beforeDiff.length) throw new Error('patch-id empty-delta');
+    if (!afterDiff.length) throw new Error('patch-id pr-delta-changed');
+    const ids = [beforeDiff, afterDiff].map((delta) => runCheck('patch-id', producerCommand('git patch-id --verbatim'), {}, delta));
+    const [beforeId, afterId] = ids as [Buffer, Buffer];
+    for (const id of ids) {
+      const count = asLines(id).length;
+      if (count !== 1) throw new Error(`patch-id patch-id-lines=${count}`);
+    }
+    if (!beforeId.equals(afterId)) throw new Error('patch-id pr-delta-changed');
+    const computed = beforeId.toString().split(/\s+/)[0];
+    if (computed !== claim.patchId) throw new Error(`patch-id named computed=${computed}`);
+    const nameOnly = pinnedDiff.replace('<old>', '--name-only -z <old>');
+    const prPaths = runCheck('patch-id', nameOnly, before);
+    if (!prPaths.equals(runCheck('patch-id', nameOnly, after))) throw new Error('patch-id pr-delta-changed');
+    const basePaths = asPaths(runCheck('behavior-impact', nameOnly, { old: mb, new: second }));
+    return { basePaths, prPaths: asPaths(prPaths) };
+  }
+
+  function variant({ merge, base, patchId }: MergeClaim) {
+    return `External gate base merge: external-gate-base-merge/v1; merge: ${merge}; base: ${base}; patch-id: ${patchId}`;
+  }
+
+  function resultFor({ head, tree }: Pick<Snapshot, 'head' | 'tree'>) {
+    return `External gate result: pass; head: ${head}; tree: ${tree}; command: fixture suite; exit: 0; log: fixture.log`;
+  }
+
+  function resumePrompt(dir: string, state: Snapshot, claim?: MergeClaim) {
+    return ['Run /review-and-prep resume', `Evidence directory: ${dir}`, POLICY,
+      claim && variant(claim), resultFor(state)].filter(Boolean).join('\n');
+  }
+
+  function verifyResume(cwd: string, dir: string, prompt: string, options: {
+    blocked?: ResumeStep;
+    behaviorImpact?: string;
+    interrupt?: 'before-record' | 'after-record';
+  } = {}) {
+    const claim = parseBaseMerge(prompt, 'prompt', POLICY);
+    if (claim.kind === 'refused') return { result: 'new-pause', refusal: claim.reason };
+    if (claim.kind === 'absent') return { result: 'new-pause' };
+    const checks = recordedRunner(cwd, attemptDir(dir, claim.merge));
+    try {
+      if (options.blocked) throw new Error(options.blocked);
+      if (checks('dirty-tree', producerCommand('git status --porcelain=v1 -z ')).length) {
+        const labels = asLines(checks('dirty-tree', producerCommand('git -c core.quotePath=true status ')));
+        throw new Error(`dirty-tree ${labels.length} ${extractPaths(labels.map((entry) => entry.slice(3)))}`);
+      }
+      const mergeHead = checks('dirty-tree', producerCommand('git rev-parse --git-path MERGE_HEAD')).toString().trimEnd();
+      if (existsSync(resolve(cwd, mergeHead))) throw new Error('dirty-tree 0 MERGE_HEAD');
+      const head = checks('merge-head', producerCommand('git rev-parse HEAD')).toString().trimEnd();
+      if (head !== claim.merge) throw new Error(`merge-head live=${head}`);
+      const tree = checks('merge-head', producerCommand('git rev-parse <merge>^{tree}'), { merge: claim.merge }).toString().trimEnd();
+      const r = parseResult(prompt.split('\n').find((line) => line.startsWith('External gate result:'))!);
+      if (r?.head !== head || r.tree !== tree) throw new Error(`merge-head result=${r?.head}`);
+
+      const { records, previous } = readJournal(dir);
+      const latest = records.at(-1);
+      const prior = latest?.acceptance;
+      const replay = prior?.merge === claim.merge && prior.base === claim.base && prior.patchId === claim.patchId;
+      const checked = replay ? { head: prior.paused, base: prior.pausedBase } : latest?.snapshot;
+      const { basePaths, prPaths } = localProof(checks, claim, checked ?? null);
+      checks('base-tip', producerCommand('git fetch --no-tags -- <base-remote> <base-ref>'), { 'base-remote': 'origin', 'base-ref': BASE_REF });
+      const fetched = checks('base-tip', producerCommand("git rev-parse --verify 'FETCH_HEAD^{commit}'")).toString().trimEnd();
+      if (fetched !== claim.base) throw new Error(`base-tip fetched=${fetched} named=${claim.base}`);
+
+      if (!replay) {
+        const overlap = basePaths.filter((path) => prPaths.includes(path));
+        if (overlap.length) throw new Error(`behavior-impact overlap ${extractPaths(overlap)}`);
+        if (options.behaviorImpact) throw new Error(`behavior-impact ${options.behaviorImpact}`);
+        if (options.interrupt === 'before-record') return { result: 'interrupted' };
+        const sequence = records.length + 1;
+        const record: JournalRecord = {
+          sequence, pauseSequence: latest!.pauseSequence, previous,
+          snapshot: { head, tree, base: claim.base },
+          acceptance: { merge: claim.merge, base: claim.base, patchId: claim.patchId, paused: checked!.head, pausedBase: checked!.base, tree },
+        };
+        writeFileSync(join(dir, `external-gate-${sequence}.json`), JSON.stringify(record), { flag: 'wx' });
+        if (options.interrupt === 'after-record') return { result: 'interrupted' };
+      }
+      return { result: resumeDecision(prompt, 'prompt', POLICY, { head, tree, clean: true }).decision, replay };
+    } catch (error) {
+      if (!(error instanceof Error) || !/^(dirty-tree |merge-head |parents=|first-parent |base-tip |remerge-diff |patch-id |behavior-impact |command-failed |refresh-checkpoint$|pending-repair$)/.test(error.message)) throw error;
+      return { result: 'new-pause', refusal: error.message };
+    }
+  }
+
+  function quickstart(cwd: string, opts: { head?: string; workspace?: string; branch?: string; env?: typeof GIT_ENV } = {}) {
+    const quickstart = section('#### Verified base merge').match(/```sh\n([\s\S]*?)\n```/)?.[1];
+    expect(quickstart).toBeDefined();
+    return processResult('sh', ['-s', '--', opts.workspace ?? cwd, opts.branch ?? 'feature',
+      opts.head ?? paused, pausedBase, 'origin', BASE_REF], cwd, quickstart, opts.env);
+  }
+
+  test('caller classifies the pause, runs the documented quickstart and resumes only from the fresh tip', () => {
+    const cwd = clone('caller', true);
+    const dir = pause(cwd);
+    const state = snapshot(cwd, pausedBase);
+    const fixture = FIX.cases['F-PAUSE'];
+    const pauseText = fixtureText(fixture).replace(VARS.HEAD, state.head)
+      .replace(VARS.TREE, state.tree).replace(VARS.BASE, state.base);
+    const live = withVars({ ...FIX.defaults.live.F, headSha: state.head, headTree: state.tree, baseTip: state.base });
+    expect(classify(pauseText, FIX.defaults.provenance, live).outcome).toBe(FULL);
+    expect(classify(pauseText, FIX.defaults.provenance, { ...live, baseTip: base }).mismatches.map((m) => m.binding)).toEqual(['base']);
+
+    const output = quickstart(cwd);
+    expect(output.err.toString(), 'quickstart stderr').not.toContain('fatal:');
+    expect(output.status, output.out.toString()).toBe(0);
+    const merged = snapshot(cwd, base);
+    const claim = mergeClaim(cwd, merged.head);
+    expect(output.out.toString().trimEnd()).toBe(variant(claim));
+    expect(classify(pauseText, FIX.defaults.provenance, { ...live, headSha: merged.head, headTree: merged.tree, baseTip: base }).outcome).toBe(HOLD);
+
+    // This is the caller's documented own merge, so it uses the self-check
+    // instead of classifying its original pause on the moved HEAD again.
+    const refetch = () => {
+      git(cwd, 'fetch', '--no-tags', 'origin', BASE_REF);
+      return git(cwd, 'rev-parse', 'FETCH_HEAD');
+    };
+    const nextPrompt = () => resumePrompt(dir, merged, refetch() === base ? claim : undefined);
+    expect(nextPrompt()).toContain(variant(claim));
+    expect(verifyResume(cwd, dir, nextPrompt())).toEqual({ result: 'accept-pass', replay: false });
+    expect(verifyResume(cwd, dir, resumePrompt(dir, merged))).toEqual({ result: 'new-pause' });
+
+    git(cwd, 'switch', '--quiet', '-C', 'publish', base);
+    write(cwd, 'late.txt', 'base advanced during the suite\n');
+    const nextBase = commit(cwd, 'late base');
+    git(cwd, 'push', '--quiet', 'origin', 'HEAD:refs/heads/main');
+    git(cwd, 'switch', '--quiet', 'feature');
+    expect(refetch()).toBe(nextBase);
+    expect(nextPrompt()).not.toContain('External gate base merge:');
+    expect(snapshot(cwd, base)).toEqual(merged);
+  }, 30_000);
+
+  test.each(['diff.noprefix', 'core.attributesFile', 'patchid.stable', 'diff.orderFile'])(
+    'documented quickstart matches producer with caller %s config',
+    (setting) => {
+      const cwd = clone(`config-${setting}`);
+      const attrs = join(root, 'caller-attributes');
+      const order = join(root, 'caller-file-order');
+      const config = join(root, `caller-${setting}-config`);
+      writeFileSync(attrs, '*.txt -diff\n');
+      writeFileSync(order, 'product.txt\npr-extra.txt\n');
+      git(cwd, 'config', '--file', config, setting, ({
+        'core.attributesFile': attrs,
+        'diff.orderFile': order,
+      } as Record<string, string>)[setting] ?? 'true');
+      const callerEnv = { ...GIT_ENV, GIT_CONFIG_GLOBAL: config };
+      if (setting === 'diff.orderFile') {
+        const args = ['diff', '--name-only', pausedBase, paused];
+        expect(git(cwd, ...args)).toBe('pr-extra.txt\nproduct.txt');
+        const reordered = processResult('git', args, cwd, undefined, callerEnv);
+        expect(reordered.status).toBe(0);
+        expect(reordered.out.toString().trimEnd()).toBe('product.txt\npr-extra.txt');
+      }
+      const output = quickstart(cwd, { env: callerEnv });
+      expect(output.status, output.out.toString() + output.err.toString()).toBe(0);
+      expect(output.out.toString().trimEnd()).toBe(variant(mergeClaim(cwd, git(cwd, 'rev-parse', 'HEAD'))));
+    },
+  );
+
+  test.each([
+    ['wrong workspace', 'workspace'],
+    ['wrong branch', 'branch'],
+    ['wrong head', 'merge-head live='],
+    ['dirty tree', 'dirty-tree 1 scratch.txt'],
+    ['merge in progress', 'merge-in-progress'],
+    ['base already included', 'base-included'],
+  ] as const)('quickstart precondition %s leaves HEAD unchanged', (name, token) => {
+    const cwd = clone(`precondition-${token.split(' ')[0]}`);
+    const opts: Parameters<typeof quickstart>[1] = {};
+    switch (name) {
+      case 'wrong workspace': opts.workspace = seed; break;
+      case 'wrong branch': opts.branch = 'main'; break;
+      case 'wrong head': opts.head = pausedBase; break;
+      case 'dirty tree': writeFileSync(join(cwd, 'scratch.txt'), 'untracked\n'); break;
+      case 'merge in progress': {
+        const pending = git(cwd, 'commit-tree', git(cwd, 'rev-parse', 'HEAD^{tree}'), '-p', paused, '-m', 'pending');
+        git(cwd, 'merge', '--quiet', '--no-ff', '--no-commit', pending);
+        break;
+      }
+      case 'base already included': opts.head = merge(cwd); break;
+    }
+    const before = git(cwd, 'rev-parse', 'HEAD');
+    const output = quickstart(cwd, opts);
+    expect(output.status).not.toBe(0);
+    expect(output.out.toString()).toContain(`base-merge self-check: ${token}`);
+    expect(git(cwd, 'rev-parse', 'HEAD')).toBe(before);
+  });
+
+  function publishedEdit(cwd: string, text: string) {
+    git(cwd, 'switch', '--quiet', '-C', 'publish', base);
+    write(cwd, 'product.txt', text);
+    const tip = commit(cwd, 'published product edit');
+    git(cwd, 'push', '--quiet', 'origin', 'HEAD:refs/heads/main');
+    git(cwd, 'switch', '--quiet', 'feature');
+    return tip;
+  }
+
+  test('quickstart aborts a conflict and leaves the paused checkout clean', () => {
+    const cwd = clone('conflict', true);
+    publishedEdit(cwd, numbered({ 10: 'conflicting upstream edit' }));
+    const output = quickstart(cwd);
+    expect(output.status).not.toBe(0);
+    expect(output.out.toString()).toMatch(/^base-merge self-check: command-failed merge; exit [1-9]\d*\n$/);
+    expect(git(cwd, 'rev-parse', 'HEAD')).toBe(paused);
+    expect(git(cwd, 'status', '--porcelain=v1')).toBe('');
+    expect(processResult('git', ['rev-parse', '--verify', 'MERGE_HEAD'], cwd).status).not.toBe(0);
+  });
+
+  test('one staged rename yields one dirty-tree entry in the quickstart and producer', () => {
+    const cwd = clone('dirty-rename');
+    const dir = pause(cwd);
+    const claim = mergeClaim(cwd, merge(cwd));
+    git(cwd, 'mv', 'product.txt', 'renamed.txt');
+    const refusal = 'dirty-tree 1 product.txt -> renamed.txt';
+    expect(quickstart(cwd, { head: claim.merge }).out.toString().trimEnd()).toBe(`base-merge self-check: ${refusal}`);
+    expect(verifyResume(cwd, dir, resumePrompt(dir, snapshot(cwd, base), claim)))
+      .toEqual({ result: 'new-pause', refusal });
+  });
+
+  test('producer refuses an in-progress merge with no worktree changes', () => {
+    const cwd = clone('producer-pending-merge');
+    const dir = pause(cwd);
+    const claim = mergeClaim(cwd, merge(cwd));
+    const pending = git(cwd, 'commit-tree', git(cwd, 'rev-parse', 'HEAD^{tree}'), '-p', claim.merge, '-m', 'pending');
+    git(cwd, 'merge', '--quiet', '--no-ff', '--no-commit', pending);
+    expect(git(cwd, 'status', '--porcelain=v1')).toBe('');
+    expect(verifyResume(cwd, dir, resumePrompt(dir, snapshot(cwd, base), claim)))
+      .toEqual({ result: 'new-pause', refusal: 'dirty-tree 0 MERGE_HEAD' });
+  });
+
+  test.each(['--no-commit', '--squash'])('quickstart completes the merge with branch mergeOptions %s', (option) => {
+    const cwd = clone(`merge-option-${option.slice(2)}`);
+    git(cwd, 'config', 'branch.feature.mergeOptions', option);
+    const output = quickstart(cwd);
+    expect(output.status, output.out.toString() + output.err.toString()).toBe(0);
+    expect(output.out.toString().trimEnd()).toBe(variant(mergeClaim(cwd, git(cwd, 'rev-parse', 'HEAD'))));
+    expect(git(cwd, 'status', '--porcelain=v1')).toBe('');
+    expect(processResult('git', ['rev-parse', '--verify', 'MERGE_HEAD'], cwd).status).not.toBe(0);
+  });
+
+  test.each(['refresh-checkpoint', 'pending-repair'] as const)('%s refuses before any check', (blocked) => {
+    const cwd = clone(blocked);
+    const dir = pause(cwd);
+    const merged = merge(cwd);
+    const claim = mergeClaim(cwd, merged);
+    writeFileSync(join(cwd, 'otherwise-dirty.txt'), 'must not trump checkpoint classification');
+    const prompt = resumePrompt(dir, snapshot(cwd, base), claim);
+    expect(verifyResume(cwd, dir, prompt, { blocked })).toEqual({ result: 'new-pause', refusal: blocked });
+  });
+
+  test('wrong result, moved head, dirty worktree and behavior-impact judgment refuse a real merge', () => {
+    const cwd = clone('live-refusals');
+    const dir = pause(cwd);
+    const old = snapshot(cwd, pausedBase);
+    const merged = merge(cwd);
+    const claim = mergeClaim(cwd, merged);
+    const state = snapshot(cwd, base);
+    const verify = (result = state) => verifyResume(cwd, dir, resumePrompt(dir, result, claim));
+    expect(verify(old)).toMatchObject({ refusal: `merge-head result=${paused}` });
+    expect(verify({ ...state, tree: old.tree })).toMatchObject({ refusal: `merge-head result=${merged}` });
+    expect(verifyResume(cwd, dir, resumePrompt(dir, state, claim), { behaviorImpact: 'PR output contract' }))
+      .toMatchObject({ refusal: 'behavior-impact PR output contract' });
+    writeFileSync(join(cwd, 'dirty.txt'), 'not committed\n');
+    expect(verify()).toMatchObject({ refusal: 'dirty-tree 1 dirty.txt' });
+    write(cwd, 'dirty.txt', 'additional committed content\n');
+    const moved = commit(cwd, 'repair moved HEAD');
+    expect(verify()).toMatchObject({ refusal: `merge-head live=${moved}` });
+    expect(readJournal(dir).records).toHaveLength(1);
+  });
+
+  function fabricateMerge(cwd: string, tree: string, parents: string[]) {
+    const commit = git(cwd, 'commit-tree', tree, ...parents.flatMap((parent) => ['-p', parent]), '-m', 'fixture merge');
+    git(cwd, 'reset', '--quiet', '--hard', commit);
+    return commit;
+  }
+
+  test.each(['extra parent', 'wrong first parent', 'wrong second parent', 'manual remerge diff', 'wrong named patch-id'] as const)(
+    'producer refuses %s',
+    (which) => {
+      const cwd = clone(which.replaceAll(' ', '-'));
+      const dir = pause(cwd);
+      const merged = merge(cwd);
+      const claim = mergeClaim(cwd, merged);
+      const { tree } = snapshot(cwd, base);
+      let refusal: string;
+      switch (which) {
+        case 'extra parent':
+          claim.merge = fabricateMerge(cwd, tree, [paused, base, pausedBase]);
+          refusal = 'parents=3';
+          break;
+        case 'wrong first parent':
+          claim.merge = fabricateMerge(cwd, tree, [base, paused]);
+          refusal = `first-parent expected=${paused} got=${base}`;
+          break;
+        case 'wrong second parent':
+          claim.base = pausedBase;
+          refusal = `base-tip second-parent=${base} named=${pausedBase}`;
+          break;
+        case 'manual remerge diff':
+          write(cwd, 'manual.txt', 'manual addition to merge result\n');
+          claim.merge = fabricateMerge(cwd, git(cwd, 'write-tree'), [paused, base]);
+          refusal = 'remerge-diff manual.txt';
+          break;
+        case 'wrong named patch-id':
+          refusal = `patch-id named computed=${claim.patchId}`;
+          claim.patchId = '0'.repeat(40);
+          break;
+      }
+      expect(verifyResume(cwd, dir, resumePrompt(dir, snapshot(cwd, base), claim)))
+        .toEqual({ result: 'new-pause', refusal });
+    },
+  );
+
+  test.each([
+    ['context change', { 12: 'new context near reviewed hunk' }, 'patch-id pr-delta-changed'],
+    ['distant overlap', { 22: 'far from reviewed hunk' }, 'behavior-impact overlap product.txt'],
+  ] as const)('producer refuses %s after a mechanically clean merge', (name, edits, refusal) => {
+    const cwd = clone(name.replaceAll(' ', '-'), true);
+    const dir = pause(cwd);
+    const tip = publishedEdit(cwd, numbered(edits));
+    const claim = mergeClaim(cwd, merge(cwd, tip), tip);
+    const state = snapshot(cwd, tip);
+    expect(verifyResume(cwd, dir, resumePrompt(dir, state, claim))).toEqual({ result: 'new-pause', refusal });
+  });
+
+  test.each(['empty-delta', 'pr-delta-changed'])('producer refuses patch-id %s on an empty delta', (which) => {
+    const cwd = clone(which, true);
+    let tip = base;
+    if (which === 'empty-delta') {
+      git(cwd, 'reset', '--quiet', '--hard', pausedBase);
+    } else {
+      git(cwd, 'switch', '--quiet', '-C', 'publish', base);
+      git(cwd, 'cherry-pick', paused);
+      tip = git(cwd, 'rev-parse', 'HEAD');
+      git(cwd, 'push', '--quiet', 'origin', 'HEAD:refs/heads/main');
+      git(cwd, 'switch', '--quiet', 'feature');
+    }
+    const dir = pause(cwd);
+    const merged = merge(cwd, tip);
+    const claim = { merge: merged, base: tip, patchId: '0'.repeat(40) };
+    expect(verifyResume(cwd, dir, resumePrompt(dir, snapshot(cwd, tip), claim)))
+      .toMatchObject({ refusal: `patch-id ${which}` });
+  });
+
+  test('producer refuses a mechanically clean criss-cross merge with two merge bases', () => {
+    const cwd = clone('criss-cross');
+    const tree = git(cwd, 'rev-parse', `${pausedBase}^{tree}`);
+    const left = git(cwd, 'commit-tree', tree, '-p', pausedBase, '-m', 'left');
+    const right = git(cwd, 'commit-tree', tree, '-p', pausedBase, '-m', 'right');
+    fabricateMerge(cwd, tree, [left, right]);
+    const dir = pause(cwd);
+    const tip = git(cwd, 'commit-tree', tree, '-p', right, '-p', left, '-m', 'reverse history');
+    const claim = { merge: merge(cwd, tip), base: tip, patchId: '0'.repeat(40) };
+    expect(verifyResume(cwd, dir, resumePrompt(dir, snapshot(cwd, tip), claim)))
+      .toEqual({ result: 'new-pause', refusal: 'patch-id merge-bases=2' });
+  });
+
+  test('quickstart and producer distinguish unrelated histories from a command failure', () => {
+    const cwd = clone('unrelated-base', true);
+    const dir = pause(cwd);
+    const tree = git(cwd, 'rev-parse', 'HEAD^{tree}');
+    const tip = git(cwd, 'commit-tree', tree, '-m', 'unrelated base');
+    git(cwd, 'push', '--quiet', '--force', 'origin', `${tip}:refs/heads/main`);
+    const refusal = 'patch-id merge-bases=0';
+    const check = quickstart(cwd);
+    expect(check.status).toBe(1);
+    expect(check.out.toString().trimEnd()).toBe(`base-merge self-check: ${refusal}`);
+    expect(git(cwd, 'rev-parse', 'HEAD')).toBe(paused);
+    const claim = { merge: fabricateMerge(cwd, tree, [paused, tip]), base: tip, patchId: '0'.repeat(40) };
+    expect(verifyResume(cwd, dir, resumePrompt(dir, snapshot(cwd, tip), claim)))
+      .toEqual({ result: 'new-pause', refusal });
+  });
+
+  test('producer refuses a variant without a checkpoint and records a matching failed attestation', () => {
+    const cwd = clone('failed-attestation');
+    const dir = pause(cwd);
+    const claim = mergeClaim(cwd, merge(cwd));
+    const prompt = resumePrompt(dir, snapshot(cwd, base), claim)
+      .replace('External gate result: pass;', 'External gate result: fail;').replace('; exit: 0;', '; exit: 1;');
+    const missing = mkdtempSync(join(root, 'no-checkpoint-'));
+    expect(verifyResume(cwd, missing, prompt)).toEqual({ result: 'new-pause', refusal: 'first-parent no-checkpoint' });
+    expect(verifyResume(cwd, dir, prompt)).toEqual({ result: 'accept-fail', replay: false });
+    expect(readJournal(dir).records.at(-1)?.acceptance?.merge).toBe(claim.merge);
+  });
+
+  test.each(['unpublished parent', 'advanced tip', 'rewritten base', 'failed fetch'])(
+    'producer refuses %s',
+    (which) => {
+      const cwd = clone(which.replaceAll(' ', '-'), true);
+      const dir = pause(cwd);
+      let tip = base;
+      let fetched = base;
+      if (which !== 'failed fetch') {
+        git(cwd, 'switch', '--quiet', '-C', 'publish', which === 'rewritten base' ? ancestor : base);
+        write(cwd, 'late.txt', 'different base content\n');
+        const update = commit(cwd, 'different base tip');
+        if (which !== 'unpublished parent') {
+          git(cwd, 'push', '--quiet', '--force', 'origin', 'HEAD:refs/heads/main');
+          fetched = update;
+        }
+        if (which !== 'advanced tip') tip = update;
+        git(cwd, 'switch', '--quiet', 'feature');
+      } else {
+        git(cwd, 'remote', 'set-url', 'origin', join(root, 'missing-remote'));
+      }
+      if (which === 'rewritten base') {
+        const check = quickstart(cwd);
+        expect(check.status).toBe(1);
+        expect(check.out.toString().trimEnd()).toBe(`base-merge self-check: base-tip rewritten merge-base=${ancestor} paused-base=${pausedBase}`);
+        expect(git(cwd, 'rev-parse', 'HEAD')).toBe(paused);
+        expect(git(cwd, 'status', '--porcelain=v1')).toBe('');
+      }
+      const claim = mergeClaim(cwd, merge(cwd, tip), tip);
+      const result = verifyResume(cwd, dir, resumePrompt(dir, snapshot(cwd, tip), claim));
+      if (which === 'rewritten base') {
+        expect(result).toMatchObject({ refusal: `base-tip rewritten merge-base=${ancestor} paused-base=${pausedBase}` });
+      } else if (which === 'failed fetch') {
+        expect(result.refusal).toMatch(/^command-failed base-tip; exit [1-9]\d*; evidence base-merge-[0-9a-f]{12}-1\/\d+-base-tip\.err$/);
+        expect(readFileSync(join(dir, result.refusal!.split('; evidence ')[1]!), 'utf8').length).toBeGreaterThan(0);
+      } else {
+        expect(result).toMatchObject({ refusal: `base-tip fetched=${fetched} named=${tip}` });
+      }
+    },
+  );
+
+  test('interruption before the journal append reruns checks, interruption after it replays without appending', () => {
+    const cwd = clone('interrupt');
+    const dir = pause(cwd);
+    const claim = mergeClaim(cwd, merge(cwd));
+    const prompt = resumePrompt(dir, snapshot(cwd, base), claim);
+    expect(verifyResume(cwd, dir, prompt, { interrupt: 'before-record' })).toEqual({ result: 'interrupted' });
+    expect(readJournal(dir).records).toHaveLength(1);
+
+    const first = join(dir, `base-merge-${claim.merge.slice(0, 12)}-1`);
+    const firstEvidence = readdirSync(first).map((name) => [name, readFileSync(join(first, name))] as const);
+    expect(verifyResume(cwd, dir, prompt, { interrupt: 'after-record' })).toEqual({ result: 'interrupted' });
+    const accepted = readJournal(dir).records;
+    expect(accepted).toHaveLength(2);
+    expect(accepted[1]!.acceptance).toMatchObject({ ...claim, paused, pausedBase });
+    expect(verifyResume(cwd, dir, prompt, { blocked: 'pending-repair' })).toEqual({ result: 'new-pause', refusal: 'pending-repair' });
+    expect(verifyResume(cwd, dir, prompt)).toEqual({ result: 'accept-pass', replay: true });
+    expect(readJournal(dir).records).toEqual(accepted);
+    for (const [name, content] of firstEvidence) expect(readFileSync(join(first, name))).toEqual(content);
+    expect(readdirSync(dir).filter((path) => path.startsWith('base-merge-'))).toHaveLength(4);
+  });
+
+  test('a newer pause supersedes a matching acceptance for replay', () => {
+    const cwd = clone('superseded-acceptance');
+    const dir = pause(cwd);
+    const claim = mergeClaim(cwd, merge(cwd));
+    const newer = snapshot(cwd, base);
+    const prompt = resumePrompt(dir, newer, claim);
+    expect(verifyResume(cwd, dir, prompt)).toEqual({ result: 'accept-pass', replay: false });
+    const { previous } = readJournal(dir);
+    writeFileSync(join(dir, 'external-gate-3.json'), JSON.stringify({
+      sequence: 3, pauseSequence: 3, previous, snapshot: newer,
+    } satisfies JournalRecord), { flag: 'wx' });
+    expect(verifyResume(cwd, dir, prompt))
+      .toEqual({ result: 'new-pause', refusal: `first-parent expected=${claim.merge} got=${paused}` });
+    expect(readJournal(dir).records).toHaveLength(3);
+  });
+
+  test('readiness checks two acceptances against historical commits below a repair', () => {
+    const cwd = clone('two-acceptances', true);
+    const dir = pause(cwd);
+    const first = mergeClaim(cwd, merge(cwd));
+    expect(verifyResume(cwd, dir, resumePrompt(dir, snapshot(cwd, base), first)).result).toBe('accept-pass');
+    git(cwd, 'switch', '--quiet', '-C', 'publish', base);
+    write(cwd, 'next-base.txt', 'another published base edit\n');
+    const next = commit(cwd, 'another base update');
+    git(cwd, 'push', '--quiet', 'origin', 'HEAD:refs/heads/main');
+    git(cwd, 'switch', '--quiet', 'feature');
+    const second = mergeClaim(cwd, merge(cwd, next), next);
+    expect(verifyResume(cwd, dir, resumePrompt(dir, snapshot(cwd, next), second)).result).toBe('accept-pass');
+    write(cwd, 'repair.txt', 'repair atop second acceptance\n');
+    const repair = commit(cwd, 'final repair');
+    const final = snapshot(cwd, next);
+    const walk = git(cwd, 'rev-list', '--first-parent', 'HEAD').split('\n');
+    const acceptances = readJournal(dir).records.flatMap((record) => {
+      const acceptance = record.acceptance;
+      if (!acceptance || !walk.includes(acceptance.merge)) return [];
+      const checks = recordedRunner(cwd, attemptDir(dir, acceptance.merge));
+      const { basePaths, prPaths } = localProof(checks, acceptance, { head: acceptance.paused, base: acceptance.pausedBase });
+      expect(basePaths.filter((path) => prPaths.includes(path))).toEqual([]);
+      return [acceptance];
+    });
+    expect(acceptances.map(({ merge }) => merge)).toEqual([first.merge, second.merge]);
+    expect(acceptances.at(-1)?.base).toBe(next);
+    expect(walk.slice(0, 3)).toEqual([repair, second.merge, first.merge]);
+    expect(resumeDecision(resultFor(final), 'prompt', POLICY, { ...final, clean: true }).decision).toBe('accept-pass');
+    expect(resumeDecision(resultFor({ head: second.merge, tree: acceptances[1]!.tree }), 'prompt', POLICY, { ...final, clean: true }).decision).toBe('new-pause');
+  }, 30_000);
 });
