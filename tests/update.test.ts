@@ -67,6 +67,7 @@ const UPDATE_CHANNEL_LIB = join(ROOT, 'bin', 'lib', 'update-channel.sh');
 const RUN_MIGRATIONS = join(ROOT, 'bin', 'lib', 'run-migrations.sh');
 const INSTALL_SAFETY_LIB = join(ROOT, 'bin', 'lib', 'install-safety.sh');
 const PREAMBLE_LIB = join(ROOT, 'bin', 'lib', 'preamble.sh');
+const UPGRADE_FLOW_REF = join(ROOT, 'skills', 'references', 'gstack-extend-upgrade', 'by-hand-upgrade-flow.md');
 
 const baseTmp = makeBaseTmp('update-test-');
 afterAll(() => {
@@ -333,13 +334,13 @@ describe('bin/update-run', () => {
     expect(result.stdout).not.toContain('WHATS_NEW_RANGE');
   });
 
-  // Auto-upgrades run the shared block from every preamble, so it must report skipped hosts itself.
+  // Every skill's interactive upgrade flow must report skipped hosts itself.
   test('the shared upgrade flow reports skipped hosts; the upgrade skill adds recovery', () => {
     const skill = readFileSync(join(ROOT, 'skills', 'gstack-extend-upgrade.md'), 'utf8');
-    const shared = skill.split('<!-- SHARED:upgrade-flow -->')[1]!.split('<!-- /SHARED:upgrade-flow -->')[0]!;
-    expect(shared).toContain('`SETUP_SKIPPED_HOSTS <csv>` line, whatever the result, name each listed host');
-    expect(shared).toContain('Shared-directory migration');
-    expect(shared).toContain('Never say every host was refreshed.');
+    const flow = readFileSync(UPGRADE_FLOW_REF, 'utf8');
+    expect(flow).toContain('`SETUP_SKIPPED_HOSTS <csv>` line, whatever the result, name each listed host');
+    expect(flow).toContain('Shared-directory migration');
+    expect(flow).toContain('Never say every host was refreshed.');
     const after = skill.split('## After upgrading')[1]!;
     expect(after).toContain('`SETUP_SKIPPED_HOSTS <csv>`');
     expect(after).toContain('`"<root>/setup" --host auto`');
@@ -361,6 +362,7 @@ describe('bin/update-run', () => {
     expect(installation).toContain('The skill reads this variable from the environment only');
     expect(installation).toContain('Skill text is not enforcement');
     expect(shared).toContain('GSTACK_SESSION_KIND');
+    expect(readFileSync(UPGRADE_FLOW_REF, 'utf8')).toContain('GSTACK_SESSION_KIND');
   });
 
   describe('missing-arg + non-git rejection', () => {
@@ -1042,6 +1044,7 @@ echo "UPGRADE_OK \$OLD \$NEW"
         skill.indexOf('<!-- /SHARED:upgrade-flow -->'),
       );
       expect(shared).not.toContain('MIGRATION_WARN');
+      expect(readFileSync(UPGRADE_FLOW_REF, 'utf8')).not.toContain('MIGRATION_WARN');
       expect(skill).toContain('MIGRATION_WARN');
       expect(skill).toContain('bin/update-run');
       expect(skill).toContain('JUST_UPGRADED');

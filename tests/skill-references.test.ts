@@ -6,7 +6,7 @@
 
 import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 
@@ -20,6 +20,7 @@ import {
   closingMarkerFor,
   computeRefDigest,
   parseReadInstructions,
+  type ParsedReadInstruction,
 } from '../scripts/skill-references.ts';
 import {
   CORE_BYTE_CAP,
@@ -36,6 +37,11 @@ const SKILLS_DIR = join(ROOT, 'skills');
 const REFS_ROOT = join(SKILLS_DIR, 'references');
 const SETUP = join(ROOT, 'setup');
 const baseTmp = mkdtempSync(join(tmpdir(), 'gx-skill-refs-'));
+const SHARED_UPGRADE_REF = { skill: 'gstack-extend-upgrade', ref: 'by-hand-upgrade-flow' } as const;
+
+function isSharedUpgradeRef({ skill, ref }: ParsedReadInstruction): boolean {
+  return skill === SHARED_UPGRADE_REF.skill && ref === SHARED_UPGRADE_REF.ref;
+}
 
 afterAll(() => {
   rmSync(baseTmp, { recursive: true, force: true });
@@ -237,9 +243,10 @@ describe('pointer integrity and reference structure (Track 94I)', () => {
     expect(core).toContain('Carry the accepted audit unchanged when every change qualifies for `owner=not-needed`.');
   });
 
-  test('every slimmed core carries the exact reference rule, valid read instructions, matching digests, and valid references', () => {
+  test('every core carries valid read instructions and matching digests, with the required reference rules', () => {
     const violations: string[] = [];
     const refSkills = listRefSkills();
+    const referenced = new Set<string>();
 
     for (const skill of refSkills.filter((name) => !(SKILLS as readonly string[]).includes(name))) {
       violations.push(`skills/references/${skill}: unknown skill directory; see docs/skill-references.md.`);
@@ -247,17 +254,29 @@ describe('pointer integrity and reference structure (Track 94I)', () => {
     for (const skill of SKILLS) {
       const core = readFileSync(skillPath(skill), 'utf8');
       const instrs = parseReadInstructions(core);
-      if ((instrs.length > 0 || refSkills.includes(skill)) && !core.includes(CORE_REFERENCE_RULE)) {
+      const sharedReads = instrs.filter(isSharedUpgradeRef);
+      if (sharedReads.length !== 1) {
+        violations.push(`skills/${skill}.md: expected one shared upgrade-flow read instruction.`);
+      }
+      const hasCoreRule = core.includes(CORE_REFERENCE_RULE);
+      if (instrs.some((instr) => !isSharedUpgradeRef(instr)) && !hasCoreRule) {
         violations.push(`skills/${skill}.md: missing exact CORE_REFERENCE_RULE beside preamble root rules; see docs/skill-references.md.`);
       }
-
-      const referencedSet = new Set<string>();
-      for (const instr of instrs) {
-        if (instr.skill !== skill) {
-          violations.push(`skills/${skill}.md: cross-skill reference to ${instr.skill}/${instr.ref} (single ownership violated); see docs/skill-references.md.`);
+      if (sharedReads.length > 0 && !hasCoreRule) {
+        const inline = /<!-- SHARED:upgrade-flow -->([\s\S]*?)<!-- \/SHARED:upgrade-flow -->/.exec(core)?.[1] ?? '';
+        if (!inline.includes('REFERENCE_END') || !inline.includes('SKILL_REFERENCE_*') || !/continue without upgrading/i.test(inline)) {
+          violations.push(`skills/${skill}.md: missing the inline upgrade reference verification or failure fallback.`);
         }
-        referencedSet.add(instr.ref);
-        const refPath = join(REFS_ROOT, skill, `${instr.ref}.md`);
+      }
+
+      for (const instr of instrs) {
+        const allowed = instr.skill === skill || isSharedUpgradeRef(instr);
+        if (!allowed) {
+          violations.push(`skills/${skill}.md: cross-skill reference to ${instr.skill}/${instr.ref} (single ownership violated); see docs/skill-references.md.`);
+          continue;
+        }
+        referenced.add(`${instr.skill}/${instr.ref}`);
+        const refPath = join(REFS_ROOT, instr.skill, `${instr.ref}.md`);
         if (!existsSync(refPath)) {
           violations.push(`skills/${skill}.md: dangling read instruction for missing ${relative(ROOT, refPath)}; see docs/skill-references.md.`);
           continue;
@@ -266,7 +285,7 @@ describe('pointer integrity and reference structure (Track 94I)', () => {
         const actualDigest = computeRefDigest(refContent);
         if (instr.digest !== actualDigest) {
           violations.push(
-            `skills/${skill}.md: digest mismatch for ${skill}/${instr.ref} (core=${instr.digest}, actual=${actualDigest}); run bun scripts/skill-references.ts digests --write.`,
+            `skills/${skill}.md: digest mismatch for ${instr.skill}/${instr.ref} (core=${instr.digest}, actual=${actualDigest}); run bun scripts/skill-references.ts digests --write.`,
           );
         }
       }
@@ -276,11 +295,11 @@ describe('pointer integrity and reference structure (Track 94I)', () => {
       if (remainder.includes('skills/references/') || /(?:^|\s)--ref\b/.test(remainder)) {
         violations.push(`skills/${skill}.md: names a reference outside the documented --ref command form; see docs/skill-references.md.`);
       }
+    }
 
+    for (const skill of refSkills) {
       const dir = join(REFS_ROOT, skill);
-      if (!refSkills.includes(skill)) continue;
       const entries = readdirSync(dir).sort();
-      const diskRefs = new Set<string>();
       for (const entry of entries) {
         const full = join(dir, entry);
         if (statSync(full).isDirectory()) {
@@ -296,7 +315,11 @@ describe('pointer integrity and reference structure (Track 94I)', () => {
           continue;
         }
         const refName = entry.slice(0, -3);
-        diskRefs.add(refName);
+        if (!referenced.has(`${skill}/${refName}`)) {
+          violations.push(
+            `skills/references/${skill}/${refName}.md: unreferenced by any allowed read instruction; see docs/skill-references.md.`,
+          );
+        }
         if (!ALLOWED_REF_PREFIXES.some((p) => refName.startsWith(p))) {
           violations.push(
             `${relative(ROOT, full)}: bad prefix (must start with one of ${ALLOWED_REF_PREFIXES.join(', ')}); see docs/skill-references.md.`,
@@ -315,14 +338,6 @@ describe('pointer integrity and reference structure (Track 94I)', () => {
           if (withoutMarker.includes('--ref ') || withoutMarker.includes('skills/references/')) {
             violations.push(`${relative(ROOT, full)}: nested reference pointer inside reference file; see docs/skill-references.md.`);
           }
-        }
-      }
-
-      for (const refName of diskRefs) {
-        if (!referencedSet.has(refName)) {
-          violations.push(
-            `skills/references/${skill}/${refName}.md: unreferenced reference (not named by any read instruction in skills/${skill}.md); see docs/skill-references.md.`,
-          );
         }
       }
     }
@@ -462,25 +477,26 @@ describe('disposable-HOME install root resolution for references (Track 94I)', (
       const installedPreamble = join(home, '.gstack-extend', 'bin', 'preamble');
       expect(existsSync(installedPreamble)).toBe(true);
 
-      for (const skill of listRefSkills()) {
+      for (const skill of SKILLS) {
         const installedCore = readFileSync(
           join(home, host === 'claude' ? '.claude' : '.codex', 'skills', skill, 'SKILL.md'),
           'utf8',
         );
         const instrs = parseReadInstructions(installedCore);
-        expect(instrs.length).toBeGreaterThan(0);
+        expect(instrs.filter(isSharedUpgradeRef)).toHaveLength(1);
 
         const seenRefs = new Set<string>();
         for (const instr of instrs) {
-          if (seenRefs.has(instr.ref)) continue;
-          seenRefs.add(instr.ref);
+          const reference = `${instr.skill}/${instr.ref}`;
+          if (seenRefs.has(reference)) continue;
+          seenRefs.add(reference);
           const fetch = spawnSync(
             installedPreamble,
-            [skill, '--ref', instr.ref, '--expect', instr.digest],
+            [instr.skill, '--ref', instr.ref, '--expect', instr.digest],
             { env: scopedEnv(home), encoding: 'utf8' },
           );
-          expect(fetch.status, `${host} ${skill}/${instr.ref}: ${fetch.stdout}${fetch.stderr}`).toBe(0);
-          expect(fetch.stdout).toContain(`REFERENCE_END ${skill}/${instr.ref} lines=`);
+          expect(fetch.status, `${host} ${skill} reading ${reference}: ${fetch.stdout}${fetch.stderr}`).toBe(0);
+          expect(fetch.stdout).toContain(`REFERENCE_END ${reference} lines=`);
           expect(fetch.stdout).toContain(`digest=${instr.digest}`);
         }
       }
@@ -651,4 +667,45 @@ describe('scripts/skill-references.ts conservation fixtures (Track 94I)', () => 
       expect(MOVE_MANIFEST.some((m) => m.skill === skill), `missing MOVE_MANIFEST for ${skill}`).toBe(true);
     }
   });
+});
+
+test('digests detects and updates shared upgrade-flow drift across all installed skill cores (Track 111A)', () => {
+  const fixture = mkdtempSync(join(baseTmp, 'digest-cli-'));
+  const scriptsDir = join(fixture, 'scripts');
+  const skillsDir = join(fixture, 'skills');
+  const { skill: owner, ref } = SHARED_UPGRADE_REF;
+  const refDir = join(skillsDir, 'references', owner);
+  mkdirSync(scriptsDir);
+  mkdirSync(refDir, { recursive: true });
+  const cli = join(scriptsDir, 'skill-references.ts');
+  copyFileSync(join(ROOT, 'scripts', 'skill-references.ts'), cli);
+
+  for (const skill of SKILLS) {
+    const [read] = parseReadInstructions(readFileSync(skillPath(skill), 'utf8')).filter(isSharedUpgradeRef);
+    expect(read, `${skill} must point to the shared upgrade flow`).toBeDefined();
+    writeFileSync(join(skillsDir, `${skill}.md`), `${read!.line}\n`);
+  }
+  const content = 'Edited interactive procedure.\n';
+  writeFileSync(join(refDir, `${ref}.md`), content);
+  const newDigest = computeRefDigest(content);
+  const runDigests = (...args: string[]) => spawnSync(process.execPath, [cli, 'digests', ...args], {
+    encoding: 'utf8',
+  });
+
+  const check = runDigests();
+  expect(check.status, check.stderr).toBe(1);
+  const mismatches = check.stderr.trim().split('\n');
+  expect(mismatches).toHaveLength(SKILLS.length);
+  for (const skill of SKILLS) {
+    const reference = `${owner}/${ref}`;
+    const target = skill === owner ? reference : `${skill} -> ${reference}`;
+    expect(mismatches.some((line) => line.startsWith(`MISMATCH ${target} core=`) && line.endsWith(` actual=${newDigest}`))).toBe(true);
+  }
+
+  const write = runDigests('--write');
+  expect(write.status, write.stderr).toBe(0);
+  for (const skill of SKILLS) {
+    const [read] = parseReadInstructions(readFileSync(join(skillsDir, `${skill}.md`), 'utf8'));
+    expect(read).toMatchObject({ ...SHARED_UPGRADE_REF, digest: newDigest });
+  }
 });

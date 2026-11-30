@@ -67,7 +67,7 @@ export const SKILL_BUDGETS: Record<ExpectedSetupSkill, SkillBudgetEntry> = {
   },
   'gstack-extend-upgrade': {
     coreBytes: 20_480, // 16,128 * 1.10 = 17,741 -> 20 KiB
-    defaultByHandRefs: [],
+    defaultByHandRefs: ['by-hand-upgrade-flow'],
     defaultByHandBytes: 20_480,
   },
   implement: {

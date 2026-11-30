@@ -53,7 +53,7 @@ import {
   writePointer,
   writeUpdateCheck,
 } from './helpers/extend-root.ts';
-import { makeBaseTmp } from './helpers/fixture-repo.ts';
+import { GIT_ENV, makeBaseTmp, makeEmptyRepo } from './helpers/fixture-repo.ts';
 import { parseSetupSkills } from './helpers/parse-setup-skills.ts';
 import { EXPECTED_SETUP_SKILLS } from './helpers/expected-setup-skills.ts';
 import { coreText, referenceText, resolverSkillText, skillSection } from './helpers/skill-protocols.ts';
@@ -527,14 +527,9 @@ describe('Track 49A state root', () => {
   });
 });
 
-// ─── Track 10A: SHARED:upgrade-flow verbatim block (drift-lock, 12 files) ─
-//
-// The upgrade flow used to be inlined — and silently divergent — across the
-// workflow preambles. Track 10A consolidated it into ONE canonical block,
-// sourced from skills/gstack-extend-upgrade.md and now embedded byte-identically
-// in all 12 setup skills (11 workflow/utility preambles + the standalone upgrade skill). The
-// canonical text is extracted from the upgrade skill itself rather than
-// duplicated here — the skill file IS the source of truth.
+// Track 10A made the upgrade flow byte-identical across the setup skills.
+// Track 111A keeps the shared dispatch inline and reads the interactive
+// instructions from the upgrade skill's reference only when needed.
 const UPGRADE_FLOW_RE = /<!-- SHARED:upgrade-flow -->[\s\S]*?<!-- \/SHARED:upgrade-flow -->/;
 
 const upgradeSkillContent = readFileSync(
@@ -546,13 +541,15 @@ const upgradeFlowMatch = UPGRADE_FLOW_RE.exec(upgradeSkillContent);
 
 const CANONICAL_UPGRADE_FLOW = upgradeFlowMatch ? upgradeFlowMatch[0] : '';
 
+const CANONICAL_UPGRADE_FLOW_REF = referenceText('gstack-extend-upgrade', 'by-hand-upgrade-flow');
+
 describe('Track 10A SHARED:upgrade-flow block', () => {
   // Value: protects=Not now preserves same-version snooze progression, resets new versions and caps the saved level;
   // fails_when=the shipped field reads lose the version or level, or reset/increment/cap changes;
   // why_new=existing update tests consume snooze state but never execute the skill fence that writes it;
   // seam=none; no_claim=installed host argument rendering (isolated shell fixtures and a fixed date command only).
   test('Not now writes the expected snooze state in agent shells', () => {
-    const block = extractFences(CANONICAL_UPGRADE_FLOW).find(f => f.body.includes('_SNOOZE_FILE='))?.body;
+    const block = extractFences(CANONICAL_UPGRADE_FLOW_REF).find(f => f.body.includes('_SNOOZE_FILE='))?.body;
     expect(block).toBeDefined();
     const tmp = makeBaseTmp('skill-protocols-snooze-');
     const stamp = '1800000000';
@@ -594,13 +591,11 @@ describe('Track 10A SHARED:upgrade-flow block', () => {
     }
   });
 
-  // Load-bearing strings — a reworded canonical block could stay byte-identical
-  // across all 6 files yet silently drop the D9/D10 guarantees. Pin them.
-  test('canonical block keeps the absent-UPGRADE_OK failure gate (D9)', () => {
-    expect(CANONICAL_UPGRADE_FLOW).toContain('Treat absent `UPGRADE_OK` as failure');
+  test('interactive reference keeps the absent-UPGRADE_OK failure gate (D9)', () => {
+    expect(CANONICAL_UPGRADE_FLOW_REF).toContain('Treat absent `UPGRADE_OK` as failure');
   });
-  test('canonical block keeps the auto_upgrade-after-success ordering (D10)', () => {
-    expect(CANONICAL_UPGRADE_FLOW).toContain(
+  test('interactive reference keeps the auto_upgrade-after-success ordering (D10)', () => {
+    expect(CANONICAL_UPGRADE_FLOW_REF).toContain(
       'Only on a confirmed `UPGRADE_OK <old> <new>`, enable auto-upgrade',
     );
   });
@@ -624,9 +619,40 @@ describe('Track 10A SHARED:upgrade-flow block', () => {
     });
   }
 
-  // Byte identity above carries the spawned-session behavior to all eleven skills.
-  test('spawned-session gate classifies GSTACK_SESSION_KIND and skips update-run even under auto_upgrade=true', () => {
-    const fences = extractFences(CANONICAL_UPGRADE_FLOW);
+  test('inline flow skips spawned reads and gates the interactive reference', () => {
+    const spawnedAt = CANONICAL_UPGRADE_FLOW.indexOf('**If `UPGRADE_SESSION=spawned`**');
+    const interactiveAt = CANONICAL_UPGRADE_FLOW.indexOf('**Otherwise (interactive session):**');
+    expect(spawnedAt).toBeGreaterThan(-1);
+    expect(interactiveAt).toBeGreaterThan(spawnedAt);
+    const spawned = CANONICAL_UPGRADE_FLOW.slice(spawnedAt, interactiveAt);
+    for (const wording of [
+      '`GSTACK_SESSION_KIND` is `spawned` or `unattended`',
+      'even without the line',
+      'Ask nothing, skip reading the interactive upgrade flow below',
+      'never run `bin/update-run` whatever `auto_upgrade` says',
+      'write no snooze or config state, and continue with the skill',
+      "Put this line in the run's final message, before any fenced prompt and any result, handoff, stage or pause line the skill ends with, and never inside a fence or a versioned receipt field",
+      'gstack-extend v{new} is available (running v{old}); not upgraded in this spawned session. To upgrade, run /gstack-extend-upgrade in an interactive session.',
+    ]) {
+      expect(spawned).toContain(wording);
+    }
+    const interactive = CANONICAL_UPGRADE_FLOW.slice(interactiveAt);
+    expect(interactive).toMatch(/^Run `~\/\.gstack-extend\/bin\/preamble gstack-extend-upgrade --ref by-hand-upgrade-flow --expect [a-f0-9]{16}` before running the interactive upgrade flow when `UPGRADE_AVAILABLE <old> <new>` was printed and `GSTACK_SESSION_KIND` is neither `spawned` nor `unattended`\.$/m);
+    for (const wording of [
+      'REFERENCE_END', 'digest', 'lines=<N>', '--lines 1-1', 'SKILL_REFERENCE_*',
+      'PREAMBLE_USAGE', '/gstack-extend-upgrade', '"<root>/bin/update-run" "<root>"',
+      'continue without upgrading',
+    ]) {
+      expect(interactive).toContain(wording);
+    }
+    expect(extractFences(CANONICAL_UPGRADE_FLOW)).toHaveLength(0);
+    for (const token of ['AskUserQuestion', '_SNOOZE_FILE=', 'WHATS_NEW_RANGE']) {
+      expect(CANONICAL_UPGRADE_FLOW).not.toContain(token);
+    }
+  });
+
+  test('the reference guard classifies GSTACK_SESSION_KIND and skips update-run even under auto_upgrade=true', () => {
+    const fences = extractFences(CANONICAL_UPGRADE_FLOW_REF);
     const gateFence = fences.find((f) => f.body.includes('UPGRADE_SESSION='))?.body;
     const autoRunFence = fences.find((f) => f.body.includes('bin/update-run'))?.body;
     expect(gateFence).toBeDefined();
@@ -692,12 +718,12 @@ describe('Track 10A SHARED:upgrade-flow block', () => {
   });
 
   test('the spawned notice keeps its placement and the guard is not an updater failure', () => {
-    const from = CANONICAL_UPGRADE_FLOW.indexOf('**If `UPGRADE_SESSION=spawned`:**');
-    const to = CANONICAL_UPGRADE_FLOW.indexOf('**If `AUTO_UPGRADE=true`:**');
-    expect(CANONICAL_UPGRADE_FLOW.slice(from, to)).toContain(
+    const from = CANONICAL_UPGRADE_FLOW_REF.indexOf('**If `UPGRADE_SESSION=spawned`:**');
+    const to = CANONICAL_UPGRADE_FLOW_REF.indexOf('**If `AUTO_UPGRADE=true`:**');
+    expect(CANONICAL_UPGRADE_FLOW_REF.slice(from, to)).toContain(
       "Put this line in the run's final message, before any fenced prompt and any result, handoff, stage or pause line the skill ends with, and never inside a fence or a versioned receipt field",
     );
-    expect(CANONICAL_UPGRADE_FLOW).toContain(
+    expect(CANONICAL_UPGRADE_FLOW_REF).toContain(
       "The guard's `UPGRADE_SKIPPED spawned-session` line is not `bin/update-run` output and not a failure.",
     );
   });
@@ -716,8 +742,8 @@ describe('Track 10A SHARED:upgrade-flow block', () => {
     }
   });
 
-  test('the canonical block has five ordered steps and one guarded updater fence', () => {
-    expect(CANONICAL_UPGRADE_FLOW.match(/^#### Step .*$/gm)).toEqual([
+  test('the interactive reference has five ordered steps and one guarded updater fence', () => {
+    expect(CANONICAL_UPGRADE_FLOW_REF.match(/^#### Step .*$/gm)).toEqual([
       '#### Step 1: Session kind',
       '#### Step 2: Ask the user (or auto-upgrade)',
       '#### Step 3: Upgrade',
@@ -729,17 +755,17 @@ describe('Track 10A SHARED:upgrade-flow block', () => {
       'Auto-upgrade enabled. Future updates will install automatically.',
       'Update checks disabled. Run',
     ]) {
-      expect(CANONICAL_UPGRADE_FLOW).toContain(wording);
+      expect(CANONICAL_UPGRADE_FLOW_REF).toContain(wording);
     }
-    const updaterFences = extractFences(CANONICAL_UPGRADE_FLOW).filter(f => f.body.includes('bin/update-run'));
+    const updaterFences = extractFences(CANONICAL_UPGRADE_FLOW_REF).filter(f => f.body.includes('bin/update-run'));
     expect(updaterFences).toHaveLength(1);
-    const upgrade = CANONICAL_UPGRADE_FLOW.split('#### Step 3:')[1]!.split('#### Step 4:')[0]!;
+    const upgrade = CANONICAL_UPGRADE_FLOW_REF.split('#### Step 3:')[1]!.split('#### Step 4:')[0]!;
     expect(upgrade).toContain(updaterFences[0]!.body.trim());
     expect(updaterFences[0]!.body).toContain('in spawned|unattended) echo "UPGRADE_SKIPPED spawned-session"');
   });
 
   test('Step 4 reports the installed versions, change sources and host summary', () => {
-    const step4 = CANONICAL_UPGRADE_FLOW.split('#### Step 4:')[1]!.split('#### Step 5:')[0]!;
+    const step4 = CANONICAL_UPGRADE_FLOW_REF.split('#### Step 4:')[1]!.split('#### Step 5:')[0]!;
     for (const wording of [
       'gstack-extend v{new} — upgraded from v{old}!',
       "What's new:",
@@ -752,15 +778,15 @@ describe('Track 10A SHARED:upgrade-flow block', () => {
     }
   });
 
-  test('canonical block orders spawned before auto_upgrade and interactive question', () => {
-    const spawnedAt = CANONICAL_UPGRADE_FLOW.indexOf('**If `UPGRADE_SESSION=spawned`:**');
-    const autoAt = CANONICAL_UPGRADE_FLOW.indexOf('**If `AUTO_UPGRADE=true`:**');
-    const questionAt = CANONICAL_UPGRADE_FLOW.indexOf('**Otherwise**, use AskUserQuestion');
+  test('interactive reference orders spawned before auto_upgrade and the interactive question', () => {
+    const spawnedAt = CANONICAL_UPGRADE_FLOW_REF.indexOf('**If `UPGRADE_SESSION=spawned`:**');
+    const autoAt = CANONICAL_UPGRADE_FLOW_REF.indexOf('**If `AUTO_UPGRADE=true`:**');
+    const questionAt = CANONICAL_UPGRADE_FLOW_REF.indexOf('**Otherwise**, use AskUserQuestion');
     expect(spawnedAt).toBeGreaterThan(-1);
     expect(autoAt).toBeGreaterThan(spawnedAt);
     expect(questionAt).toBeGreaterThan(autoAt);
 
-    const spawnedPara = CANONICAL_UPGRADE_FLOW.slice(spawnedAt, autoAt);
+    const spawnedPara = CANONICAL_UPGRADE_FLOW_REF.slice(spawnedAt, autoAt);
     expect(spawnedPara).toContain('never run `bin/update-run`');
     expect(spawnedPara).toContain('whatever `AUTO_UPGRADE` says');
     expect(spawnedPara).toContain('write no snooze or config state');
@@ -769,14 +795,201 @@ describe('Track 10A SHARED:upgrade-flow block', () => {
     );
 
     // The guard's own output must not read as a failed upgrade with a retry command.
-    const step3At = CANONICAL_UPGRADE_FLOW.indexOf('#### Step 3:');
+    const step3At = CANONICAL_UPGRADE_FLOW_REF.indexOf('#### Step 3:');
     expect(step3At).toBeGreaterThan(questionAt);
-    const upgrade = CANONICAL_UPGRADE_FLOW.slice(step3At, CANONICAL_UPGRADE_FLOW.indexOf('#### Step 4:'));
+    const upgrade = CANONICAL_UPGRADE_FLOW_REF.slice(step3At, CANONICAL_UPGRADE_FLOW_REF.indexOf('#### Step 4:'));
     const skippedAt = upgrade.indexOf(
       '- On `UPGRADE_SKIPPED spawned-session`: this is not a failure. Show no retry command; follow the `UPGRADE_SESSION=spawned` branch above.',
     );
     expect(skippedAt).toBeGreaterThan(-1);
     expect(upgrade.indexOf('- On failure:')).toBeGreaterThan(skippedAt);
+  });
+
+  test('Never ask again suppresses update offers until the documented re-enable command runs', () => {
+    const step2 = skillSection(CANONICAL_UPGRADE_FLOW_REF, '#### Step 2: Ask the user (or auto-upgrade)');
+    const never = step2.slice(step2.indexOf('**If "Never ask again":**'));
+    const disable = extractFences(never)[0]?.body;
+    const enable = never.match(/\x60([^ \n]*bin\/config" set update_check true)\x60/)?.[1];
+    expect(never).toContain('Go to Step 5.');
+    expect(never).not.toMatch(/go to Step 3/i);
+    expect(disable).toBeDefined();
+    expect(enable).toBeDefined();
+
+    const tmp = makeBaseTmp('skill-protocols-disable-updates-');
+    try {
+      const checkout = join(tmp, 'checkout');
+      const remote = join(tmp, 'remote-VERSION');
+      const sentinel = join(tmp, 'update-run-called');
+      mkdirSync(join(checkout, 'bin', 'lib'), { recursive: true });
+      for (const file of ['bin/config', 'bin/update-check', 'bin/lib/semver.sh']) {
+        copyFileSync(join(ROOT, file), join(checkout, file));
+      }
+      writeFileSync(join(checkout, 'bin', 'update-run'), '#!/bin/sh\ntouch "$SENTINEL"\n', { mode: 0o755 });
+      writeFileSync(join(checkout, 'VERSION'), '1.0.0\n');
+      writeFileSync(remote, '2.0.0\n');
+
+      for (const sh of agentShells()) {
+        const home = join(tmp, sh.shell);
+        mkdirSync(home);
+        const env = scopedEnv(home, {
+          GSTACK_EXTEND_STATE_DIR: join(home, 'state'),
+          GSTACK_EXTEND_REMOTE_URL: 'file://' + remote,
+          SENTINEL: sentinel,
+        });
+        const run = (script: string) =>
+          runShell(sh.shell, sh.args, script, { ...env, _EXTEND_ROOT: checkout }, tmp);
+
+        expect(run(disable!).status, sh.shell).toBe(0);
+        expect(run('"$_EXTEND_ROOT/bin/config" get update_check').stdout).toBe('false\n');
+        const disabled = run('"$_EXTEND_ROOT/bin/update-check" --force');
+        expect(disabled.status).toBe(0);
+        expect(disabled.stdout).toBe('');
+        expect(existsSync(sentinel)).toBe(false);
+
+        expect(run(enable!).status, sh.shell).toBe(0);
+        expect(run('"$_EXTEND_ROOT/bin/config" get update_check').stdout).toBe('true\n');
+        const enabled = run('"$_EXTEND_ROOT/bin/update-check" --force');
+        expect(enabled.status).toBe(0);
+        expect(enabled.stdout).toBe('UPGRADE_AVAILABLE 1.0.0 2.0.0\n');
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  // Value: no_claim=live agent prompt adherence (shell fences and prose contract only).
+  test('failed host rows keep their retry guidance and a legacy success can enable automatic upgrades', () => {
+    const step3 = skillSection(CANONICAL_UPGRADE_FLOW_REF, '#### Step 3: Upgrade');
+    const step4 = skillSection(CANONICAL_UPGRADE_FLOW_REF, "#### Step 4: Show what's new");
+    const after = skillSection(upgradeSkillContent, '## After upgrading').replace(/\s+/g, ' ');
+    const [updater, always] = extractFences(step3);
+    expect(updater?.body).toContain('UPGRADE_SKIPPED spawned-session');
+    expect(always?.body).toContain('set auto_upgrade true');
+    expect(step3).toContain('Relay any Upgrade summary as printed.');
+    expect(step3).toContain('A `failed` row means the refresh did not finish and may have left previous copies.');
+    expect(step3).toContain('Run `"$_EXTEND_ROOT/bin/update-run" "$_EXTEND_ROOT"` to retry.');
+    expect(after).toContain('rerun `"<root>/bin/update-run" "<root>"`');
+    expect(after).toContain('explain that the host refresh did not finish and give the same updater retry');
+    expect(step4).toContain('Omit unavailable parts from older updaters.');
+    expect(step4).toContain('gstack-extend v{new} — upgraded from v{old}!');
+    expect(step4).toContain('this session keeps v{old} and the next invocation uses v{new}');
+
+    const tmp = makeBaseTmp('skill-protocols-upgrade-results-');
+    try {
+      const bin = join(tmp, 'checkout', 'bin');
+      mkdirSync(bin, { recursive: true });
+      copyFileSync(join(ROOT, 'bin', 'config'), join(bin, 'config'));
+      const updaterPath = join(bin, 'update-run');
+      const failed = [
+        'Upgrade summary (NOT every host was refreshed; see skipped and failed rows):',
+        'Host\tStatus\tSkills\tPath',
+        'claude\trefreshed\t11\t~/.claude/skills',
+        'codex\tfailed\t-\t~/.codex/skills',
+        'UPGRADE_FAILED stage=setup',
+        '',
+      ].join('\n');
+      const legacy = 'UPGRADE_OK 1.0.0 1.1.0\n';
+
+      for (const sh of agentShells()) {
+        const home = join(tmp, sh.shell);
+        mkdirSync(home);
+        const env = scopedEnv(home, {
+          GSTACK_EXTEND_STATE_DIR: join(home, 'state'),
+          _EXTEND_ROOT: join(tmp, 'checkout'),
+        });
+        const run = (script: string) => runShell(sh.shell, sh.args, script, env, tmp);
+        writeFileSync(updaterPath, "#!/bin/sh\ncat <<'RESULT'\n" + failed + 'RESULT\nexit 1\n', { mode: 0o755 });
+        const failedRun = run(updater!.body);
+        expect(failedRun.status, sh.shell).toBe(1);
+        expect(failedRun.stdout).toBe(failed);
+        expect(failedRun.stdout).not.toContain('UPGRADE_OK');
+        expect(run('"$_EXTEND_ROOT/bin/config" get auto_upgrade').stdout).toBe('');
+
+        writeFileSync(updaterPath, "#!/bin/sh\ncat <<'RESULT'\n" + legacy + 'RESULT\n');
+        const legacyRun = run(updater!.body);
+        expect(legacyRun.status, sh.shell).toBe(0);
+        expect(legacyRun.stdout).toBe(legacy);
+        expect(run(always!.body).status).toBe(0);
+        expect(run('"$_EXTEND_ROOT/bin/config" get auto_upgrade').stdout).toBe('true\n');
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  // Value: no_claim=live agent prompt adherence (git commands and prose contract only).
+  test('the documented git commands read the installed changelog and main range after restoring a branch', () => {
+    const step4 = skillSection(CANONICAL_UPGRADE_FLOW_REF, "#### Step 4: Show what's new");
+    const show = step4.match(/\x60(git -C [^\x60\n]+ show <to>:CHANGELOG\.md)\x60/)?.[1];
+    const log = step4.match(/\x60(git -C [^\x60\n]+ log --oneline <from>\.\.<to>)\x60/)?.[1];
+    expect(show).toBeDefined();
+    expect(log).toBeDefined();
+    for (const wording of [
+      'entries newer than {old} through {new}, newest first',
+      'Compare numerically with zero padding (0.47.0 equals 0.47.0.0).',
+      'keeping every \x60### Upgrade notes\x60 item',
+      'the Upgrade summary block as printed',
+    ]) {
+      expect(step4).toContain(wording);
+    }
+
+    const tmp = makeBaseTmp('skill-protocols-upgrade-sources-');
+    try {
+      const git = (repo: string, ...args: string[]): string => {
+        const result = spawnSync('git', ['-C', repo, ...args], { env: GIT_ENV, encoding: 'utf8' });
+        expect(result.status, result.stderr || args.join(' ')).toBe(0);
+        return result.stdout.trim();
+      };
+      const stable = makeEmptyRepo(tmp);
+      let changelog = '';
+      for (const [version, entry] of [
+        ['0.47.0.0', 'PADDED-BASELINE'],
+        ['0.48.0', 'FEATURE-48\n\n### Upgrade notes\n\n- MIGRATE-48'],
+        ['0.49.0', 'FEATURE-49'],
+        ['0.50.0', 'FUTURE-50'],
+      ]) {
+        changelog = '## [' + version + ']\n\n' + entry + '\n\n' + changelog;
+        writeFileSync(join(stable, 'CHANGELOG.md'), changelog);
+        git(stable, 'add', 'CHANGELOG.md');
+        git(stable, 'commit', '-qm', 'Release ' + version);
+        git(stable, 'tag', 'v' + version);
+      }
+      git(stable, 'checkout', '-qb', 'dev-branch', 'v0.47.0.0');
+      writeFileSync(join(stable, 'CHANGELOG.md'), 'RESTORED-BRANCH-DECOY\n');
+      git(stable, 'commit', '-qam', 'Dev changelog');
+
+      const main = makeEmptyRepo(tmp);
+      const from = git(main, 'rev-parse', 'HEAD');
+      git(main, 'commit', '--allow-empty', '-qm', 'MAIN-COMMIT-1');
+      git(main, 'commit', '--allow-empty', '-qm', 'MAIN-COMMIT-2');
+      const to = git(main, 'rev-parse', 'HEAD');
+      git(main, 'checkout', '-qb', 'dev-branch', from);
+      git(main, 'commit', '--allow-empty', '-qm', 'BRANCH-DECOY-COMMIT');
+
+      const home = join(tmp, 'home');
+      mkdirSync(home);
+      const env = scopedEnv(home, {
+        GIT_CONFIG_GLOBAL: GIT_ENV.GIT_CONFIG_GLOBAL,
+        GIT_CONFIG_NOSYSTEM: GIT_ENV.GIT_CONFIG_NOSYSTEM,
+      });
+      for (const sh of agentShells()) {
+        const tagged = runShell(sh.shell, sh.args, show!.replace('<to>', 'v0.49.0'), { ...env, _EXTEND_ROOT: stable }, tmp);
+        expect(tagged.status, tagged.stderr).toBe(0);
+        expect(tagged.stdout).toContain('## [0.49.0]\n\nFEATURE-49');
+        expect(tagged.stdout).toContain('## [0.48.0]\n\nFEATURE-48\n\n### Upgrade notes\n\n- MIGRATE-48');
+        expect(tagged.stdout).not.toContain('FUTURE-50');
+        expect(tagged.stdout).not.toContain('RESTORED-BRANCH-DECOY');
+
+        const range = runShell(sh.shell, sh.args, log!.replace('<from>', from).replace('<to>', to), { ...env, _EXTEND_ROOT: main }, tmp);
+        expect(range.status, range.stderr).toBe(0);
+        expect(range.stdout.trim().split('\n').map((line) => line.slice(line.indexOf(' ') + 1))).toEqual([
+          'MAIN-COMMIT-2',
+          'MAIN-COMMIT-1',
+        ]);
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
 
@@ -1581,10 +1794,7 @@ describe('Track 16D root hand-off', () => {
     const preamble = runPreamble('gstack-extend-upgrade', home, cwd)[0]!;
     const line = preamble.stdout.split('\n').find((l) => l.startsWith('_EXTEND_ROOT='));
     expect(line).toBeTruthy();
-    const flow = resolverSkillText('gstack-extend-upgrade').match(
-      /<!-- SHARED:upgrade-flow -->[\s\S]*?<!-- \/SHARED:upgrade-flow -->/,
-    )?.[0] ?? '';
-    const block = flow.match(/```bash\n([\s\S]*?)```/)?.[1]?.replace(/\n$/, '') ?? '';
+    const block = extractFences(CANONICAL_UPGRADE_FLOW_REF)[0]?.body ?? '';
     expect(block).toContain('auto_upgrade');
     for (const sh of agentShells()) {
       const withLine = runShell(sh.shell, sh.args, `${line}\n${block}\n`, scopedEnv(home), cwd);

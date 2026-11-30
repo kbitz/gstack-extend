@@ -1199,6 +1199,13 @@ describe('skill and contract text', () => {
     expect(skill.replace(sharedFlow, '').split('\n').length).toBeLessThan(260);
   });
 
+  test('keeps interactive upgrade instructions behind the spawned skip branch', () => {
+    const shared = skill.split('<!-- SHARED:upgrade-flow -->')[1]!.split('<!-- /SHARED:upgrade-flow -->')[0]!;
+    expect(shared).toContain('Ask nothing, skip reading the interactive upgrade flow');
+    expect(shared).toMatch(/\*\*Otherwise \(interactive session\):\*\*\nRun .* --ref by-hand-upgrade-flow --expect [a-f0-9]{16}/);
+    expect(shared).not.toMatch(/AskUserQuestion|_SNOOZE_FILE=|WHATS_NEW_RANGE/);
+  });
+
   test('every helper command and contract section the skill names exists', () => {
     for (const m of skill.matchAll(/docs-ship (classify|check|tests|hash|receipt)\b/g)) expect(help()).toContain(`docs-ship ${m[1]} `);
     const sections = [...skill.matchAll(/§ ([A-Z][a-z-]+(?: [a-z-]+)*)/g)].map((m) => m[1]!);

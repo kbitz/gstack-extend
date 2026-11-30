@@ -1253,9 +1253,16 @@ function runCli(argv: string[]): number {
     }
   }
 
-  const skills = [...new Set(MOVE_MANIFEST.map((m) => m.skill))].filter((skill) => !selectedSkill || skill === selectedSkill);
+  const skillsDir = join(REPO_ROOT, 'skills');
+  const availableSkills = cmd === 'digests'
+    ? readdirSync(skillsDir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith('.md'))
+      .map((entry) => entry.name.slice(0, -3))
+      .sort()
+    : [...new Set(MOVE_MANIFEST.map((m) => m.skill))];
+  const skills = availableSkills.filter((skill) => !selectedSkill || skill === selectedSkill);
   if (skills.length === 0) {
-    console.error(`No move manifest for ${selectedSkill}.`);
+    console.error(cmd === 'digests' ? `No skill core for ${selectedSkill}.` : `No move manifest for ${selectedSkill}.`);
     return 2;
   }
   if ((cmd === 'apply' || cmd === 'check') && !baseRef) {
@@ -1301,29 +1308,36 @@ function runCli(argv: string[]): number {
 
   if (cmd === 'digests') {
     let mismatch = false;
+    const refsByOwner = new Map<string, Record<string, string>>();
     for (const skill of skills) {
-      const corePath = join(REPO_ROOT, 'skills', `${skill}.md`);
+      const corePath = join(skillsDir, `${skill}.md`);
       let coreText = readFileSync(corePath, 'utf8');
-      const refs = listRefFilesOnDisk(skill);
       const instrs = parseReadInstructions(coreText);
       let updated = false;
       for (const instr of instrs) {
+        let refs = refsByOwner.get(instr.skill);
+        if (!refs) {
+          refs = listRefFilesOnDisk(instr.skill);
+          refsByOwner.set(instr.skill, refs);
+        }
+        const refPath = `${instr.skill}/${instr.ref}`;
+        const target = instr.skill === skill ? refPath : `${skill} -> ${refPath}`;
         const content = refs[instr.ref];
         if (content === undefined) {
-          console.error(`MISSING_REF: ${skill}/${instr.ref}`);
+          console.error(`MISSING_REF: ${target}`);
           mismatch = true;
           continue;
         }
         const actual = computeRefDigest(content);
         if (actual === instr.digest) {
-          console.log(`OK ${skill}/${instr.ref} ${actual}`);
+          console.log(`OK ${target} ${actual}`);
         } else if (writeMode) {
-          const replacement = formatReadInstruction(skill, instr.ref, actual, instr.suffix);
+          const replacement = formatReadInstruction(instr.skill, instr.ref, actual, instr.suffix);
           coreText = coreText.replaceAll(instr.line, () => replacement);
           updated = true;
-          console.log(`UPDATED ${skill}/${instr.ref} ${instr.digest} -> ${actual}`);
+          console.log(`UPDATED ${target} ${instr.digest} -> ${actual}`);
         } else {
-          console.error(`MISMATCH ${skill}/${instr.ref} core=${instr.digest} actual=${actual}`);
+          console.error(`MISMATCH ${target} core=${instr.digest} actual=${actual}`);
           mismatch = true;
         }
       }

@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.136.0] - 2026-11-29
+
+### Changed
+
+- All 11 gstack-extend skills now move the interactive upgrade-flow steps behind a gated reference under `skills/references/gstack-extend-upgrade/by-hand-upgrade-flow.md` so spawned and unattended sessions skip loading them while interactive upgrades keep the same prompts and checks.
+- Spawned and unattended starts skip the interactive upgrade reference across all 11 skills.
+- The default preamble reports spawned and unattended sessions as `UPGRADE_SESSION=spawned` after the update check and before telemetry.
+
+### Upgrade notes
+
+- After pulling manually without rerunning setup, an older installed start command will not emit the spawned session-kind marker until setup refreshes it, though the inline spawned guard and reference defense-in-depth checks still skip interactive upgrades.
+
 ## [0.135.0] - 2026-11-29
 
 ### Changed

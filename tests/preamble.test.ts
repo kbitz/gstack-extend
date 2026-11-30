@@ -363,6 +363,42 @@ describe('bin/lib/preamble.sh — flags, usage errors, modes, and diagnostics', 
     }
   });
 
+  test('only spawned and unattended default starts mark the session between update checks and telemetry', () => {
+    const home = mkdtempSync(join(baseTmp, 'upgrade-session-'));
+    const root = join(home, 'checkout');
+    const updateLog = join(home, 'update.log');
+    const telemetryLog = join(home, 'tel.log');
+    writeTelemetryStub(home, telemetryLog);
+    const env = scopedEnv(home, { PREAMBLE_TEST_UPDATE_LOG: updateLog });
+    const rootOutput = `EXTEND_ROOT: ${root}\n_EXTEND_ROOT=${root}\n`;
+    const telemetryOutput = 'GE_TELEMETRY: session=extend-test-stub start=123\n';
+    const sessionKinds = [undefined, '', 'interactive', 'headless', 'spawned', 'unattended'];
+
+    for (const variant of VARIANTS) {
+      writePointer(home, 'claude', variant.skill, root);
+      if (variant.helper) writeHelper(root, variant.helper);
+      const force = variant.args.includes('--force');
+      const notice = force ? 'INSTALL_WARN host=retired reason=retired_host' : 'UPGRADE_AVAILABLE 1.0.0 2.0.0';
+      writeUpdateCheckWithOutput(root, { stdout: notice, echoArgs: true, recordCall: true });
+      const updateOutput = `ARGS:${force ? '--force' : ''}\n${notice}\n`;
+
+      for (const kind of sessionKinds) {
+        writeFileSync(updateLog, '');
+        writeFileSync(telemetryLog, '');
+        const sessionEnv = kind === undefined ? env : { ...env, GSTACK_SESSION_KIND: kind };
+        const marker = kind === 'spawned' || kind === 'unattended' ? 'UPGRADE_SESSION=spawned\n' : '';
+        const label = `${variant.name} / ${JSON.stringify(kind)}`;
+        const result = spawnSync(PREAMBLE_SRC, variant.args, { env: sessionEnv, encoding: 'utf8' });
+
+        expect(result.status, label).toBe(0);
+        expect(result.stderr, label).toBe('');
+        expect(result.stdout, label).toBe(rootOutput + updateOutput + marker + telemetryOutput);
+        expect(readFileSync(updateLog, 'utf8'), label).toBe('update-check\n');
+        expect(readFileSync(telemetryLog, 'utf8'), label).toBe(`start --skill extend:${variant.skill}\n`);
+      }
+    }
+  });
+
   test('non-zero update-check exit prints stderr diagnostic while keeping stdout and exit 0', () => {
     const home = mkdtempSync(join(baseTmp, 'uc-nonzero-'));
     const root = join(home, 'checkout');
@@ -452,6 +488,40 @@ describe('bin/lib/preamble.sh — --ref mode (Track 94I)', () => {
     writePointer(home, 'claude', 'review-and-prep', root);
     return { home, root };
   }
+
+  test('root, resume, and the digest-checked upgrade reference omit the spawned marker', () => {
+    const { home, root } = setupRefFixture('by-hand-upgrade-flow');
+    const skill = 'gstack-extend-upgrade';
+    const ref = 'by-hand-upgrade-flow';
+    const refDir = join(root, 'skills', 'references', skill);
+    const body = '# Interactive inline upgrade flow\nRead this fixture after an available update.\n';
+    const digest = refDigest(body);
+    mkdirSync(refDir, { recursive: true });
+    writeFileSync(join(refDir, `${ref}.md`), body);
+    writePointer(home, 'claude', skill, root);
+    writeTelemetryStub(home, join(home, 'telemetry.log'));
+
+    for (const kind of ['spawned', 'unattended', 'interactive']) {
+      const options = { env: scopedEnv(home, { GSTACK_SESSION_KIND: kind }), encoding: 'utf8' } as const;
+      const rootOnly = spawnSync(PREAMBLE_SRC, [skill, '--root'], options);
+      expect(rootOnly.status, kind).toBe(0);
+      expect(rootOnly.stdout, kind).toBe(`EXTEND_ROOT: ${root}\n_EXTEND_ROOT=${root}\n`);
+      const resume = spawnSync(PREAMBLE_SRC, [skill, '--resume'], options);
+      expect(resume.status, kind).toBe(0);
+      expect(resume.stdout, kind).toBe('GE_TELEMETRY: session=extend-test-stub start=123\n');
+
+      const read = spawnSync(PREAMBLE_SRC, [skill, '--ref', ref, '--expect', digest], options);
+      expect(read.status, kind).toBe(0);
+      expect(read.stdout, kind).toBe(
+        `1: # Interactive inline upgrade flow\n2: Read this fixture after an available update.\nREFERENCE_END ${skill}/${ref} lines=2 digest=${digest}\n`,
+      );
+      const stale = spawnSync(PREAMBLE_SRC, [skill, '--ref', ref, '--expect', '0000000000000000'], options);
+      expect(stale.status, kind).toBe(1);
+      expect(stale.stdout, kind).toStartWith(`SKILL_REFERENCE_STALE: /${skill} ref ${ref} (cause: digest-mismatch;`);
+      expect(stale.stdout, kind).not.toContain('Read this fixture');
+      expect(stale.stdout, kind).not.toContain('UPGRADE_SESSION=');
+    }
+  });
 
   test('present reference with matching digest prints numbered lines and REFERENCE_END trailer without telemetry or update-check', () => {
     const { home, root } = setupRefFixture('present-\\path', { version: '0.113.0' });
