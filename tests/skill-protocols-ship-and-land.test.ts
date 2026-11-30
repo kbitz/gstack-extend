@@ -410,8 +410,9 @@ function checkNativeReceiptReuseLock(docs: Documents): string[] {
     ...missingTokens(shipOverride(docs.ship, 'Bind the reviews (11.5)'), [
       'gstack-review-scope summary', 'without its `--review-loop` argument pair',
       'the native receipt makes no review-loop claim',
+      'apply the **Reviewed secret findings** pregate exception on both routes',
     ]),
-    ...missingTokens(docs['conditional-release-only'], ['the `--review-loop` pair under row 11.5']),
+    ...missingTokens(docs['conditional-release-only'], ['Skip `gstack-review-scope summary`', 'the `--review-loop` pair under row 11.5']),
   ];
 }
 
@@ -446,6 +447,7 @@ function checkDeployInstructionFileLock(docs: Documents): string[] {
 function checkTodosDeclineLock({ ship }: Documents): string[] {
   return missingTokens(shipOverride(ship, 'Version, CHANGELOG, TODOs, commits (12–15)'), [
     '`todos-declined-<slug>`', 'take Skip without asking', TODOS_RECORD_AUTHORIZATION,
+    'create the record exclusively without following symlinks',
   ]);
 }
 
@@ -529,6 +531,8 @@ const MUTATION_ROWS: { name: string; lock: Lock; mutate: (docs: Documents) => Do
   // Value: protects=Step 19 native receipts omit the absent native review loop when reviews were reused; fails_when=core or release-only asks for the loop argument; why_new=the existing receipt lock tracks the pregate argument; seam=Step 11.5 and the release-only reference
   { name: 'reused review requires the review-loop argument', lock: checkNativeReceiptReuseLock, mutate: replaceIn('ship', 'without its `--review-loop`', 'with its `--review-loop`') },
   { name: 'release-only drops the review-loop exception', lock: checkNativeReceiptReuseLock, mutate: replaceIn('conditional-release-only', 'the `--review-loop` pair under row 11.5', 'an optional pair') },
+  { name: 'release-only runs the empty summary', lock: checkNativeReceiptReuseLock, mutate: replaceIn('conditional-release-only', 'Skip `gstack-review-scope summary`', 'Run `gstack-review-scope summary`') },
+  { name: 'native passes discard the pregate exception', lock: checkNativeReceiptReuseLock, mutate: replaceIn('ship', 'apply the **Reviewed secret findings** pregate exception on both routes', 'apply the pregate exception on the stage-table route only') },
   // Value: protects=FULL makes its own audit snapshot even with identical inputs; fails_when=the preparation audit is accepted for FULL; why_new=existing locks protect the cited audit policy and release-only reuse; seam=Step 14.5 override
   { name: 'FULL reuses the preparation audit', lock: checkFullAuditLock, mutate: replaceIn('ship', FULL_AUDIT, "On `FULL`, reuse preparation's accepted audit if its inputs are unchanged") },
   // Value: protects=stopped exits complete with success in both documents, with one outcome mapping; fails_when=either source says blocked or the merge gate restates the mapping; why_new=existing grammar locks cover handoff fields only; seam=landing exit guidance and telemetry Join contract
@@ -539,6 +543,7 @@ const MUTATION_ROWS: { name: string; lock: Lock; mutate: (docs: Documents) => Do
   { name: 'no-deploy adapter drops the host procedure lookup', lock: checkDeployInstructionFileLock, mutate: replaceIn('conditional-land-adapters', 'discovered land-and-deploy copy', 'default instruction file') },
   // Value: protects=a saved Skip suppresses the question and only the user's answer writes it; fails_when=the question repeats or someone else can persist the answer; why_new=existing locks cover release-only TODO edits only; seam=the release bookkeeping override
   { name: 'unattributed Skip can write the TODOs record', lock: checkTodosDeclineLock, mutate: replaceIn('ship', TODOS_RECORD_AUTHORIZATION, 'Any Skip answer writes the record') },
+  { name: 'decline can replace an entry at the record path', lock: checkTodosDeclineLock, mutate: replaceIn('ship', 'create the record exclusively without following symlinks', 'write the record even if one already exists') },
   { name: 'saved TODOs decline still prompts the user', lock: checkTodosDeclineLock, mutate: replaceIn('ship', 'take Skip without asking', 'ask whether to Skip') },
 ];
 

@@ -2682,9 +2682,8 @@ one start and one finish: one stage-runs row and, with the tier on, one `skill_s
 and one `skill_run`.
 
 - Pauses map to segment outcomes using the [stage-handoff contract](workflow-handoffs.md)'s
-  status words. `paused`, a resumable skill's `stopped` (including the
-  `/review-and-prep` external-gate pause), an
-  exit-question or configuration pause, and a `/pair-review` or `/full-review` PAUSE all
+  status words. `paused`, a resumable skill's `stopped`, the `/review-and-prep`
+  external-gate pause, an exit-question or configuration pause, and a `/pair-review` or `/full-review` PAUSE all
   end the segment with `blocked`. Other BLOCKED or NEEDS_CONTEXT exits keep their actual
   outcome. `/ship-and-land` has no deliberate pause or resume. Its `stopped` exits
   (a merge-gate stop, a release-only hold, a hand-back to preparation or a declined
