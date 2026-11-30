@@ -1,0 +1,11 @@
+### [review:files=.gstack/pregate.json|tests/helpers/touchfiles.ts|tests/touchfiles.test.ts] Test gap: Isolated test selection for the upgrade reference and shell inputs
+- **ID:** wi-ec5b7c
+- **Filed by:** worker
+- **Test gap:** no demonstrated defect; filed under `test-gaps=record`
+- **Description:** Parity tests verify the inverted map, but the path-specific selection fixtures do not directly exercise the new reference and updater shell inputs.
+- **Hypothesis (untested):** Add individual changed-path assertions so the suite fails if both the manifest edge and its generated copy disappear.
+- **Upstream severity:** INFORMATIONAL
+- **Found in:** tests/helpers/touchfiles.ts:246:upgrade-input-lanes
+- **Evidence:** The live glob map, sync command and baseline lane probe passed. No missing consumer was demonstrated.
+- **Context:** Track 111A coverage audit on dc45c4365c69b2456ccb43ce4ff789f9ca93fd6c before the external suite.
+- **Effort:** ? (user triages in /roadmap)

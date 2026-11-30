@@ -1,0 +1,11 @@
+### [review:files=scripts/skill-references.ts|tests/skill-references.test.ts] Test gap: Digest diagnostics when the shared reference is missing
+- **ID:** wi-9adef1
+- **Filed by:** worker
+- **Test gap:** no demonstrated defect; filed under `test-gaps=record`
+- **Description:** The all-core fixture always creates the shared reference, so it does not lock missing-owner reporting or refusal to rewrite in that case.
+- **Hypothesis (untested):** Remove the reference inside the existing fixture and verify that check and write report the borrower and owner while leaving the core unchanged.
+- **Upstream severity:** INFORMATIONAL
+- **Found in:** scripts/skill-references.ts:1325:missing-shared-digest
+- **Evidence:** tests/skill-references.test.ts:688–705 always creates the owner file. No missing-reference regression was reproduced.
+- **Context:** Track 111A coverage audit on dc45c4365c69b2456ccb43ce4ff789f9ca93fd6c before the external suite.
+- **Effort:** ? (user triages in /roadmap)
