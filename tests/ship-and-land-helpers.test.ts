@@ -23,10 +23,10 @@ describe('trailer-check', () => {
   };
   const TRAILERS = '\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nCo-authored-by: Cursor <cursoragent@cursor.com>\n';
   let n = 0;
-  function repo() {
+  function repo(objectFormat = 'sha1') {
     const cwd = join(tmp, `repo-${++n}`);
     mkdirSync(cwd, { recursive: true });
-    git(cwd, ['init', '--quiet', '--initial-branch=feature/release']);
+    git(cwd, ['init', '--quiet', '--initial-branch=feature/release', `--object-format=${objectFormat}`]);
     writeFileSync(join(cwd, 'VERSION'), '1.0.0.0\n');
     git(cwd, ['add', 'VERSION']);
     git(cwd, ['commit', '--quiet', '-m', 'feat: base']);
@@ -51,11 +51,11 @@ describe('trailer-check', () => {
   const parents = (cwd: string, rev: string) => git(cwd, ['rev-list', '--parents', '-n', '1', rev]).split(' ').slice(1);
   const tree = (cwd: string, rev: string) => git(cwd, ['rev-parse', `${rev}^{tree}`]);
 
-  const invoke = (args: string[]) => spawnSync(TRAILER_CHECK, args, {
-    cwd: tmp, env: gitEnv, encoding: 'utf8', timeout: 15_000,
+  const invoke = (args: string[], extraEnv: Record<string, string> = {}) => spawnSync(TRAILER_CHECK, args, {
+    cwd: tmp, env: { ...gitEnv, ...extraEnv }, encoding: 'utf8', timeout: 15_000,
   });
-  const run = (cwd: string, since: string, base = since) =>
-    invoke(['--repo', cwd, '--since', since, '--base', base]);
+  const run = (cwd: string, since: string, base = since, extraEnv: Record<string, string> = {}) =>
+    invoke(['--repo', cwd, '--since', since, '--base', base], extraEnv);
 
   // Value: protects=published ancestry; fails_when=a fast-forward imports co-authored base commits; why_new=covers the exclusion without a merge; seam=trailer-check CLI
   test('preserves published base commits after a fast-forward', () => {
@@ -249,6 +249,8 @@ describe('trailer-check', () => {
       valid.slice(0, -2),
       [...valid, '--unknown', 'value'],
       ['--repo', cwd, '--since', since.slice(0, 7), '--base', since],
+      ['--repo', cwd, '--since', 'A'.repeat(40), '--base', since],
+      ['--repo', cwd, '--since', 'g'.repeat(40), '--base', since],
       [...valid, '--base', since],
       ['--repo', join(cwd, 'VERSION'), '--since', since, '--base', since],
     ]) {
@@ -258,6 +260,83 @@ describe('trailer-check', () => {
       expect(r.stderr).toStartWith('trailer-check:');
       expect(git(cwd, ['rev-parse', 'HEAD'])).toBe(tip);
     }
+  });
+
+  // Value: protects=the full object ID contract; fails_when=40 characters are accepted as a SHA-256 prefix; why_new=the old test only used seven characters; seam=trailer-check CLI and SHA-256 repo
+  test('requires full object IDs in a SHA-256 checkout', () => {
+    const { cwd, since } = repo('sha256');
+    const tip = commit(cwd, 'a.txt', `fix: fixture${TRAILERS}`);
+    for (const [start, base] of [[tip.slice(0, 40), since], [since, since.slice(0, 40)]] as const) {
+      const r = run(cwd, start, base);
+      expect(r.status).toBe(2);
+      expect(r.stdout).toBe('');
+      expect(git(cwd, ['rev-parse', 'HEAD'])).toBe(tip);
+    }
+    const valid = run(cwd, since);
+    expect(valid.status).toBe(0);
+    expect(valid.stdout).toBe(`TRAILERS: STRIPPED ${tip} -> ${git(cwd, ['rev-parse', 'HEAD'])}\n`);
+  });
+
+  // Value: protects=the explicit checkout binding; fails_when=ambient Git variables redirect the rewrite to a different repo; why_new=the existing fixtures clear the caller environment; seam=trailer-check CLI and Git discovery
+  test('honors --repo when another Git checkout is in the environment', () => {
+    const { cwd, since } = repo();
+    const tip = commit(cwd, 'a.txt', `fix: fixture${TRAILERS}`);
+    const other = join(tmp, 'ambient-repo');
+    git(tmp, ['clone', '--quiet', '--no-local', cwd, other]);
+    const r = run(cwd, since, since, { GIT_DIR: join(other, '.git'), GIT_WORK_TREE: other });
+    expect(r.status).toBe(0);
+    expect(git(other, ['rev-parse', 'HEAD'])).toBe(tip);
+    expect(message(cwd, 'HEAD')).toBe('fix: fixture');
+  });
+
+  // Value: protects=trailer detection under a supported Git preference; fails_when=fixed-string grep returns CLEAN; why_new=the earlier tests use the default grep mode; seam=trailer-check CLI and Git log
+  test('strips trailers with fixed-string grep configured', () => {
+    const { cwd, since } = repo();
+    git(cwd, ['config', 'grep.patternType', 'fixed']);
+    commit(cwd, 'a.txt', `fix: fixture${TRAILERS}`);
+    const r = run(cwd, since);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toStartWith('TRAILERS: STRIPPED ');
+    expect(message(cwd, 'HEAD')).toBe('fix: fixture');
+  });
+
+  // Value: protects=the checked-out branch ref; fails_when=a same-name tag changes the compare-and-swap target; why_new=the other rewrite fixtures use unambiguous names; seam=trailer-check CLI and Git refs
+  test('rewrites the checked-out branch when a tag has the same name', () => {
+    const { cwd, since } = repo();
+    const tip = commit(cwd, 'a.txt', `fix: fixture${TRAILERS}`);
+    git(cwd, ['tag', 'feature/release']);
+    const r = run(cwd, since);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toStartWith('TRAILERS: STRIPPED ');
+    expect(git(cwd, ['rev-parse', 'refs/tags/feature/release'])).toBe(tip);
+    expect(message(cwd, 'HEAD')).toBe('fix: fixture');
+  });
+
+  // Value: protects=the branch and commit body on Git failure; fails_when=partial bytes or two failed tree lookups are accepted; why_new=ordinary fixtures cannot force individual Git steps to fail; seam=trailer-check CLI and Git read steps
+  test.each(['commit', 'tree'])('keeps the branch unchanged after a failed %s read', (operation) => {
+    const { cwd, since } = repo();
+    const tip = commit(cwd, 'a.txt', `fix: fixture\n\nKeep this body.${TRAILERS}`);
+    const commands = join(tmp, `failed-${operation}-read`);
+    mkdirSync(commands);
+    writeFileSync(join(commands, 'git'), `#!/bin/sh
+if [ "$TEST_READ_FAILURE" = commit ] && [ "$1" = cat-file ] && [ "$2" = commit ]; then
+  "$TEST_REAL_GIT" "$@" | sed -n '1,/^$/p'
+  printf 'fix: fixture\\n'
+  exit 1
+fi
+if [ "$TEST_READ_FAILURE" = tree ] && [ "$1" = rev-parse ]; then
+  case "$*" in *'^{tree}') exit 1 ;; esac
+fi
+exec "$TEST_REAL_GIT" "$@"
+`, { mode: 0o700 });
+    const realGit = Bun.which('git');
+    if (!realGit) throw new Error('Git is required for the fixture');
+    const r = run(cwd, since, since, {
+      PATH: `${commands}:${gitEnv.PATH}`, TEST_REAL_GIT: realGit, TEST_READ_FAILURE: operation,
+    });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toBe('');
+    expect(git(cwd, ['rev-parse', 'HEAD'])).toBe(tip);
   });
 
   // Value: protects=direct invocation of the helper; fails_when=the executable bit is lost; why_new=the reference invokes the helper by path; seam=filesystem mode
@@ -331,18 +410,18 @@ describe('deploy-config', () => {
     ['an empty field value', '## Deploy Configuration\n- Platform: none\n- Production URL:\n', 'NOT_NO_DEPLOY'],
     ['no Platform field', '## Deploy Configuration\n- Production URL: none\n', 'NOT_NO_DEPLOY'],
     ['no Deploy Configuration section', '# Project\n- Platform: none\n', 'NOT_NO_DEPLOY'],
-    // Value: protects=an absent host file may fall back to an all-none alternate; fails_when=the classifier checks only the primary file; why_new=the former input only allowed CLAUDE.md; seam=classifier shell fence
+    // Value: protects=an absent host file may fall back to an all-none alternate; fails_when=the classifier checks only the primary file; why_new=the former input only allowed CLAUDE.md; seam=deploy-config CLI
     ['a missing host file with an all-none alternate', null, 'NO_DEPLOY', ALL_NONE],
-    // Value: protects=an existing host file controls classification even with no configured section; fails_when=the classifier falls back on a missing section; why_new=old cases had no alternate; seam=classifier shell fence
+    // Value: protects=an existing host file controls classification even with no configured section; fails_when=the classifier falls back on a missing section; why_new=old cases had no alternate; seam=deploy-config CLI
     ['a host file without the section and an all-none alternate', '# Project\n', 'NOT_NO_DEPLOY', ALL_NONE],
-    // Value: protects=no evidence stays NOT_NO_DEPLOY when both paths are absent; fails_when=the fallback defaults to NO_DEPLOY; why_new=the original missing-file case covered only one path; seam=classifier shell fence
+    // Value: protects=no evidence stays NOT_NO_DEPLOY when both paths are absent; fails_when=the fallback defaults to NO_DEPLOY; why_new=the original missing-file case covered only one path; seam=deploy-config CLI
     ['both instruction files missing', null, 'NOT_NO_DEPLOY'],
-    // Value: protects=the host file can be a symlink to the alternate's regular file; fails_when=a symlinked config cannot classify its all-none section; why_new=all original fixtures used regular files; seam=classifier shell fence
+    // Value: protects=the host file can be a symlink to the alternate's regular file; fails_when=a symlinked config cannot classify its all-none section; why_new=all original fixtures used regular files; seam=deploy-config CLI
     ['a host file symlinked to an all-none alternate', LINK_TO_ALTERNATE, 'NO_DEPLOY', ALL_NONE],
   ];
 
   for (const [name, host, expected, alternate = null] of CASES) {
-    // Value: protects=the classifier prints the token the adapter acts on, failing safe to today's behavior on anything but a recorded all-none target; fails_when=a parse change widens or narrows NO_DEPLOY; why_new=the fence is new executable skill logic; seam=none
+    // Value: protects=the classifier prints the token the adapter acts on, failing safe to today's behavior on anything but a recorded all-none target; fails_when=a parse change widens or narrows NO_DEPLOY; why_new=the classifier now has a standalone CLI; seam=deploy-config CLI
     test(`${name} prints ${expected}`, () => {
       const r = classify(host, alternate);
       expect(r.status).toBe(0);
