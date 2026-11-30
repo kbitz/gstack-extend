@@ -7,7 +7,7 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { agentShells, extractFences, runShell, scopedEnv } from './helpers/extend-root.ts';
@@ -19,6 +19,7 @@ const ROOT = join(import.meta.dir, '..');
 const ship = readFileSync(join(ROOT, 'skills', 'ship-and-land.md'), 'utf8');
 const review = readFileSync(join(ROOT, 'skills', 'review-and-prep.md'), 'utf8');
 const handoffs = readFileSync(join(ROOT, 'docs', 'workflow-handoffs.md'), 'utf8');
+const telemetry = readFileSync(join(ROOT, 'docs', 'telemetry.md'), 'utf8');
 const handBackFixture = readFileSync(join(ROOT, 'tests', 'fixtures', 'handoffs', 'd-release-only-handback.txt'), 'utf8');
 
 const references = {
@@ -32,7 +33,7 @@ const references = {
   'conditional-workflow-metrics': referenceText('ship-and-land', 'conditional-workflow-metrics'),
 };
 
-const documents = { ...references, ship, review, handoffs, handBackFixture };
+const documents = { ...references, ship, review, handoffs, telemetry, handBackFixture };
 type Documents = typeof documents & Record<string, string>;
 type Lock = (docs: Documents) => string[];
 
@@ -390,6 +391,64 @@ function checkPreflightSpellingLock(docs: Documents): string[] {
   });
 }
 
+const OVER_BUDGET_RECORD = 'Ship and land receipt: <n> characters; over the 1500 budget';
+const FULL_AUDIT = "On `FULL`, run this invocation's audit even when preparation's accepted audit still matches unchanged inputs";
+const TODOS_RECORD_AUTHORIZATION = "Only the user's own answer writes the record";
+
+function checkReceiptBudgetLock({ ship }: Documents): string[] {
+  const section = skillSection(ship, '## 3. Execute ship and verify its final changes');
+  return missingTokens(section, [OVER_BUDGET_RECORD, 'Continue without blocking landing']);
+}
+
+function shipOverride(ship: string, heading: string): string {
+  const section = skillSection(ship, '### Ship overrides (match by heading, not step number alone)');
+  return section.split('\n').find((line) => line.startsWith(`| ${heading} |`)) ?? '';
+}
+
+function checkNativeReceiptReuseLock(docs: Documents): string[] {
+  return [
+    ...missingTokens(shipOverride(docs.ship, 'Bind the reviews (11.5)'), [
+      'gstack-review-scope summary', 'without its `--review-loop` argument pair',
+      'the native receipt makes no review-loop claim',
+    ]),
+    ...missingTokens(docs['conditional-release-only'], ['the `--review-loop` pair under row 11.5']),
+  ];
+}
+
+function checkFullAuditLock({ ship }: Documents): string[] {
+  return missingTokens(shipOverride(ship, 'Documentation audit (14.5)'), [FULL_AUDIT, '`--docs-post`']);
+}
+
+function checkStoppedTelemetryLock({ ship, telemetry }: Documents): string[] {
+  const landing = skillSection(ship, '## 4. Land and verify');
+  const beforeStageLine = landing.split('\n### Stage line\n')[0]!;
+  const finish = beforeStageLine.trimEnd().split(/\n\s*\n/).at(-1)!.replace(/\s+/g, ' ');
+  const coreOutcome = /Finish telemetry with `--outcome (\w+)` for `done`, `done-with-concerns` and `stopped`, and `--outcome error` for `blocked`\./.exec(finish)?.[1];
+  const joinContract = skillSection(telemetry, '## Join contract').replace(/\s+/g, ' ');
+  const docsOutcome = /`\/ship-and-land` has no deliberate pause or resume\. Its `stopped` exits[^.]*?finish `(\w+)`/.exec(joinContract)?.[1];
+  const stop = beforeStageLine.split('**Stop at the merge gate on request.**')[1]?.split(/\n\s*\n/)[0];
+  const violations: string[] = [];
+  if (coreOutcome !== 'success' || docsOutcome !== coreOutcome) {
+    violations.push(`stopped telemetry must agree on success (skill: ${coreOutcome}, docs: ${docsOutcome})`);
+  }
+  if (!stop || /--outcome/.test(stop)) {
+    violations.push('state the merge-gate telemetry outcome only in the shared exit mapping');
+  }
+  return violations;
+}
+
+function checkDeployInstructionFileLock(docs: Documents): string[] {
+  const section = skillSection(docs['conditional-land-adapters'], '## From Projects with no deploy target');
+  const lead = section.split('\n```')[0]!;
+  return missingTokens(lead, ['CLAUDE.md', 'AGENTS.md', 'discovered land-and-deploy copy']);
+}
+
+function checkTodosDeclineLock({ ship }: Documents): string[] {
+  return missingTokens(shipOverride(ship, 'Version, CHANGELOG, TODOs, commits (12–15)'), [
+    '`todos-declined-<slug>`', 'take Skip without asking', TODOS_RECORD_AUTHORIZATION,
+  ]);
+}
+
 function replaceIn(name: string, before: string, after: string) {
   return (docs: Documents): Documents => ({ ...docs, [name]: docs[name]!.replace(before, after) });
 }
@@ -464,6 +523,23 @@ const MUTATION_ROWS: { name: string; lock: Lock; mutate: (docs: Documents) => Do
   { name: 'test age restores Independently verified reuse pointer', lock: checkTestAgeLock, mutate: replaceIn('conditional-test-evidence', 'the 24-hour test age (`--max-age 24`) under **Test evidence** in the core (plus', 'the installed permitted age under **Independently verified reuse** in the core (plus') },
   { name: 'preflight spelling drops --allow-repo-commands', lock: checkPreflightSpellingLock, mutate: replaceIn('ship', 'gstack-pregate --stage preflight --allow-repo-commands', 'gstack-pregate --stage preflight') },
   { name: 'preflight with base first still requires --allow-repo-commands', lock: checkPreflightSpellingLock, mutate: replaceIn('ship', 'gstack-pregate --stage preflight --allow-repo-commands', 'gstack-pregate --base main --stage preflight') },
+  // Value: protects=oversized protected receipt fields survive and landing proceeds; fails_when=the oversize message disappears or the budget blocks landing; why_new=existing receipt locks check identity and provenance; seam=Step 3 PR receipt guidance
+  { name: 'over-budget protected receipt blocks landing', lock: checkReceiptBudgetLock, mutate: replaceIn('ship', 'without blocking landing', 'and block landing') },
+  { name: 'over-budget protected receipt loses its record', lock: checkReceiptBudgetLock, mutate: replaceIn('ship', OVER_BUDGET_RECORD, '') },
+  // Value: protects=Step 19 native receipts omit the absent native review loop when reviews were reused; fails_when=core or release-only asks for the loop argument; why_new=the existing receipt lock tracks the pregate argument; seam=Step 11.5 and the release-only reference
+  { name: 'reused review requires the review-loop argument', lock: checkNativeReceiptReuseLock, mutate: replaceIn('ship', 'without its `--review-loop`', 'with its `--review-loop`') },
+  { name: 'release-only drops the review-loop exception', lock: checkNativeReceiptReuseLock, mutate: replaceIn('conditional-release-only', 'the `--review-loop` pair under row 11.5', 'an optional pair') },
+  // Value: protects=FULL makes its own audit snapshot even with identical inputs; fails_when=the preparation audit is accepted for FULL; why_new=existing locks protect the cited audit policy and release-only reuse; seam=Step 14.5 override
+  { name: 'FULL reuses the preparation audit', lock: checkFullAuditLock, mutate: replaceIn('ship', FULL_AUDIT, "On `FULL`, reuse preparation's accepted audit if its inputs are unchanged") },
+  // Value: protects=stopped exits complete with success in both documents, with one outcome mapping; fails_when=either source says blocked or the merge gate restates the mapping; why_new=existing grammar locks cover handoff fields only; seam=landing exit guidance and telemetry Join contract
+  { name: 'telemetry docs say stopped ship exits finish blocked', lock: checkStoppedTelemetryLock, mutate: replaceIn('telemetry', 'complete the invocation and finish `success`', 'complete the invocation and finish `blocked`') },
+  { name: 'ship says stopped exits finish blocked', lock: checkStoppedTelemetryLock, mutate: replaceIn('ship', 'Finish telemetry with `--outcome success`', 'Finish telemetry with `--outcome blocked`') },
+  { name: 'ship restates the outcome at the merge gate', lock: checkStoppedTelemetryLock, mutate: replaceIn('ship', '**Stop at the merge gate on request.**', '**Stop at the merge gate on request.** Run telemetry finish (`--outcome success` at the gate, `error` with a blocker).') },
+  // Value: protects=the discovered host procedure selects the primary instruction file; fails_when=the guidance no longer names either instruction file or the discovered copy; why_new=classifier execution is independent of which paths an agent fills in; seam=landing adapter prose
+  { name: 'no-deploy adapter drops the host procedure lookup', lock: checkDeployInstructionFileLock, mutate: replaceIn('conditional-land-adapters', 'discovered land-and-deploy copy', 'default instruction file') },
+  // Value: protects=a saved Skip suppresses the question and only the user's answer writes it; fails_when=the question repeats or someone else can persist the answer; why_new=existing locks cover release-only TODO edits only; seam=the release bookkeeping override
+  { name: 'unattributed Skip can write the TODOs record', lock: checkTodosDeclineLock, mutate: replaceIn('ship', TODOS_RECORD_AUTHORIZATION, 'Any Skip answer writes the record') },
+  { name: 'saved TODOs decline still prompts the user', lock: checkTodosDeclineLock, mutate: replaceIn('ship', 'take Skip without asking', 'ask whether to Skip') },
 ];
 
 describe('ship-and-land kept contract locks fail on mutation', () => {
@@ -714,15 +790,29 @@ describe('ship-and-land first-run and no-deploy landing adapters', () => {
     afterAll(() => rmSync(tmp, { recursive: true, force: true }));
     const home = join(tmp, 'home');
     mkdirSync(home, { recursive: true });
+    const HOST_PLACEHOLDER = "<bound checkout's host instruction file>";
+    const ALTERNATE_PLACEHOLDER = "<bound checkout's other instruction file>";
+    const LINK_TO_ALTERNATE = Symbol('host file links to alternate');
+    type HostContent = string | null | typeof LINK_TO_ALTERNATE;
     let n = 0;
-    function classify(content: string | null, shell: { shell: 'bash' | 'zsh'; args: string[] }) {
-      const file = join(tmp, `CLAUDE-${++n}.md`);
-      if (content !== null) writeFileSync(file, content);
-      const script = block.replace(/_DEPLOY_DOC="[^"]*"/, `_DEPLOY_DOC=${JSON.stringify(file)}`);
-      return runShell(shell.shell, shell.args, script, scopedEnv(home));
+    function classify(host: HostContent, alternate: string | null, shell: ReturnType<typeof agentShells>[number]) {
+      const checkout = join(tmp, `checkout-${++n}`);
+      mkdirSync(checkout);
+      const hostFile = join(checkout, 'AGENTS.md');
+      const alternateFile = join(checkout, 'CLAUDE.md');
+      if (alternate !== null) writeFileSync(alternateFile, alternate);
+      if (host === LINK_TO_ALTERNATE) symlinkSync(alternateFile, hostFile);
+      else if (host !== null) writeFileSync(hostFile, host);
+      const script = block.replace(HOST_PLACEHOLDER, '$TEST_HOST_DOC').replace(ALTERNATE_PLACEHOLDER, '$TEST_ALTERNATE_DOC');
+      return runShell(shell.shell, shell.args, script, scopedEnv(home, {
+        TEST_HOST_DOC: hostFile,
+        TEST_ALTERNATE_DOC: alternateFile,
+      }));
     }
-    test('classifier fence exists and takes the document as data', () => {
-      expect(block).toContain('_DEPLOY_DOC="<bound checkout CLAUDE.md>"');
+    // Value: protects=the classifier receives both selected paths as data; fails_when=either placeholder is missing; why_new=the old fence had only a CLAUDE.md input; seam=classifier shell fence
+    test('classifier fence takes the host and alternate files as data', () => {
+      expect(block).toContain(`_DEPLOY_DOC="${HOST_PLACEHOLDER}"`);
+      expect(block).toContain(`_DEPLOY_ALT="${ALTERNATE_PLACEHOLDER}"`);
     });
     const ALL_NONE = [
       '# Project',
@@ -746,7 +836,7 @@ describe('ship-and-land first-run and no-deploy landing adapters', () => {
       '- Platform: fly',
       '',
     ].join('\n');
-    const CASES: Array<[string, string | null, string]> = [
+    const CASES: Array<[name: string, host: HostContent, expected: string, alternate?: string]> = [
       ['an all-none configured section', ALL_NONE, 'NO_DEPLOY'],
       ['platform-only none', '## Deploy Configuration\n- Platform: none\n', 'NO_DEPLOY'],
       ['case-insensitive none values', '## Deploy Configuration\n- Platform: None\n- Deploy trigger: NONE\n', 'NO_DEPLOY'],
@@ -769,13 +859,20 @@ describe('ship-and-land first-run and no-deploy landing adapters', () => {
       ['an empty field value', '## Deploy Configuration\n- Platform: none\n- Production URL:\n', 'NOT_NO_DEPLOY'],
       ['no Platform field', '## Deploy Configuration\n- Production URL: none\n', 'NOT_NO_DEPLOY'],
       ['no Deploy Configuration section', '# Project\n- Platform: none\n', 'NOT_NO_DEPLOY'],
-      ['a missing CLAUDE.md', null, 'NOT_NO_DEPLOY'],
+      // Value: protects=an absent host file may fall back to an all-none alternate; fails_when=the classifier checks only the primary file; why_new=the former input only allowed CLAUDE.md; seam=classifier shell fence
+      ['a missing host file with an all-none alternate', null, 'NO_DEPLOY', ALL_NONE],
+      // Value: protects=an existing host file controls classification even with no configured section; fails_when=the classifier falls back on a missing section; why_new=old cases had no alternate; seam=classifier shell fence
+      ['a host file without the section and an all-none alternate', '# Project\n', 'NOT_NO_DEPLOY', ALL_NONE],
+      // Value: protects=no evidence stays NOT_NO_DEPLOY when both paths are absent; fails_when=the fallback defaults to NO_DEPLOY; why_new=the original missing-file case covered only one path; seam=classifier shell fence
+      ['both instruction files missing', null, 'NOT_NO_DEPLOY'],
+      // Value: protects=the host file can be a symlink to the alternate's regular file; fails_when=a symlinked config cannot classify its all-none section; why_new=all original fixtures used regular files; seam=classifier shell fence
+      ['a host file symlinked to an all-none alternate', LINK_TO_ALTERNATE, 'NO_DEPLOY', ALL_NONE],
     ];
     for (const shell of agentShells()) {
-      for (const [name, content, expected] of CASES) {
+      for (const [name, host, expected, alternate = null] of CASES) {
         // Value: protects=the classifier prints the token the adapter acts on, failing safe to today's behavior on anything but a recorded all-none target; fails_when=a parse change widens or narrows NO_DEPLOY; why_new=the fence is new executable skill logic; seam=none
         test(`${shell.shell}: ${name} prints ${expected}`, () => {
-          const r = classify(content, shell);
+          const r = classify(host, alternate, shell);
           expect(r.status).toBe(0);
           expect(r.stdout.trim()).toBe(expected);
         });
