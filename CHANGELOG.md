@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.135.0] - 2026-11-29
+
+### Changed
+
+- `/review-and-prep` can now reuse review evidence and resume the external full-suite gate after verifying a caller-reported clean merge from the base branch.
+
 ## [0.134.3] - 2026-11-29
 
 ### Changed
