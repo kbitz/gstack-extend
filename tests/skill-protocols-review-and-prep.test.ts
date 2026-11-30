@@ -8,7 +8,7 @@
 
 import { afterAll, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { spawnSync as spawnWithFileOutput } from './helpers/child-stdio.ts';
@@ -22,6 +22,9 @@ import { FALLBACK_REASONS, PART_KEYS, RECEIPT_KEYS, SETTLED_RULE } from '../src/
 import { BUILD_COMMANDS, BUILT_KEYS, GATE_FLAGS } from '../src/review-state/build.ts';
 import { fullReviewRecordHelp } from '../src/review-state/fence.ts';
 import { LANE_MAP_CAUSES, LANE_MAP_CAUSE_RE, LANE_MAP_FLAGS, runLaneMap, type LaneMapPaths } from '../src/review-state/lane-map.ts';
+import {
+  mergeCheckDeclineContexts, mergeCheckDiffArgs, mergeCheckMergeBaseArgs, mergeCheckPatchIdArgs, runMergeCheck,
+} from '../src/review-state/merge-check.ts';
 import { ENUMS, PART_RE } from '../src/review-state/state.ts';
 import { EXEMPTIONS } from '../src/upstream-check/cli.ts';
 
@@ -999,6 +1002,48 @@ function parseMarkdownTableRows(section: string, anchor: string): string[][] {
     );
 }
 
+const MERGE_CHECK_CALL = '"$extend_root/bin/review-state" merge-check --merge "$merge" --base-tip "$base_tip"';
+const MERGE_CHECK_OUTCOME = '**Named-risk call and outcome** in the classification reference:';
+const MERGE_CHECK_CALL_RULES = {
+  call: MERGE_CHECK_CALL,
+  'outcome link': MERGE_CHECK_OUTCOME,
+};
+const MERGE_CHECK_NO_SPEC =
+  'Pass `--no-product-spec` only after confirming that the project instructions name no product spec';
+const MERGE_CHECK_GUARANTEE =
+  "The helper checks a merge after the guard reports a failure, and the guard's own Forward and Reverse search stays the parent's work.";
+const MERGE_CHECK_VERDICT =
+  'Accept exit 0 with one JSON object of the documented shape as a verdict: `named-risk` qualifies, and `decline` appends its `context` to `merge-guard-failed`.';
+const MERGE_CHECK_EVIDENCE =
+  'Record a named-risk acceptance only after all five `inputs.txt` lines match the current evaluation, the result echoes the same merge, HEAD and base tip in `merge`, `head` and `baseTip`, and `merge-check.out`, `merge-check.err` and `merge-check.status` are saved.';
+const MERGE_CHECK_COMMAND_FAILED =
+  'Exit 1 with one `command-failed` object of the documented shape declines with its `context`.';
+const MERGE_CHECK_RETRY =
+  'Only for `retry: after-fix`, correct the input and make exactly one more attempt in a fresh `<n+1>` directory.';
+const MERGE_CHECK_FAILURE =
+  'Exit 0 or 1 without one JSON object of the documented shape, or a call without `merge-check.status`, declines as `command-failed` with context `merge-check output unparsable`';
+const MERGE_CHECK_EXIT =
+  'Any other exit, including an older helper\'s `unknown command "merge-check"` or a launcher prerequisite failure, declines as `command-failed` with context `merge-check exit <n>`.';
+const MERGE_CHECK_NO_DEGRADED =
+  "A decline never takes the calls document's Degraded path, whatever a `FIX:` line says. Never rerun the moved commands by hand.";
+const MERGE_CHECK_RUN_STATE =
+  "`bin/review-state merge-check` is not a run-state call: its failures take the reuse reference's `command-failed` decline and never the calls document's Degraded path.";
+const MERGE_CHECK_OUTCOME_RULES = {
+  'shell and timeout': "Run the reuse reference's fence as one POSIX `sh` command from the checkout with at least 300 seconds allowed.",
+  qualifying: 'A named-risk merge is a qualifying base merge for this group and Readiness.',
+  'no product spec': MERGE_CHECK_NO_SPEC,
+  'literal shell words': "Render every supplied variable value and hit path as one single-quoted POSIX shell word, encoding each embedded apostrophe as `'\\''`.",
+  'current attempt directory': 'Read evidence only from the directory printed by this attempt on stdout.',
+  'guarantee scope': MERGE_CHECK_GUARANTEE,
+  verdict: MERGE_CHECK_VERDICT,
+  'acceptance evidence': MERGE_CHECK_EVIDENCE,
+  'command failure': MERGE_CHECK_COMMAND_FAILED,
+  retry: MERGE_CHECK_RETRY,
+  'malformed output': MERGE_CHECK_FAILURE,
+  exits: MERGE_CHECK_EXIT,
+  'no Degraded path or by-hand rerun': MERGE_CHECK_NO_DEGRADED,
+};
+
 function checkDocAuditGapAutoLock(
   text: string,
   postAuditClassRef = REF_POST_AUDIT_CLASS,
@@ -1186,52 +1231,48 @@ function checkDocAuditGapAutoLock(
     'The offered options are continue on the carried audit, run the extra audit, stop for repair, accept a named risk.',
     'any failure is `merge-guard-failed` unless **Mechanical merge named risk** applies',
     'for the extra-attempt and named-risk decisions only.',
-    'A named-risk merge is a qualifying base merge for this group and Readiness.',
-    'evaluate all guard legs. If only the guard fails:',
-    '`named-risk: merge-bases=<n>`',
-    '`named-risk: empty-delta`',
-    '`named-risk: pr-delta-changed`',
-    '`named-risk: patch-id-lines=<n>`',
-    '`named-risk: spec-path <path>`',
-    '`named-risk: <git --version output> (needs Git 2.39+)`',
+    'evaluate all guard legs. If only the guard fails, follow',
   ]) {
     if (!under.includes(required)) violations.push(`Under doc-audit-gap=auto missing: ${required}`);
   }
-  const namedRisk = under.match(/\*\*Mechanical merge named risk\.\*\* (.*?) A named-risk merge/)?.[1] ?? '';
-  for (const [rule, clause] of [
-    ['whole patch-id lines', 'byte-identical single lines from `git patch-id --verbatim`'],
-    ['raw NUL path lists', 'byte-identical output with `--name-only -z` on both pairs'],
-    ['base-side, current PR and merge-local SPEC paths', 'Bar any SPEC (re-audit item 3) across both guard lists and those paths.'],
+  const namedRiskCall = under.match(/\*\*Mechanical merge named risk\.\*\* (.*?) Let `S` be/)?.[1] ?? '';
+  const namedRiskOutcome = postAuditClassRef.match(
+    /\*\*Named-risk call and outcome\.\*\*([\s\S]*?)\*\*Mechanical merge named risk receipt\.\*\*/,
+  )?.[1] ?? '';
+  for (const [rules, section] of [
+    [MERGE_CHECK_CALL_RULES, namedRiskCall],
+    [MERGE_CHECK_OUTCOME_RULES, namedRiskOutcome.replace(/\s+/g, ' ')],
   ] as const) {
-    if (!namedRisk.includes(clause)) violations.push('Mechanical merge named risk missing: ' + rule);
+    for (const [rule, clause] of Object.entries(rules)) {
+      if (!section.includes(clause)) violations.push('Mechanical merge named risk missing: ' + rule);
+    }
   }
-  const qualifyingMerge = under.match(/\*\*Qualifying base merges .*? 3\. \*\*One extra audit attempt/)?.[0] ?? '';
-  for (const [source, text, clause] of [
-    ['base-side', qualifyingMerge, '--name-only -z <merge>^1...<merge>^2'],
-    ['current PR', qualifyingMerge, '--name-only -z <fetched base tip>...HEAD'],
-    ['merge-local', namedRisk, 'for `<mb> <merge>^1` and `<merge>^2 <merge>`'],
-  ] as const) {
-    if (!text.includes(clause)) violations.push('Mechanical merge named risk missing SPEC path source: ' + source);
+  const declineContexts = [...namedRiskOutcome.matchAll(/^- `(named-risk: [^`]+)`$/gm)].map((match) => match[1]);
+  if (JSON.stringify(declineContexts) !== JSON.stringify(mergeCheckDeclineContexts)) {
+    violations.push('named-risk decline contexts differ from merge-check');
+  }
+  if (!policyCore.includes(MERGE_CHECK_RUN_STATE)) {
+    violations.push('merge-check must decline without taking the run-state Degraded path');
   }
   if (!postAudit.includes('remerge-diff and two-way guard checks (or qualifies under **Mechanical merge named risk**)')) {
     violations.push('base-merge definition must include the named-risk exception');
   }
   for (const required of [
     'one line per named-risk merge in first-parent walk order, oldest first',
-    '`guard=` lists failed legs in overlap, forward, reverse order, comma-separated with no spaces.',
-    'in the diff\'s name-only output order within each leg. Deduplicate at the first leg that reports each path. Keep the first three, comma-separated with no spaces.',
-    '`pr-delta=` takes the first whitespace-delimited field of the patch-id line.',
-    'with `[unsafe path]` if it contains a semicolon, comma, equals sign, pipe, backtick, angle bracket or Unicode Cc or Cf character. Use code spans for paths in the PR body.',
+    "Use the helper's `guard` joined with commas and no spaces for `<failed legs>`. Take the helper's `fields`, then append `carried-audit=` and `evidence=` in this order:",
+    'use `[unsafe path]` for invalid UTF-8 or a semicolon, comma, equals sign, pipe, backtick, angle bracket or Unicode Cc or Cf character. Use code spans for paths in the PR body.',
     'Use a fresh `named-risk-<12-char merge SHA>-<n>/`',
-    'Capture `.out`, `.err` and `.status` for each of `merge-base`, `before.diff`, `after.diff`, `patch-id-before`, `patch-id-after`, `merge-local-paths` and `merge-result-paths`.',
-    'Patch-id reads only the diff\'s `.out` file. Point `evidence=` at `inputs.txt`',
+    'The parent also writes `forward.nul` and `reverse.nul` and saves `merge-check.out`, `merge-check.err` and `merge-check.status`.',
+    'captures for each command that ran: `parents`, `pr-merge-base`, `base-paths`, `pr-paths`, `merge-base`, `before.diff`, `after.diff`, `patch-id-before`, `patch-id-after`, `merge-local-paths`, `merge-result-paths` and `git-version` after a patch-id failure.',
+    'Point `evidence=` at `inputs.txt`',
     'move both its merge row and named-risk line to evidence only',
     'If the whole walk declines, keep named-risk qualifications in evidence only and emit no named-risk acceptance line or veto option for that walk.',
     'When current reuse relies on any named-risk merge, including reuse of an accepted extra audit, select `accept a named risk <audit_id>`. An extra audit accepted after the named-risk decision supersedes it and selects `extra audit <audit_id>`.',
     '`undocumented-internal`, `base-merge`), comma-separated with no spaces.',
     'up to three entries joined by ` | `',
-    'merges first as `<12-char SHA> <legs>` and guard-passing merges as `<12-char SHA> guard-pass`, oldest first in each group. Use no paths.',
+    "merges first as `<12-char SHA> <legs>` and guard-passing merges as `<12-char SHA> guard-pass`, oldest first in each group. Use the helper's `guard` joined with commas and no spaces for `<legs>`. Use no paths.",
     'Append ` | +<n> more` when entries remain. List fewer merges and increase the omitted count as needed to fit 500 characters, keeping the classes and offered options.',
+    "take the helper's `forward`, `reverse` and `overlap` arrays.",
     'up to three Forward or Reverse document hits as “`<doc>` may describe behavior the other side changed” and up to three Overlap paths as “both sides changed `<path>`”.',
   ]) {
     if (!namedRiskReceipt.includes(required)) violations.push(`Mechanical merge named-risk receipt missing: ${required}`);
@@ -1253,10 +1294,10 @@ function checkDocAuditGapAutoLock(
 
   // E6: every git diff and git log command guards against filtering and formatting from config.
   const gitDiffLogCmds = [...under.matchAll(/`(?:GIT_DIFF_OPTS= )?git (?:-c \S+ )*(?:diff|log)\b[^`]+`/g)].map((m) => m[0]!);
-  if (gitDiffLogCmds.length < 7) {
-    violations.push(`expected at least 7 git diff/log commands in paragraph group, got ${gitDiffLogCmds.length}`);
+  if (gitDiffLogCmds.length !== 6) {
+    violations.push(`expected 6 git diff/log commands in paragraph group, got ${gitDiffLogCmds.length}`);
   }
-  for (const cmd of gitDiffLogCmds) {
+  for (const cmd of [...gitDiffLogCmds, ...Object.values(mergeCheckDiffArgs).map((args) => args.join(' '))]) {
     for (const flag of ['--no-renames', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none', '--no-relative']) {
       if (!cmd.includes(flag)) violations.push(`command ${cmd} missing ${flag}`);
     }
@@ -2680,16 +2721,13 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
         remerge: pick(/`(git log -1 --remerge-diff [^`]+ <merge>)`/, 'remerge'),
         baseDiff: pick(/`(git diff [^`]+ <merge>\^1\.\.\.<merge>\^2)`/, 'baseDiff'),
         prDiff: pick(/`(git diff [^`]+ <fetched base tip>\.\.\.HEAD)`/, 'prDiff'),
-        mergeBase: pick(/`(git merge-base --all <merge>\^1 <merge>\^2)`/, 'mergeBase'),
-        deltaDiff: pick(/`((?:GIT_DIFF_OPTS= )?git (?:-c \S+ )*diff [^`]+ <old> <new>)`/, 'deltaDiff'),
-        patchId: pick(/`(git patch-id(?: [^`]+)?)`/, 'patchId'),
       };
     }
 
-    const git = (cwd: string, args: string[], allowFail = false, input?: string, diffOpts?: string) => {
+    const git = (cwd: string, args: string[], allowFail = false, input?: string) => {
       const r = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], {
         cwd,
-        env: diffOpts === undefined ? GIT_ENV : { ...GIT_ENV, GIT_DIFF_OPTS: diffOpts },
+        env: GIT_ENV,
         encoding: 'utf8',
         timeout: 15_000,
         input,
@@ -2698,23 +2736,13 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
       return r;
     };
 
-    const runCmd = (cwd: string, cmdLine: string, input?: string, diffOpts?: string) => {
-      const args = cmdLine.replace(/^(?:GIT_DIFF_OPTS= )?git\s+/, '').split(/\s+/);
-      const effectiveDiffOpts = cmdLine.startsWith('GIT_DIFF_OPTS= ') ? '' : diffOpts;
-      return git(cwd, args, true, input, effectiveDiffOpts);
+    const runCmd = (cwd: string, cmdLine: string, input?: string) => {
+      const args = cmdLine.replace(/^git\s+/, '').split(/\s+/);
+      return git(cwd, args, true, input);
     };
 
     const splitNul = (out: string): string[] => out.split('\0').filter(Boolean);
     const splitLines = (out: string): string[] => out === '' ? [] : out.replace(/\n$/, '').split('\n');
-
-    // Use the documented decline contexts so removing one from the reference breaks the fixture.
-    const namedRiskContext = (token: string, value?: string): string => {
-      const context = [...postAudit.matchAll(/`(named-risk: [^`]+)`/g)]
-        .map((match) => match[1]!)
-        .find((entry) => entry.startsWith(`named-risk: ${token}`));
-      if (!context) throw new Error(`missing named-risk context ${token}`);
-      return value === undefined ? context : context.replace(/<[^>]+>/, value);
-    };
 
     const isProtectedDoc = (p: string): boolean => {
       if (p.startsWith('docs/')) return true;
@@ -2727,13 +2755,10 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
       /(?:^|\/)(?:CHANGELOG|ROADMAP|TODOS)(?:\.[^/]*)?$/i.test(p) || p.startsWith('docs/archive/');
 
     const isExcludedTerm = (p: string): boolean => p === 'CHANGELOG.md' || p === 'VERSION';
-    const isSpec = (p: string, projectSpec?: string): boolean =>
-      /^spec(?:\.|$)/i.test(p.split('/').at(-1)!) || p === projectSpec;
-
     function evalMerge(
       cwd: string,
       cmds: ReturnType<typeof extractMergeCommands>,
-      opts: { s: string; merge: string; baseTip: string; contracts?: string[]; projectSpec?: string; diffOpts?: string },
+      opts: { s: string; merge: string; baseTip: string; contracts?: string[]; projectSpec?: string },
     ) {
       const walkHead = runCmd(cwd, cmds.walkHead);
       expect(walkHead.status).toBe(0);
@@ -2787,62 +2812,47 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
 
       const forwardHits = searchDocs(forwardDocs, forwardTerms);
       const reverseHits = searchDocs(reverseDocs, reverseTerms);
-      const legs = [['overlap', overlap], ['forward', forwardHits], ['reverse', reverseHits]] as const;
-      const failedLegs = legs.filter(([, paths]) => paths.length > 0);
-      if (failedLegs.length === 0) return { outcome: 'base-merge' as const, basePaths, prPaths, remergePaths };
-
-      const guardResult = { overlap, forwardHits, reverseHits, basePaths, prPaths };
-      const decline = (context: string) => ({ outcome: 'merge-guard-failed' as const, context, ...guardResult });
-      const mb = runCmd(cwd, cmds.mergeBase.replaceAll('<merge>', opts.merge));
-      if (mb.status !== 0) return { outcome: 'command-failed' as const, detail: 'merge-base' };
-      const bases = splitLines(mb.stdout);
-      if (bases.length !== 1) return decline(namedRiskContext('merge-bases=', String(bases.length)));
-
-      const before = cmds.deltaDiff.replace('<old>', bases[0]!).replace('<new>', `${opts.merge}^1`);
-      const after = cmds.deltaDiff.replace('<old>', `${opts.merge}^2`).replace('<new>', opts.merge);
-      const runDelta = (command: string) => runCmd(cwd, command, undefined, opts.diffOpts);
-      const beforeDiff = runDelta(before);
-      if (beforeDiff.status !== 0) return { outcome: 'command-failed' as const, detail: 'before.diff' };
-      if (beforeDiff.stdout === '') return decline(namedRiskContext('empty-delta'));
-      const afterDiff = runDelta(after);
-      if (afterDiff.status !== 0) return { outcome: 'command-failed' as const, detail: 'after.diff' };
-      if (afterDiff.stdout === '') return decline(namedRiskContext('pr-delta-changed'));
-
-      const beforeId = runCmd(cwd, cmds.patchId, beforeDiff.stdout);
-      const afterId = runCmd(cwd, cmds.patchId, afterDiff.stdout);
-      if (beforeId.status !== 0 || afterId.status !== 0) {
-        const version = git(cwd, ['--version']);
-        const [, major, minor] = /git version (\d+)\.(\d+)/.exec(version.stdout) ?? [];
-        if (Number(major) < 2 || (Number(major) === 2 && Number(minor) < 39)) {
-          return decline(namedRiskContext('<git --version output>', version.stdout.trimEnd()));
-        }
-        return { outcome: 'command-failed' as const, detail: 'patch-id' };
+      if (overlap.length + forwardHits.length + reverseHits.length === 0) {
+        return { outcome: 'base-merge' as const, basePaths, prPaths, remergePaths };
       }
-      for (const id of [beforeId, afterId]) {
-        const count = splitLines(id.stdout).length;
-        if (count !== 1) return decline(namedRiskContext('patch-id-lines=', String(count)));
+
+      const currentHead = head(cwd);
+      const evidence = makeEvidence(opts, currentHead, forwardHits, reverseHits);
+      const result = runMergeCheck([
+        '--merge', opts.merge, '--base-tip', opts.baseTip, '--head', currentHead, '--evidence', evidence,
+        ...(opts.projectSpec ? ['--product-spec', opts.projectSpec] : ['--no-product-spec']),
+      ], { cwd, env: GIT_ENV });
+      const guardResult = { overlap, forwardHits, reverseHits, basePaths, prPaths, evidence };
+      if (result.result === 'command-failed') {
+        return { outcome: 'command-failed' as const, ...guardResult, context: result.context, detail: result.detail };
       }
-      if (beforeId.stdout !== afterId.stdout) return { ...decline(namedRiskContext('pr-delta-changed')), detail: 'patch-id' };
-
-      const runPaths = (old: string, next: string) =>
-        runDelta(cmds.deltaDiff.replace(' <old> <new>', ` --name-only -z ${old} ${next}`));
-      const mergeLocalPaths = runPaths(bases[0]!, `${opts.merge}^1`);
-      if (mergeLocalPaths.status !== 0) return { outcome: 'command-failed' as const, detail: 'merge-local paths' };
-      const mergeResultPaths = runPaths(`${opts.merge}^2`, opts.merge);
-      if (mergeResultPaths.status !== 0) return { outcome: 'command-failed' as const, detail: 'merge-result paths' };
-      if (mergeLocalPaths.stdout !== mergeResultPaths.stdout) return { ...decline(namedRiskContext('pr-delta-changed')), detail: 'paths' };
-      const spec = [...basePaths, ...prPaths, ...splitNul(mergeLocalPaths.stdout)].find((path) => isSpec(path, opts.projectSpec));
-      if (spec) return decline(namedRiskContext('spec-path ', spec));
-
+      if (result.result === 'decline') {
+        return { outcome: 'merge-guard-failed' as const, ...guardResult, context: result.context, detail: result.detail };
+      }
+      const fields = result.fields.split('; ');
       return {
         outcome: 'base-merge' as const,
         ...guardResult,
         namedRisk: {
-          guard: failedLegs.map(([leg]) => leg),
-          paths: [...new Set(failedLegs.flatMap(([, paths]) => paths))].slice(0, 3),
-          prDelta: beforeId.stdout.split(/\s+/)[0]!,
+          guard: result.guard,
+          paths: fields[2]?.slice('paths='.length).split(','),
+          prDelta: fields[3]?.slice('pr-delta='.length),
         },
       };
+    }
+
+    function makeEvidence(
+      opts: { merge: string; baseTip: string },
+      headSha: string,
+      forwardHits: string[],
+      reverseHits: string[],
+    ) {
+      const evidence = mkdtempSync(join(tmp, 'merge-check-'));
+      writeFileSync(join(evidence, 'inputs.txt'), `trigger=pre-attempt\naudit=audit-1\nhead=${headSha}\nbase-tip=${opts.baseTip}\nmerge=${opts.merge}\n`);
+      for (const [leg, hits] of [['forward', forwardHits], ['reverse', reverseHits]] as const) {
+        writeFileSync(join(evidence, `${leg}.nul`), hits.map((path) => path + '\0').join(''));
+      }
+      return evidence;
     }
 
     function initRepo() {
@@ -2909,35 +2919,6 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
       });
     });
 
-    // Value: protects=the documented patch comparison is independent of Git context and hunk alignment settings; fails_when=removing either pin carries a changed PR delta; why_new=Track 108A review reproduced both settings changing the verdict; seam=E16 extracted delta command
-    test.each(['GIT_DIFF_OPTS=', '--indent-heuristic'])('E16 refuses a changed PR delta with ambient %s overridden', (pin) => {
-      const cmds = extractMergeCommands(postAuditRaw);
-      const changedDelta = { outcome: 'merge-guard-failed', context: 'named-risk: pr-delta-changed' };
-      const carried = { outcome: 'base-merge', namedRisk: { guard: ['overlap'] } };
-
-      let fixture;
-      if (pin === 'GIT_DIFF_OPTS=') {
-        const { cwd, opts } = sharedEdits(1, 3);
-        fixture = { cwd, opts: { ...opts, diffOpts: '--unified=0' } };
-      } else {
-        const cwd = initRepo();
-        const shared = 'src/shared.ts';
-        put(cwd, shared, '\n\n  beta\n    alpha\nend\n');
-        commit(cwd, 'prepare repeated indented lines');
-        const opts = lateMerge(cwd,
-          () => put(cwd, shared, '\n\n  beta\n    alpha\n  beta\n    alpha\nend\n'),
-          () => put(cwd, shared, 'base revised\n\n  beta\n    alpha\nend\n'),
-        );
-        git(cwd, ['config', 'diff.indentHeuristic', 'false']);
-        fixture = { cwd, opts };
-      }
-
-      const { cwd, opts } = fixture;
-      expect(evalMerge(cwd, cmds, opts)).toMatchObject(changedDelta);
-      const mutated = extractMergeCommands(postAuditRaw.replace(cmds.deltaDiff, cmds.deltaDiff.replace(`${pin} `, '')));
-      expect(evalMerge(cwd, mutated, opts)).toMatchObject(carried);
-    });
-
     // Value: protects=the whole PR delta includes mode-only paths following binary changes; fails_when=equal patch IDs alone carry a renamed path; why_new=Track 108A red team found Git can omit the path from the patch ID; seam=E16 extracted delta command
     test('E16 rejects a mechanically renamed mode-only PR path after a binary patch', () => {
       const cwd = initRepo();
@@ -2950,10 +2931,114 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
         git(cwd, ['add', '--chmod=+x', '--', 'src/run.sh']);
       }, () => git(cwd, ['mv', '--', 'src/run.sh', 'src/renamed.sh']));
 
-      expect(evalMerge(cwd, extractMergeCommands(postAuditRaw), opts)).toMatchObject({
-        outcome: 'merge-guard-failed', context: 'named-risk: pr-delta-changed', overlap: ['src/renamed.sh'],
+      const result = evalMerge(cwd, extractMergeCommands(postAuditRaw), opts);
+      expect(result).toMatchObject({
+        outcome: 'merge-guard-failed', context: 'named-risk: pr-delta-changed',
+        detail: 'normalized-diff', overlap: ['src/renamed.sh'],
       });
+      expect(readFileSync(join(result.evidence!, 'patch-id-before.out'))).toEqual(
+        readFileSync(join(result.evidence!, 'patch-id-after.out')),
+      );
     });
+
+    // Value: protects=guard-side path recipes agree with merge-check, and the parent writes valid evidence before accepting the result; fails_when=the call or published receipt drifts; why_new=Track 113A; seam=reuse reference fence
+    test('locks the merge-check Git argv to the documented guard and patch recipes', () => {
+      const cmds = extractMergeCommands(postAuditRaw);
+      expect(mergeCheckDiffArgs['base-paths']).toEqual(cmds.baseDiff.slice(4).split(' '));
+      expect(mergeCheckDiffArgs['pr-paths']).toEqual(cmds.prDiff.slice(4).replace('<fetched base tip>...HEAD', '<base-tip>...<head>').split(' '));
+      for (const capture of ['before.diff', 'after.diff', 'merge-local-paths', 'merge-result-paths'] as const) {
+        const args = mergeCheckDiffArgs[capture];
+        expect(args.slice(0, 3)).toEqual(['-c', 'diff.suppressBlankEmpty=false', 'diff']);
+        for (const pin of ['--no-color', '--binary', '--unified=3', '--inter-hunk-context=0',
+          '--diff-algorithm=myers', '--indent-heuristic', '--submodule=short']) {
+          expect(args).toContain(pin);
+        }
+      }
+      expect(mergeCheckPatchIdArgs).toEqual(['patch-id', '--verbatim']);
+    });
+
+    test.each(['sh', 'bash', ...(Bun.which('dash') ? ['dash'] : [])])(
+      '%s executes the published merge-check fence with a zero-byte empty leg and exclusive evidence directories',
+      (shell) => {
+        const cwd = initRepo();
+        const opts = lateMerge(cwd, () => {
+          put(cwd, 'docs/a.md', 'Describes src/base.ts.\n');
+          put(cwd, 'docs/b.md', 'Also describes src/base.ts.\n');
+          put(cwd, "docs/owner's guide.md", 'Describes src/base.ts.\n');
+        }, () => put(cwd, 'src/base.ts', 'export const base = 2;\n'));
+        const [fence, ...extras] = extractFences(REF_POST_AUDIT_REUSE);
+        expect(fence?.lang).toBe('sh');
+        expect(fence?.body).toContain(MERGE_CHECK_CALL);
+        expect(extras).toHaveLength(0);
+        const evidence_parent = mkdtempSync(join(tmp, 'merge-check-fence-'));
+        const env = {
+          ...GIT_ENV,
+          evidence_parent,
+          extend_root: ROOT,
+          trigger: 'pre-attempt',
+          audit: 'audit-1',
+          head: head(cwd),
+          base_tip: opts.baseTip,
+          merge: opts.merge,
+          product_spec: '',
+        };
+        const run = (vars = env, body = fence!.body) => spawnSync(shell, ['-c', body], {
+          cwd, env: vars, encoding: 'utf8', timeout: 15_000,
+        });
+        const artifact = (n: number, file: string) =>
+          readFileSync(join(evidence_parent, `named-risk-${opts.merge.slice(0, 12)}-${n}`, file), 'utf8');
+        const template = REF_POST_AUDIT_CLASS.match(/^`(Doc-audit named risk: [^`]+)`$/m)?.[1];
+        expect(template).toBeDefined();
+
+        for (const n of [1, 2]) {
+          const call = run();
+          expect(call.status, call.stderr).toBe(0);
+          expect(call.stdout).toBe(join(evidence_parent, `named-risk-${opts.merge.slice(0, 12)}-${n}`) + '\n');
+          expect(artifact(n, 'inputs.txt')).toBe(
+            `trigger=pre-attempt\naudit=audit-1\nhead=${env.head}\nbase-tip=${opts.baseTip}\nmerge=${opts.merge}\n`,
+          );
+          expect(artifact(n, 'forward.nul')).toBe('docs/a.md\0docs/b.md\0');
+          expect(artifact(n, 'reverse.nul')).toBe('');
+          expect(artifact(n, 'merge-check.status')).toBe('0\n');
+          expect(artifact(n, 'merge-check.err')).toContain('merge-check: source sha256');
+          const verdict = JSON.parse(artifact(n, 'merge-check.out'));
+          expect(verdict).toMatchObject({
+            result: 'named-risk', guard: ['forward'], forward: ['docs/a.md', 'docs/b.md'], reverse: [],
+            merge: opts.merge, head: env.head, baseTip: opts.baseTip,
+          });
+          const patchId = artifact(n, 'patch-id-before.out').split(/\s+/)[0]!;
+          const values = [opts.merge, 'forward', 'docs/a.md,docs/b.md', patchId, 'audit-1 hash', 'inputs.txt'];
+          let field = 0;
+          expect(`Doc-audit named risk: ${verdict.fields}; carried-audit=audit-1 hash; evidence=inputs.txt`).toBe(
+            template!.replace(/<[^>]+>(?: <section-sha256>)?/g, () => values[field++]!),
+          );
+        }
+
+        const quoted = fence!.body.replace("'docs/a.md' 'docs/b.md'", "'docs/owner'\\''s guide.md'");
+        expect(run(env, quoted).status).toBe(0);
+        expect(artifact(3, 'forward.nul')).toBe("docs/owner's guide.md\0");
+        expect(JSON.parse(artifact(3, 'merge-check.out'))).toMatchObject({
+          result: 'named-risk', forward: ["docs/owner's guide.md"],
+        });
+
+        const incomplete = run({ ...env, audit: '' });
+        expect(incomplete.status).not.toBe(0);
+        expect(incomplete.stdout).toBe('');
+
+        // A substitute launcher records any call. A missing parent must refuse before it runs.
+        const fakeRoot = mkdtempSync(join(tmp, 'merge-check-launcher-'));
+        mkdirSync(join(fakeRoot, 'bin'));
+        const sentinel = join(fakeRoot, 'called');
+        writeFileSync(join(fakeRoot, 'bin', 'review-state'), '#!/bin/sh\n: >"$call_sentinel"\n', { mode: 0o755 });
+        const missingEnv = { ...env, call_sentinel: sentinel, extend_root: fakeRoot,
+          evidence_parent: join(evidence_parent, 'missing') };
+        const refusal = run(missingEnv);
+        expect(refusal.status).toBe(1);
+        expect(refusal.stderr).toContain('merge-check evidence missing');
+        expect(readdirSync(fakeRoot)).toEqual(['bin']);
+        expect(readdirSync(evidence_parent)).toHaveLength(3);
+      },
+    );
 
     // Value: protects=the committed-only reuse check sees pending submodule content even with diff.ignoreSubmodules=all; fails_when=the status command hides the pending submodule; why_new=Track 91A review found the clean-tree command missed this configuration; seam=skills/review-and-prep.md
     test('the skill clean-tree command sees pending submodule content', () => {
@@ -2972,7 +3057,7 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
     });
 
     // Value: protects=the skill's exact merge commands handle clean merges, merge-made edits, conflicts, overlaps, forward/reverse doc mentions, history exclusions, non-ancestor parents, octopus merges, reversed parents and gitlinks under diff.ignoreSubmodules=all; fails_when=a command or flag in the skill text drifts or drops --ignore-submodules=none; why_new=Track 91A E16 executable merge fixture; seam=skills/review-and-prep.md
-    test('runs all 18 E16 merge cases from the skill text and proves the configuration pins with mutations', () => {
+    test('runs all 18 E16 merge cases through the guard commands and merge-check', () => {
       const cmds = extractMergeCommands(postAuditRaw);
 
       // 1. Qualifying clean merge
@@ -3274,11 +3359,6 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
       expect(evalMerge(changedContext.cwd, cmds, changedContext.opts)).toMatchObject(changedDelta);
       const whitespace = sharedEdits(1, 3, 'line3 ');
       expect(evalMerge(whitespace.cwd, cmds, whitespace.opts)).toMatchObject(changedDelta);
-      const ignoringWhitespace = extractMergeCommands(postAuditRaw.replace('git patch-id --verbatim', 'git patch-id'));
-      expect(evalMerge(whitespace.cwd, ignoringWhitespace, whitespace.opts)).toMatchObject({
-        outcome: 'base-merge', namedRisk: { guard: ['overlap'] },
-      });
-
       // 13. A PR-side SPEC blocks the exception, even once it appears only in the merge-local delta.
       {
         const cwd = initRepo();
@@ -3314,60 +3394,13 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
         });
       }
 
-      // 15. Mutate each option in the extracted command to prove the config pin affects the result.
+      // 15. An ambient Git setting must leave the pinned verdict unchanged.
+      // review-state.test.ts exercises all eight pins with and without each option.
       {
-        function without(flag: string) {
-          expect(cmds.deltaDiff).toContain(`${flag} `);
-          return extractMergeCommands(postAuditRaw.replace(cmds.deltaDiff, cmds.deltaDiff.replace(`${flag} `, '')));
-        }
-        const carried = { outcome: 'base-merge', namedRisk: { guard: ['overlap'] } };
         git(sameFile.cwd, ['config', 'color.diff', 'always']);
-        expect(evalMerge(sameFile.cwd, cmds, sameFile.opts)).toMatchObject(carried);
-        expect(evalMerge(sameFile.cwd, without('--no-color'), sameFile.opts)).toMatchObject({
-          outcome: 'merge-guard-failed', context: 'named-risk: patch-id-lines=0',
+        expect(evalMerge(sameFile.cwd, cmds, sameFile.opts)).toMatchObject({
+          outcome: 'base-merge', namedRisk: { guard: ['overlap'] },
         });
-        git(changedContext.cwd, ['config', 'diff.context', '0']);
-        expect(evalMerge(changedContext.cwd, cmds, changedContext.opts)).toMatchObject(changedDelta);
-        expect(evalMerge(changedContext.cwd, without('--unified=3'), changedContext.opts)).toMatchObject(carried);
-
-        function twoHunks(cwd: string, baseLine: number, blankContext = false) {
-          const body = Array.from({ length: 16 }, (_, i) => blankContext && i === 1 ? '' : `line${i + 1}`).join('\n') + '\n';
-          put(cwd, 'src/shared.ts', body);
-          commit(cwd, 'prepare two separated hunks');
-          return lateMerge(cwd,
-            () => put(cwd, 'src/shared.ts', body.replace('line1\n', 'PR first\n').replace('line12\n', 'PR second\n')),
-            () => put(cwd, 'src/shared.ts', body.replace(`line${baseLine}\n`, 'base change\n')),
-          );
-        }
-
-        const hunks = initRepo();
-        const hunkOpts = twoHunks(hunks, 6);
-        git(hunks, ['config', 'diff.interHunkContext', '10']);
-        expect(evalMerge(hunks, cmds, hunkOpts)).toMatchObject(carried);
-        expect(evalMerge(hunks, without('--inter-hunk-context=0'), hunkOpts)).toMatchObject(changedDelta);
-
-        const sub = initRepo();
-        const target = head(sub);
-        const link = () => git(sub, ['update-index', '--add', '--cacheinfo', `160000,${target},vendor/sub`]);
-        const subOpts = lateMerge(sub, () => {
-          link();
-          put(sub, 'src/pr.ts', 'export const pr = 2;\n');
-        }, () => {
-          link();
-          put(sub, 'docs/base.md', 'Describes `src/pr.ts`.\n');
-        });
-        git(sub, ['config', 'diff.submodule', 'log']);
-        expect(evalMerge(sub, cmds, subOpts)).toMatchObject({ ...changedDelta, detail: 'patch-id' });
-        // Log output loses the gitlink delta from the patch ID, so only the changed-path check rejects it.
-        expect(evalMerge(sub, without('--submodule=short'), subOpts)).toMatchObject({
-          ...changedDelta, detail: 'paths', reverseHits: ['docs/base.md'],
-        });
-
-        const blank = initRepo();
-        const blankOpts = twoHunks(blank, 14, true);
-        git(blank, ['config', 'diff.suppressBlankEmpty', 'true']);
-        expect(evalMerge(blank, cmds, blankOpts)).toMatchObject(changedDelta);
-        expect(evalMerge(blank, without('-c diff.suppressBlankEmpty=false'), blankOpts)).toMatchObject(carried);
       }
 
       // 16. An earlier clean merge before S supplies the actual merge base of the later merge.
@@ -3385,12 +3418,11 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
         const baseTip = head(cwd);
         git(cwd, ['checkout', '--quiet', 'feature']);
         const merge = mergeMain(cwd);
-        const mb = runCmd(cwd, cmds.mergeBase.replaceAll('<merge>', merge));
-        expect(mb.status).toBe(0);
-        expect(splitLines(mb.stdout)).toEqual([first.baseTip]);
-        expect(evalMerge(cwd, cmds, { s: first.merge, merge, baseTip })).toMatchObject({
+        const result = evalMerge(cwd, cmds, { s: first.merge, merge, baseTip });
+        expect(result).toMatchObject({
           outcome: 'base-merge', namedRisk: { guard: ['overlap', 'reverse'], paths: ['src/shared.ts', 'docs/base.md'] },
         });
+        expect(splitLines(readFileSync(join(result.evidence!, 'merge-base.out'), 'utf8'))).toEqual([first.baseTip]);
       }
 
       // 17. A criss-cross can merge cleanly while two incomparable merge bases prevent a carry.
@@ -3758,27 +3790,26 @@ describe('review-and-prep settled decisions', () => {
 describe('kept contract locks fail on mutation', () => {
   const prep = readFileSync(join(ROOT, 'skills', 'review-and-prep.md'), 'utf8');
 
-  // Value: protects=both named-risk equality tests and all three SPEC sources despite digest refresh; fails_when=one condition is removed; why_new=wi-0be3be and wi-b83fc4; seam=owning references
-  test.each([
-    ['missing: whole patch-id lines', 'reuse', 'byte-identical single lines from `git patch-id --verbatim`', 'matching hashes from `git patch-id --verbatim`'],
-    ['missing: raw NUL path lists', 'reuse', 'byte-identical\n   output with `--name-only -z` on both pairs', 'matching patch IDs'],
-    ['missing SPEC path source: base-side', 'reaudit', '--name-only -z <merge>^1...<merge>^2', ''],
-    ['missing SPEC path source: current PR', 'reaudit', '--name-only -z <fetched base tip>...HEAD', ''],
-    ['missing SPEC path source: merge-local', 'reuse', 'for `<mb> <merge>^1` and `<merge>^2 <merge>`', 'for `<mb> <merge>^1`'],
-  ] as const)('refuses a fresh-digest mutation of %s (%#)', (rule, ref, before, after) => {
+  // Value: protects=helper invocation and fail-closed routing despite digest refresh; fails_when=one rule is removed; why_new=Track 113A; seam=owning references
+  const mergeCheckMutations = [
+    ...Object.entries(MERGE_CHECK_CALL_RULES).map(([rule, phrase]) => ({ rule, phrase, ref: 'reuse' })),
+    ...Object.entries(MERGE_CHECK_OUTCOME_RULES).map(([rule, phrase]) => ({ rule, phrase, ref: 'classification' })),
+  ];
+  test.each(mergeCheckMutations)('refuses a fresh-digest mutation of merge-check $rule', ({ rule, phrase, ref }) => {
     const digest = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 16);
     expect(checkDocAuditGapAutoLock(prep)).toEqual([]);
-    const original = ref === 'reuse' ? REF_POST_AUDIT_REUSE : REF_POST_AUDIT_REAUDIT;
-    const changed = original.replace(before, after);
+    const original = ref === 'reuse' ? REF_POST_AUDIT_REUSE : REF_POST_AUDIT_CLASS;
+    const changed = original.replace(new RegExp(phrase.split(' ').map((word) =>
+      word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+')), '');
     expect(changed).not.toBe(original);
-    const oldBinding = `--ref conditional-post-audit-${ref} --expect ` + digest(original);
-    const newBinding = `--ref conditional-post-audit-${ref} --expect ` + digest(changed);
+    const binding = '--ref conditional-post-audit-' + ref + ' --expect ';
+    const oldBinding = binding + digest(original);
     expect(prep).toContain(oldBinding);
-    const rebound = prep.replaceAll(oldBinding, newBinding);
     expect(checkDocAuditGapAutoLock(
-      rebound, REF_POST_AUDIT_CLASS, ref === 'reaudit' ? changed : REF_POST_AUDIT_REAUDIT,
+      prep.replaceAll(oldBinding, binding + digest(changed)),
+      ref === 'classification' ? changed : REF_POST_AUDIT_CLASS, REF_POST_AUDIT_REAUDIT,
       REF_DOC_AUDIT_GATES, REF_POLICY_VALUES, REF_DOC_GATE_REUSE, ref === 'reuse' ? changed : REF_POST_AUDIT_REUSE,
-    )).toContain('Mechanical merge named risk ' + rule);
+    )).toContain('Mechanical merge named risk missing: ' + rule);
   });
 
   const MUTATION_ROWS: ReadonlyArray<{
@@ -3787,6 +3818,12 @@ describe('kept contract locks fail on mutation', () => {
     mutate: (text: string) => string;
     citedNegativeTest?: string;
   }> = [
+    {
+      name: 'run-state recording: route merge-check through Degraded',
+      lock: checkDocAuditGapAutoLock,
+      mutate: (t) => t.replace(MERGE_CHECK_RUN_STATE.replace(' is not a run-state call: ', '\n  is not a run-state call: ')
+        .replace('`command-failed` decline', '`command-failed`\n  decline'), ''),
+    },
     {
       name: 'frontmatter: drop Agent from allowed-tools',
       lock: checkFrontmatterLock,
@@ -4957,12 +4994,13 @@ describe('H-F base merge Git recipe and resume protocol', () => {
       'git log -1 --remerge-diff --no-renames --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --no-show-signature --format= --name-only -z <merge>']) {
       for (const source of [REF_POST_AUDIT_REAUDIT, resume]) expect(source).toContain('`' + command + '`');
     }
-    for (const command of ['git merge-base --all <merge>^1 <merge>^2', 'git patch-id --verbatim', '--name-only -z']) {
-      for (const source of [REF_POST_AUDIT_REUSE, resume, caller]) expect(source).toContain('`' + command + '`');
+    for (const command of [
+      `git ${mergeCheckMergeBaseArgs.join(' ')}`, `git ${mergeCheckPatchIdArgs.join(' ')}`, '--name-only -z',
+    ]) {
+      for (const source of [resume, caller]) expect(source).toContain('`' + command + '`');
     }
     const diff = (text: string) => text.match(/`(GIT_DIFF_OPTS=[^`]* <old> <new>)`/)?.[1];
-    const owner = diff(REF_POST_AUDIT_REUSE);
-    expect(owner).toBeDefined();
+    const owner = `GIT_DIFF_OPTS= git ${mergeCheckDiffArgs['before.diff'].slice(0, -2).join(' ')} <old> <new>`;
     const quickstart = caller.match(/^```sh\n([\s\S]*?)^```/m)![1]!;
     const shellDiff = quickstart.match(/^\s*(GIT_DIFF_OPTS=[^\n]* "\$@")$/m)?.[1]?.replace('"$@"', '<old> <new>');
     for (const copy of [diff(resume), diff(caller), shellDiff]) {
@@ -4972,7 +5010,7 @@ describe('H-F base merge Git recipe and resume protocol', () => {
         expect(unpinned).toContain(pin + ' ');
         unpinned = unpinned.replace(pin + ' ', '');
       }
-      expect(unpinned).toBe(owner!);
+      expect(unpinned).toBe(owner);
     }
   });
 
