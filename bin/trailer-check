@@ -36,6 +36,11 @@ full_sha() {
   [ "${#1}" -eq 40 ] || [ "${#1}" -eq 64 ]
 }
 
+verify_commit() {
+  _VERIFIED=$(git rev-parse --verify "$2^{commit}") || exit 1
+  [ "$_VERIFIED" = "$2" ] || argument_error "$1 requires a commit object ID"
+}
+
 case "$1" in
   --help|-h) [ "$#" -eq 1 ] && { usage; exit 0; } ;;
 esac
@@ -83,7 +88,8 @@ unset $_GIT_LOCAL_ENV GIT_NAMESPACE
 _HEAD=$(git rev-parse --verify HEAD) || exit 1
 [ "${#_SINCE}" -eq "${#_HEAD}" ] || argument_error "--since requires a full SHA in the checkout's object format"
 [ "${#_BASE}" -eq "${#_HEAD}" ] || argument_error "--base requires a full SHA in the checkout's object format"
-_BASE=$(git rev-parse --verify "$_BASE^{commit}") || exit 1
+verify_commit --since "$_SINCE"
+verify_commit --base "$_BASE"
 _REF=$(git symbolic-ref --quiet HEAD) || { echo "TRAILERS: BLOCKED — detached HEAD"; exit 1; }
 case "$_REF" in
   refs/heads/*) ;;
@@ -92,8 +98,9 @@ esac
 git merge-base --is-ancestor "$_SINCE" "$_HEAD" || { echo "TRAILERS: BLOCKED — HEAD does not descend from $_SINCE"; exit 1; }
 _COMMITS=$(git rev-list --reverse --first-parent "$_SINCE..$_HEAD") || exit 1
 if [ -n "$_COMMITS" ]; then
-  _FIRST=$(printf '%s\n' "$_COMMITS" | sed -n '1p')
-  [ "$(git rev-parse --verify "$_FIRST^1")" = "$_SINCE" ] || { echo "TRAILERS: BLOCKED — starting point is not on the first-parent chain"; exit 1; }
+  _FIRST=$(printf '%s\n' "$_COMMITS" | sed -n '1p') || exit 1
+  _FIRST_PARENT=$(git rev-parse --verify "$_FIRST^1") || exit 1
+  [ "$_FIRST_PARENT" = "$_SINCE" ] || { echo "TRAILERS: BLOCKED — starting point is not on the first-parent chain"; exit 1; }
 fi
 _BAD=$(git log --no-show-signature --first-parent --format=%H --basic-regexp --regexp-ignore-case --grep='^co-authored-by:' "$_SINCE..$_HEAD" "^$_BASE") || exit 1
 if [ -z "$_BAD" ]; then echo "TRAILERS: CLEAN"; exit 0; fi
@@ -133,7 +140,8 @@ for _C in $(printf '%s\n' "$_COMMITS"); do
       *) exit 1 ;;
     esac
   fi
-  [ -n "$(git log -1 --no-show-signature --format=%s "$_NEW")" ] || { echo "TRAILERS: BLOCKED — $_C would have an empty message"; exit 1; }
+  _SUBJECT=$(git log -1 --no-show-signature --format=%s "$_NEW") || exit 1
+  [ -n "$_SUBJECT" ] || { echo "TRAILERS: BLOCKED — $_C would have an empty message"; exit 1; }
   _TIP=$_NEW
 done
 _TIP_TREE=$(git rev-parse --verify "$_TIP^{tree}") || exit 1

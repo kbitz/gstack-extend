@@ -277,6 +277,18 @@ describe('trailer-check', () => {
     expect(valid.stdout).toBe(`TRAILERS: STRIPPED ${tip} -> ${git(cwd, ['rev-parse', 'HEAD'])}\n`);
   });
 
+  // Value: protects=both IDs identify commit objects directly; fails_when=an annotated tag is silently peeled; why_new=width checks cannot distinguish an existing non-commit object; seam=trailer-check CLI and Git object types
+  test.each(['--since', '--base'])('refuses an annotated tag object ID in %s', (option) => {
+    const { cwd, since } = repo();
+    const tip = commit(cwd, 'a.txt', `fix: fixture${TRAILERS}`);
+    git(cwd, ['tag', '-a', 'fixture', '-m', 'fixture', option === '--since' ? tip : since]);
+    const tag = git(cwd, ['rev-parse', 'refs/tags/fixture']);
+    const r = option === '--since' ? run(cwd, tag, since) : run(cwd, since, tag);
+    expect(r.status).toBe(2);
+    expect(r.stdout).toBe('');
+    expect(git(cwd, ['rev-parse', 'HEAD'])).toBe(tip);
+  });
+
   // Value: protects=the explicit checkout binding; fails_when=ambient Git variables redirect the rewrite to a different repo; why_new=the existing fixtures clear the caller environment; seam=trailer-check CLI and Git discovery
   test('honors --repo when another Git checkout is in the environment', () => {
     const { cwd, since } = repo();
@@ -312,10 +324,11 @@ describe('trailer-check', () => {
     expect(message(cwd, 'HEAD')).toBe('fix: fixture');
   });
 
-  // Value: protects=the branch and commit body on Git failure; fails_when=partial bytes or two failed tree lookups are accepted; why_new=ordinary fixtures cannot force individual Git steps to fail; seam=trailer-check CLI and Git read steps
-  test.each(['commit', 'tree'])('keeps the branch unchanged after a failed %s read', (operation) => {
+  // Value: protects=the branch and commit body on Git failure; fails_when=partial bytes or failed lookups are accepted; why_new=ordinary fixtures cannot force individual Git steps to fail; seam=trailer-check CLI and Git read steps
+  test.each(['commit', 'tree', 'parent', 'subject'])('keeps the branch unchanged after a failed %s read', (operation) => {
     const { cwd, since } = repo();
-    const tip = commit(cwd, 'a.txt', `fix: fixture\n\nKeep this body.${TRAILERS}`);
+    const message = operation === 'parent' ? 'fix: clean fixture' : `fix: fixture\n\nKeep this body.${TRAILERS}`;
+    const tip = commit(cwd, 'a.txt', message);
     const commands = join(tmp, `failed-${operation}-read`);
     mkdirSync(commands);
     writeFileSync(join(commands, 'git'), `#!/bin/sh
@@ -326,6 +339,13 @@ if [ "$TEST_READ_FAILURE" = commit ] && [ "$1" = cat-file ] && [ "$2" = commit ]
 fi
 if [ "$TEST_READ_FAILURE" = tree ] && [ "$1" = rev-parse ]; then
   case "$*" in *'^{tree}') exit 1 ;; esac
+fi
+if [ "$TEST_READ_FAILURE" = parent ] && [ "$1" = rev-parse ]; then
+  case "$*" in *'^1') "$TEST_REAL_GIT" "$@"; exit 1 ;; esac
+fi
+if [ "$TEST_READ_FAILURE" = subject ] && [ "$1" = log ] && [ "$2" = -1 ]; then
+  "$TEST_REAL_GIT" "$@"
+  exit 1
 fi
 exec "$TEST_REAL_GIT" "$@"
 `, { mode: 0o700 });
