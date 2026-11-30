@@ -1,0 +1,12 @@
+### [review:files=skills/references/ship-and-land/conditional-release-only.md|tests/skill-protocols-ship-and-land.test.ts] Test gap: Release-only builds leave a clean tree before evidence reuse
+- **ID:** wi-0d0ea3
+- **Filed by:** worker
+- **Test gap:** no demonstrated defect. Filed under `test-gaps=record`.
+- **Description:** The hunk check has a contract lock. That lock does not catch removal or premature placement of the clean-tree check after builds.
+- **Hypothesis (untested):** Mutate the ordering and clean index/worktree condition independently.
+- **Upstream severity:** INFORMATIONAL
+- **Found in:** skills/references/ship-and-land/conditional-release-only.md:29
+- **Evidence:** Track 112B Step 7 audit at f5453b6, coverage case 17. Read the workflow contract and mutation suite. No failure was reproduced.
+- **Revisit when:** The next Track updates skills/references/ship-and-land/conditional-release-only.md or its release-only test coverage.
+- **Context:** Filed by /review-and-prep for kbitz/gstack-extend branch mmm/9c4aee3f on 2026-11-30, before PR publication.
+- **Effort:** ? (user triages in /roadmap)

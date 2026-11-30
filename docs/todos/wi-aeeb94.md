@@ -1,0 +1,12 @@
+### [review:files=skills/ship-and-land.md|tests/skill-protocols-ship-and-land.test.ts] Test gap: Installed release-only stop and zero-lane paths
+- **ID:** wi-aeeb94
+- **Filed by:** worker
+- **Test gap:** no demonstrated defect. Filed under `test-gaps=record`.
+- **Description:** Static locks cover approval, staleness and preflight in parts. There is no isolated run of their combined stop logic, including a verified untested-scope approval with no documented test command.
+- **Hypothesis (untested):** Evaluate approval missing, approved zero lanes, dirty build, mismatched lane, and failed preflight against disposable Git fixtures. No GitHub publication is needed.
+- **Upstream severity:** INFORMATIONAL
+- **Found in:** skills/ship-and-land.md:378
+- **Evidence:** Track 112B Step 7 audit at f5453b6, coverage case 26. Read the workflow contract and mutation suite. No failure was reproduced.
+- **Revisit when:** The next Track updates skills/ship-and-land.md or its release-only test coverage.
+- **Context:** Filed by /review-and-prep for kbitz/gstack-extend branch mmm/9c4aee3f on 2026-11-30, before PR publication.
+- **Effort:** ? (user triages in /roadmap)
