@@ -43,6 +43,7 @@
     "bin/config": [
       "tests/setup-hosts.test.ts",
       "tests/skill-content.test.ts",
+      "tests/skill-protocols.test.ts",
       "tests/telemetry.test.ts",
       "tests/update.test.ts"
     ],
@@ -172,6 +173,7 @@
     ],
     "bin/lib/semver.sh": [
       "tests/setup-hosts.test.ts",
+      "tests/skill-protocols.test.ts",
       "tests/update.test.ts"
     ],
     "bin/lib/session-paths.sh": [
@@ -293,6 +295,7 @@
     ],
     "bin/update-check": [
       "tests/setup-hosts.test.ts",
+      "tests/skill-protocols.test.ts",
       "tests/update.test.ts"
     ],
     "bin/update-run": [
@@ -495,6 +498,9 @@
       "tests/docs-ship.test.ts",
       "tests/handoff-contract.test.ts",
       "tests/skill-protocols-project-spec.test.ts"
+    ],
+    "skills/references/gstack-extend-upgrade/**": [
+      "tests/update.test.ts"
     ],
     "skills/references/pair-review/**": [
       "tests/skill-protocols-pair-review.test.ts"

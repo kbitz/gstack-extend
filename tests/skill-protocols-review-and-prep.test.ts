@@ -4142,6 +4142,14 @@ describe('kept contract locks fail on mutation', () => {
 
 
 describe('Track 86B single-statement locks', () => {
+  test('keeps interactive upgrade instructions behind the spawned skip branch', () => {
+    const text = readFileSync(join(ROOT, 'skills', 'review-and-prep.md'), 'utf8');
+    const shared = text.split('<!-- SHARED:upgrade-flow -->')[1]!.split('<!-- /SHARED:upgrade-flow -->')[0]!;
+    expect(shared).toContain('Ask nothing, skip reading the interactive upgrade flow');
+    expect(shared).toMatch(/\*\*Otherwise \(interactive session\):\*\*\nRun .* --ref by-hand-upgrade-flow --expect [a-f0-9]{16}/);
+    expect(shared).not.toMatch(/AskUserQuestion|_SNOOZE_FILE=|WHATS_NEW_RANGE/);
+  });
+
   const prep = readFileSync(join(ROOT, 'skills', 'review-and-prep.md'), 'utf8');
 
   function checkReceiptLineTableLock(text: string): string[] {

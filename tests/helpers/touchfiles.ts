@@ -243,6 +243,9 @@ export const MANUAL_TOUCHFILES: Record<string, string[]> = {
     'bin/lib/telemetry-call.sh',
     // Track 92A: the start command holds the extend-root resolver and telemetry start.
     'bin/lib/preamble.sh',
+    'bin/config',
+    'bin/update-check',
+    'bin/lib/semver.sh',
   ],
   'tests/preamble.test.ts': [
     'bin/lib/preamble.sh',
@@ -342,6 +345,7 @@ export const MANUAL_TOUCHFILES: Record<string, string[]> = {
     'bin/lib/semver.sh',
     'migrations/**',
     skill('gstack-extend-upgrade'),
+    skillRefs('gstack-extend-upgrade'),
     // Track 23C R6 checks the frozen preamble text in these skills.
     skill('roadmap'),
     skill('pair-review'),

@@ -180,6 +180,8 @@ describe('skill sources', () => {
     const skill = readFileSync(skillPath('gstack-extend-upgrade'), 'utf8');
     const shared = skill.split('<!-- SHARED:upgrade-flow -->')[1]!.split('<!-- /SHARED:upgrade-flow -->')[0]!;
     expect(shared).not.toContain('INSTALL_WARN');
+    const flow = readFileSync(join(ROOT, 'skills', 'references', 'gstack-extend-upgrade', 'by-hand-upgrade-flow.md'), 'utf8');
+    expect(flow).not.toContain('INSTALL_WARN');
     expect(skill).toContain('INSTALL_WARN');
     expect(skill).toContain('Tracks 27A and 27B');
   });

@@ -32,7 +32,8 @@ gstack-extend checkout rather than beside each host's installed `SKILL.md`:
 ### Always stays in the core (`skills/<skill>.md`)
 
 - Frontmatter, `## Preamble (run first)`, `SHARED:upgrade-flow`, `SHARED:telemetry-finish`,
-  and the byte-identical `### Reference files and mid-run upgrades` rule.
+  and the byte-identical `### Reference files and mid-run upgrades` rule
+  in cores that carry it.
 - The main step-by-step procedure, every **gate** (both its trigger condition
   and its outcome/stop/hold), and every stop rule or deliberate pause.
 - All **machine-read text**:
@@ -83,6 +84,17 @@ default path alongside its core.
    ```
    No reference file may point to another reference file.
 
+### Shared interactive upgrade flow
+
+`skills/references/gstack-extend-upgrade/by-hand-upgrade-flow.md` is owned by
+`gstack-extend-upgrade`. All 11 cores point to it through their byte-identical
+`SHARED:upgrade-flow` block. It is the only reference a core can fetch from
+another skill. Fetch it on an interactive start that reports `UPGRADE_AVAILABLE`.
+Spawned and unattended starts skip the fetch. Every core keeps the
+`REFERENCE_END` check and recovery instructions inline so the workflow can
+continue if the read fails. The four slimmed cores still carry the full
+`### Reference files and mid-run upgrades` rule for their own references.
+
 ## Worked example
 
 Core section (`skills/example.md`):
@@ -112,8 +124,10 @@ Reference file (`skills/references/example/conditional-retry.md`):
 
 When adding or editing a reference file:
 
-1. Add or update the manifest entry in `scripts/skill-references.ts`.
-2. Update digests in the owning core: `bun scripts/skill-references.ts digests --write`.
+1. Add or update the manifest entry in `scripts/skill-references.ts` if the
+   reference is part of a slimming migration.
+2. Run `bun scripts/skill-references.ts digests --write` to update every core
+   that points to the reference.
 3. In the slimming change, run `bun scripts/skill-references.ts check --base
    <pre-move-ref> --skill <skill>` against the pre-move revision. This checks
    the exact one-time transformation, so later ordinary edits use the digest

@@ -271,7 +271,7 @@ Every gstack-extend skill starts with one fixed command:
 
 **Modes and flags:**
 
-- `~/.gstack-extend/bin/preamble <skill>` — resolve root, run `bin/update-check`, start telemetry.
+- `~/.gstack-extend/bin/preamble <skill>` — resolve root, run `bin/update-check`, print `UPGRADE_SESSION=spawned` if `GSTACK_SESSION_KIND` is `spawned` or `unattended`, then start telemetry. Only default mode prints this marker, after any update-check output.
 - `--force` — pass `--force` when `bin/update-check` runs.
 - `--require <helper>` — in default or `--root` mode, require a verified root and executable `bin/<helper>`. A failed check prints `ERROR:` to stdout and exits `1`.
 - `--root` — print only the root lines (runs neither `bin/update-check` nor telemetry); used to recover `_EXTEND_ROOT=` later in a session.
@@ -343,7 +343,9 @@ back to main tracking when there is no recorded tag offer. A failed tag
 lookup leaves the checker quiet and makes the updater fail.
 
 In an interactive session (`GSTACK_SESSION_KIND` unset or any value other than
-`spawned` or `unattended`), the flow checks `auto_upgrade`. With `auto_upgrade=true`
+`spawned` or `unattended`), an available update triggers a digest-checked read of
+the shared upgrade flow via `preamble gstack-extend-upgrade --ref by-hand-upgrade-flow --expect <digest>`.
+The flow checks `auto_upgrade`. With `auto_upgrade=true`
 it runs `"$_EXTEND_ROOT/bin/update-run" "$_EXTEND_ROOT"` without asking; otherwise it
 asks whether to upgrade now, enable auto-upgrade after a confirmed upgrade, snooze
 for 24h / 48h / 1 week, or set `update_check=false`. `/plan-track` is the exception:
@@ -370,6 +372,10 @@ config state itself, and puts the available version line in the run's final mess
 before any fenced prompt or result, handoff, stage or pause line. Concurrent stages
 share the installed checkout, so upgrading from a spawned stage could mutate that
 checkout underneath other stages running at the same time.
+
+Spawned and unattended sessions skip the shared reference read. The inline
+guard uses `GSTACK_SESSION_KIND` even when an older installed start command
+omits `UPGRADE_SESSION=spawned`.
 
 `bin/update-check` keeps its own state in every session kind: it refreshes its cache;
 it consumes the just-upgraded marker and clears a snooze when it reports

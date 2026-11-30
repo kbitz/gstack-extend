@@ -331,5 +331,9 @@ if [ -n "$_EXTEND_ROOT" ]; then
   [ -n "$_UPD" ] && echo "$_UPD" || true
 fi
 
+case "${GSTACK_SESSION_KIND:-}" in
+  spawned|unattended) printf '%s\n' 'UPGRADE_SESSION=spawned' ;;
+esac
+
 _run_telemetry_start
 exit 0

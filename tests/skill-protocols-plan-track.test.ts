@@ -145,6 +145,13 @@ describe('plan-track inputs are documented fields and its text is generic', () =
     expect(sharedAt).toBeGreaterThan(quietAt);
   });
 
+  test('keeps interactive upgrade instructions behind the spawned skip branch', () => {
+    const shared = skill.split('<!-- SHARED:upgrade-flow -->')[1]!.split('<!-- /SHARED:upgrade-flow -->')[0]!;
+    expect(shared).toContain('Ask nothing, skip reading the interactive upgrade flow');
+    expect(shared).toMatch(/\*\*Otherwise \(interactive session\):\*\*\nRun .* --ref by-hand-upgrade-flow --expect [a-f0-9]{16}/);
+    expect(shared).not.toMatch(/AskUserQuestion|_SNOOZE_FILE=|WHATS_NEW_RANGE/);
+  });
+
   // Value: protects=the default plan path follows the one state-root rule; fails_when=the skill hardcodes the root or drops the collision stop; why_new=the state-root suite checks the expression, not the collision rule; seam=none; no_claim=none
   test('writes its plan under the state root and stops on a collision instead of overwriting', () => {
     expect(skillN).toContain('${GSTACK_STATE_ROOT:-${GSTACK_HOME:-$HOME/.gstack}}');
