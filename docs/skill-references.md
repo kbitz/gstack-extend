@@ -88,12 +88,13 @@ default path alongside its core.
 
 `skills/references/gstack-extend-upgrade/by-hand-upgrade-flow.md` is owned by
 `gstack-extend-upgrade`. All 11 cores point to it through their byte-identical
-`SHARED:upgrade-flow` block. It is the only reference a core can fetch from
-another skill. Fetch it on an interactive start that reports `UPGRADE_AVAILABLE`.
-Spawned and unattended starts skip the fetch. Every core keeps the
-`REFERENCE_END` check and recovery instructions inline so the workflow can
-continue if the read fails. The four slimmed cores still carry the full
+`SHARED:upgrade-flow` block. It is the only cross-skill reference allowed in a
+core. A skill fetches it on an interactive start that reports `UPGRADE_AVAILABLE`.
+`/plan-track` and all spawned and unattended starts skip the fetch. Every core
+keeps the `REFERENCE_END` check and recovery instructions inline so the workflow
+can continue if the read fails. The four slimmed cores still carry the full
 `### Reference files and mid-run upgrades` rule for their own references.
+[Shared upgrade flow](../skills/references/gstack-extend-upgrade/by-hand-upgrade-flow.md)
 
 ## Worked example
 

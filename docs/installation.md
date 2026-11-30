@@ -271,7 +271,7 @@ Every gstack-extend skill starts with one fixed command:
 
 **Modes and flags:**
 
-- `~/.gstack-extend/bin/preamble <skill>` — resolve root, run `bin/update-check`, print `UPGRADE_SESSION=spawned` if `GSTACK_SESSION_KIND` is `spawned` or `unattended`, then start telemetry. Only default mode prints this marker, after any update-check output.
+- `~/.gstack-extend/bin/preamble <skill>` — resolve the checkout, run `bin/update-check` when the checkout is verified, then start telemetry. For `GSTACK_SESSION_KIND=spawned` or `unattended`, a successful default-mode invocation prints `UPGRADE_SESSION=spawned` after any update-check output and before telemetry, even when no checkout resolves.
 - `--force` — pass `--force` when `bin/update-check` runs.
 - `--require <helper>` — in default or `--root` mode, require a verified root and executable `bin/<helper>`. A failed check prints `ERROR:` to stdout and exits `1`.
 - `--root` — print only the root lines (runs neither `bin/update-check` nor telemetry); used to recover `_EXTEND_ROOT=` later in a session.
@@ -344,7 +344,7 @@ lookup leaves the checker quiet and makes the updater fail.
 
 In an interactive session (`GSTACK_SESSION_KIND` unset or any value other than
 `spawned` or `unattended`), an available update triggers a digest-checked read of
-the shared upgrade flow via `preamble gstack-extend-upgrade --ref by-hand-upgrade-flow --expect <digest>`.
+the shared upgrade flow via `~/.gstack-extend/bin/preamble gstack-extend-upgrade --ref by-hand-upgrade-flow --expect <digest>`.
 The flow checks `auto_upgrade`. With `auto_upgrade=true`
 it runs `"$_EXTEND_ROOT/bin/update-run" "$_EXTEND_ROOT"` without asking; otherwise it
 asks whether to upgrade now, enable auto-upgrade after a confirmed upgrade, snooze
@@ -862,7 +862,12 @@ running before removing the empty `~/.gstack-extend/bin/.setup.lock` directory.
 
 ### Skill references
 
-Slimmed skills fetch conditional instructions from `skills/references/<skill>/<file>.md` in the verified checkout through `~/.gstack-extend/bin/preamble <skill> --ref <file> --expect <digest>`. Pass the file stem without `.md`. A required read failure stops the skill at that step and preserves existing holds. After fixing the cause, resume the existing work. If an optional metrics read fails in `/review-and-prep` or `/ship-and-land`, the skill reports the error, records `capture=partial (reference-unavailable)`, and continues the workflow.
+Skills fetch conditional instructions from `skills/references/<skill>/<file>.md` in the verified checkout through `~/.gstack-extend/bin/preamble <skill> --ref <file> --expect <digest>`. Pass the file stem without `.md`. A required read failure stops the skill at that step and preserves existing holds. After fixing the cause, resume the existing work. If an optional metrics read fails in `/review-and-prep` or `/ship-and-land`, the skill reports the error, records `capture=partial (reference-unavailable)`, and continues the workflow.
+
+If the shared upgrade flow fails to load, the skill reports the error and
+continues without upgrading. Run `/gstack-extend-upgrade` after fixing the
+reported cause, or run `"<root>/bin/update-run" "<root>"` with the verified
+checkout path to upgrade directly.
 
 | Error line / cause | Meaning | Fix |
 |---|---|---|
