@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.139.1] - 2026-11-30
+
+### Fixed
+
+- A running stage can recover its pinned skill reference from local Git history when an upgrade changes or removes the live copy.
+
+### Upgrade notes
+
+- none expected; recovery reads the pinned skill reference from local Git history when an upgrade changes or removes the live copy, and existing stages keep their current reference while it is still present.
+
 ## [0.139.0] - 2026-11-30
 
 ### Changed

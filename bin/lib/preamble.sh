@@ -22,6 +22,7 @@ _fail_ref_usage() {
 _fail_ref_missing() {
   printf 'SKILL_REFERENCE_MISSING: /%s ref %s (cause: %s; path %s; root %s; VERSION %s) Fix: %s See docs/installation.md#skill-references\n' \
     "$_ER_SKILL" "$_REF_FILE" "$1" "$_REF_PATH" "$_EXTEND_ROOT" "$_REF_VER" "$2"
+  if [ -n "${3:-}" ]; then printf '%s\n' "$3" >&2; fi
   exit 1
 }
 
@@ -70,6 +71,57 @@ _is_valid_digest() {
       ;;
     *) return 1 ;;
   esac
+}
+
+_ref_git() (
+  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
+  # Keep partial-clone reads local on Git versions that lack GIT_NO_LAZY_FETCH.
+  GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= git --no-replace-objects -C "$_EXTEND_ROOT" "$@" 2>/dev/null
+)
+
+_ref_from_history() {
+  local top commits commit entry oid digest seen=' '
+  top=$(_ref_git rev-parse --show-toplevel) && [ "$top" -ef "$_EXTEND_ROOT" ] || return 1
+  # Keep versions from every merge parent and read only commit IDs for this path.
+  if ! commits=$(_ref_git log --all --full-history --no-follow --no-show-signature \
+    --format=%H -n 200 -- "$_REF_REL"); then
+    _REF_HISTORY=failed
+    return 1
+  fi
+  _REF_HISTORY=searched
+  [ -n "$commits" ] || return 1
+  if [ -z "$_REF_COPY" ]; then
+    _REF_COPY=$(mktemp "${TMPDIR:-/tmp}/skill-reference.XXXXXX" 2>/dev/null) || {
+      _REF_HISTORY=failed
+      return 1
+    }
+  fi
+  while IFS= read -r commit; do
+    _REF_COMMITS=$((_REF_COMMITS + 1))
+    if ! entry=$(_ref_git ls-tree --full-tree "$commit" -- "$_REF_REL"); then
+      _REF_HISTORY=failed
+      continue
+    fi
+    # A symlink also points to a blob. Accept only regular file modes.
+    case "$entry" in
+      '100644 blob '*|'100755 blob '*) ;;
+      *) continue ;;
+    esac
+    oid=${entry#* blob }
+    oid=${oid%%$'\t'*}
+    case "$seen" in *" $oid "*) continue ;; esac
+    seen="$seen$oid "
+    if ! _ref_git cat-file blob "$oid" > "$_REF_COPY" ||
+       ! digest=$(_sha256_16 2>/dev/null < "$_REF_COPY") || ! _is_valid_digest "$digest"; then
+      _REF_HISTORY=failed
+      continue
+    fi
+    if [ "$digest" = "$_REF_EXPECT" ]; then
+      _REF_ACTUAL=$digest
+      return 0
+    fi
+  done <<< "$commits"
+  return 1
 }
 
 _is_valid_name() {
@@ -258,29 +310,49 @@ if [ "$_HAS_REF" -eq 1 ]; then
     IFS= read -r _REF_VER < "$_EXTEND_ROOT/VERSION" || true
     [ -n "$_REF_VER" ] || _REF_VER="unknown"
   fi
-  _REF_PATH="$_EXTEND_ROOT/skills/references/$_ER_SKILL/$_REF_FILE.md"
+  _REF_REL="skills/references/$_ER_SKILL/$_REF_FILE.md"
+  _REF_PATH="$_EXTEND_ROOT/$_REF_REL"
+  _REF_COPY=""
+  _REF_CAUSE=""
+  _REF_ACTUAL=""
+  trap '[ -z "$_REF_COPY" ] || rm -f -- "$_REF_COPY"' EXIT
   if [ ! -e "$_REF_PATH" ] && [ ! -L "$_REF_PATH" ]; then
+    _REF_CAUSE=absent
     if [ -f "$_EXTEND_ROOT/.git" ]; then
       _REF_FIX="\"$_EXTEND_ROOT\" is a linked worktree (bin/update-run refuses linked worktrees); run setup --host auto from your stable gstack-extend checkout."
     else
       _REF_FIX="run \"$_EXTEND_ROOT/bin/update-run\" \"$_EXTEND_ROOT\" (or git -C \"$_EXTEND_ROOT\" status -- skills/references if the checkout has local changes)."
     fi
-    _fail_ref_missing absent "$_REF_FIX"
+  elif [ ! -f "$_REF_PATH" ] || [ ! -r "$_REF_PATH" ] || [ -L "$_REF_PATH" ]; then
+    _REF_CAUSE=unreadable
+    _REF_FIX="verify \"$_REF_PATH\" is a readable regular reference file and check its permissions."
+  else
+    # Hash and print the same bytes even if an update replaces the checkout file.
+    _REF_COPY=$(mktemp "${TMPDIR:-/tmp}/skill-reference.XXXXXX" 2>/dev/null) ||
+      _fail_ref_missing unreadable "check write permission in the temporary directory."
+    if ! cat -- "$_REF_PATH" 2>/dev/null > "$_REF_COPY"; then
+      _REF_CAUSE=unreadable
+      _REF_FIX="check read permission on \"$_REF_PATH\" and free space in the temporary directory."
+    elif ! _REF_ACTUAL=$(_sha256_16 2>/dev/null < "$_REF_COPY") || ! _is_valid_digest "$_REF_ACTUAL"; then
+      _fail_ref_missing unreadable "check that sha256sum, shasum, or openssl can compute the reference digest."
+    fi
   fi
-  if [ ! -f "$_REF_PATH" ] || [ ! -r "$_REF_PATH" ] || [ -L "$_REF_PATH" ]; then
-    _fail_ref_missing unreadable "verify \"$_REF_PATH\" is a readable regular reference file and check its permissions."
-  fi
-  # Hash and print the same bytes even if an update replaces the checkout file.
-  _REF_COPY=$(mktemp "${TMPDIR:-/tmp}/skill-reference.XXXXXX" 2>/dev/null) ||
-    _fail_ref_missing unreadable "check write permission in the temporary directory."
-  trap 'rm -f -- "$_REF_COPY"' EXIT
-  cat -- "$_REF_PATH" 2>/dev/null > "$_REF_COPY" ||
-    _fail_ref_missing unreadable "check read permission on \"$_REF_PATH\" and free space in the temporary directory."
-  if ! _REF_ACTUAL=$(_sha256_16 2>/dev/null < "$_REF_COPY") || ! _is_valid_digest "$_REF_ACTUAL"; then
-    _fail_ref_missing unreadable "check that sha256sum, shasum, or openssl can compute the reference digest."
+
+  if [ "$_REF_ACTUAL" != "$_REF_EXPECT" ]; then
+    _REF_HISTORY='not searched'
+    _REF_COMMITS=0
+    if { command -v sha256sum || command -v shasum || command -v openssl; } >/dev/null 2>&1; then
+      _ref_from_history || true
+    fi
   fi
   if [ "$_REF_ACTUAL" != "$_REF_EXPECT" ]; then
+    _REF_HISTORY_DIAG="preamble: checked live checkout; git history: $_REF_HISTORY ($_REF_COMMITS commits examined)."
+    if [ -n "$_REF_CAUSE" ]; then
+      if [ "$_REF_HISTORY" = 'not searched' ]; then _REF_HISTORY_DIAG=""; fi
+      _fail_ref_missing "$_REF_CAUSE" "$_REF_FIX" "$_REF_HISTORY_DIAG"
+    fi
     echo "SKILL_REFERENCE_STALE: /$_ER_SKILL ref $_REF_FILE (cause: digest-mismatch; expected $_REF_EXPECT; actual $_REF_ACTUAL; path $_REF_PATH; root $_EXTEND_ROOT; VERSION $_REF_VER) Fix: restart /$_ER_SKILL so the loaded skill matches checkout VERSION $_REF_VER; if it still differs, run \"$_EXTEND_ROOT/setup\" --host auto from the checkout this host should use. See docs/installation.md#skill-references"
+    printf '%s\n' "$_REF_HISTORY_DIAG" >&2
     exit 1
   fi
   _REF_TOTAL=$(awk 'END { print NR + 0 }' < "$_REF_COPY" 2>/dev/null) ||

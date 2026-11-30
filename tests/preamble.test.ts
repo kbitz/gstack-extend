@@ -15,7 +15,7 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
@@ -34,9 +34,12 @@ import {
   writeUpdateCheck,
   expectedPreambleLine,
 } from './helpers/extend-root.ts';
+import { GIT_ENV, makeEmptyRepo } from './helpers/fixture-repo.ts';
 
 const REPO_ROOT = resolve(import.meta.dir, '..');
 const PREAMBLE_SRC = join(REPO_ROOT, 'bin', 'lib', 'preamble.sh');
+const SPAWNED_SESSION_OUTPUT = 'UPGRADE_SESSION=spawned\n';
+const TELEMETRY_STUB_OUTPUT = 'GE_TELEMETRY: session=extend-test-stub start=123\n';
 const baseTmp = mkdtempSync(join(tmpdir(), 'gx-preamble-'));
 
 afterAll(() => {
@@ -343,12 +346,11 @@ describe('bin/lib/preamble.sh — flags, usage errors, modes, and diagnostics', 
     writeTelemetryStub(home, telemetryLog);
     const env = scopedEnv(home, { PREAMBLE_TEST_UPDATE_LOG: updateLog });
     const rootOutput = `EXTEND_ROOT: ${root}\n_EXTEND_ROOT=${root}\n`;
-    const telemetryOutput = 'GE_TELEMETRY: session=extend-test-stub start=123\n';
     const telemetryCall = 'start --skill extend:pair-review\n';
     const cases = [
       { mode: '--root', flags: ['--root'], stdout: rootOutput, updateCalls: '', telemetryCalls: '' },
-      { mode: 'default', flags: [], stdout: rootOutput + telemetryOutput, updateCalls: 'update-check\n', telemetryCalls: telemetryCall },
-      { mode: '--resume', flags: ['--resume'], stdout: telemetryOutput, updateCalls: '', telemetryCalls: telemetryCall },
+      { mode: 'default', flags: [], stdout: rootOutput + TELEMETRY_STUB_OUTPUT, updateCalls: 'update-check\n', telemetryCalls: telemetryCall },
+      { mode: '--resume', flags: ['--resume'], stdout: TELEMETRY_STUB_OUTPUT, updateCalls: '', telemetryCalls: telemetryCall },
     ];
 
     for (const entry of cases) {
@@ -371,7 +373,6 @@ describe('bin/lib/preamble.sh — flags, usage errors, modes, and diagnostics', 
     writeTelemetryStub(home, telemetryLog);
     const env = scopedEnv(home, { PREAMBLE_TEST_UPDATE_LOG: updateLog });
     const rootOutput = `EXTEND_ROOT: ${root}\n_EXTEND_ROOT=${root}\n`;
-    const telemetryOutput = 'GE_TELEMETRY: session=extend-test-stub start=123\n';
     const sessionKinds = [undefined, '', 'interactive', 'headless', 'spawned', 'unattended'];
 
     for (const variant of VARIANTS) {
@@ -386,13 +387,13 @@ describe('bin/lib/preamble.sh — flags, usage errors, modes, and diagnostics', 
         writeFileSync(updateLog, '');
         writeFileSync(telemetryLog, '');
         const sessionEnv = kind === undefined ? env : { ...env, GSTACK_SESSION_KIND: kind };
-        const marker = kind === 'spawned' || kind === 'unattended' ? 'UPGRADE_SESSION=spawned\n' : '';
+        const marker = kind === 'spawned' || kind === 'unattended' ? SPAWNED_SESSION_OUTPUT : '';
         const label = `${variant.name} / ${JSON.stringify(kind)}`;
         const result = spawnSync(PREAMBLE_SRC, variant.args, { env: sessionEnv, encoding: 'utf8' });
 
         expect(result.status, label).toBe(0);
         expect(result.stderr, label).toBe('');
-        expect(result.stdout, label).toBe(rootOutput + updateOutput + marker + telemetryOutput);
+        expect(result.stdout, label).toBe(rootOutput + updateOutput + marker + TELEMETRY_STUB_OUTPUT);
         expect(readFileSync(updateLog, 'utf8'), label).toBe('update-check\n');
         expect(readFileSync(telemetryLog, 'utf8'), label).toBe(`start --skill extend:${variant.skill}\n`);
       }
@@ -410,6 +411,38 @@ describe('bin/lib/preamble.sh — flags, usage errors, modes, and diagnostics', 
     expect(r.stdout).toContain(`EXTEND_ROOT: ${root}`);
     expect(r.stdout).toContain('UPGRADE_AVAILABLE 0.1.0 0.2.0');
     expect(r.stderr).toContain(`preamble: update-check exited 7; run ${root}/bin/update-check directly to see why`);
+  });
+
+  test('spawned and unattended default starts mark quiet, failed, and unresolved starts (wi-36fe4b)', () => {
+    for (const scenario of ['quiet', 'failed', 'unresolved']) {
+      const home = mkdtempSync(join(baseTmp, 'upgrade-session-edge-'));
+      const root = join(home, 'checkout');
+      const log = join(home, 'update.log');
+      const unresolved = scenario === 'unresolved';
+      if (!unresolved) {
+        writeUpdateCheckWithOutput(root, { exitCode: scenario === 'failed' ? 7 : 0, recordCall: true });
+        writePointer(home, 'claude', 'roadmap', root);
+      }
+      writeTelemetryStub(home, join(home, 'telemetry.log'));
+      for (const kind of ['spawned', 'unattended']) {
+        writeFileSync(log, '');
+        const r = spawnSync(PREAMBLE_SRC, ['roadmap'], {
+          env: scopedEnv(home, { GSTACK_SESSION_KIND: kind, PREAMBLE_TEST_UPDATE_LOG: log }),
+          encoding: 'utf8',
+        });
+        expect(r.status).toBe(0);
+        expect(r.stdout).toBe(
+          (unresolved ? '' : `EXTEND_ROOT: ${root}\n_EXTEND_ROOT=${root}\n`) +
+          SPAWNED_SESSION_OUTPUT + TELEMETRY_STUB_OUTPUT,
+        );
+        expect(r.stderr).toBe(unresolved
+          ? 'preamble: no gstack-extend install under ~/.claude/skills/roadmap or ~/.codex/skills/roadmap\n'
+          : scenario === 'failed'
+            ? `preamble: update-check exited 7; run ${root}/bin/update-check directly to see why\n`
+            : '');
+        expect(readFileSync(log, 'utf8')).toBe(unresolved ? '' : 'update-check\n');
+      }
+    }
   });
 
   test('exit-status branches for missing (127), non-exec (126), corrupt exit 2, and signal exit', () => {
@@ -489,6 +522,53 @@ describe('bin/lib/preamble.sh — --ref mode (Track 94I)', () => {
     return { home, root };
   }
 
+  const hashProviders = ['sha256sum', 'shasum', 'openssl'] as const;
+  function runRestrictedRef(provider?: string, failingTool?: string) {
+    const { home, root } = setupRefFixture('restricted-path');
+    const bin = join(home, 'bin');
+    const tmp = join(home, 'tmp');
+    mkdirSync(bin);
+    mkdirSync(tmp);
+    for (const tool of ['readlink', 'grep', 'mktemp', 'cat', 'awk', 'rm', ...(provider ? [provider] : [])]) {
+      const target = join(bin, tool);
+      if (tool === failingTool) writeFileSync(target, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      else symlinkSync(Bun.which(tool)!, target);
+    }
+    const refDir = join(root, 'skills', 'references', 'review-and-prep');
+    const body = 'first\nsecond\n';
+    mkdirSync(refDir, { recursive: true });
+    writeFileSync(join(refDir, 'sample.md'), body);
+    const digest = refDigest(body);
+    const result = spawnSync(Bun.which('bash')!, [PREAMBLE_SRC, 'review-and-prep', '--ref', 'sample', '--expect', digest], {
+      env: scopedEnv(home, { PATH: bin, TMPDIR: tmp }),
+      encoding: 'utf8',
+    });
+    expect(readdirSync(tmp)).toEqual([]);
+    expect(result.stderr).toBe('');
+    return { result, digest };
+  }
+
+  for (const provider of hashProviders) {
+    test.skipIf(!Bun.which(provider))(`computes the reference digest with only ${provider} (wi-90dc4c)`, () => {
+      const { result, digest } = runRestrictedRef(provider);
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe(`1: first\n2: second\nREFERENCE_END review-and-prep/sample lines=2 digest=${digest}\n`);
+    });
+  }
+
+  for (const [tool, fix] of [
+    [undefined, 'check that sha256sum, shasum, or openssl can compute the reference digest.'],
+    ['mktemp', 'check write permission in the temporary directory.'],
+    ['cat', 'and free space in the temporary directory.'],
+  ] as const) {
+    test(`keeps unreadable recovery when ${tool ?? 'every digest provider'} is unavailable (wi-90dc4c)`, () => {
+      const { result } = runRestrictedRef(undefined, tool);
+      expect(result.status).toBe(1);
+      expect(result.stdout).toStartWith('SKILL_REFERENCE_MISSING: /review-and-prep ref sample (cause: unreadable;');
+      expect(result.stdout).toContain(fix);
+    });
+  }
+
   test('root, resume, and the digest-checked upgrade reference omit the spawned marker', () => {
     const { home, root } = setupRefFixture('by-hand-upgrade-flow');
     const skill = 'gstack-extend-upgrade';
@@ -508,7 +588,7 @@ describe('bin/lib/preamble.sh — --ref mode (Track 94I)', () => {
       expect(rootOnly.stdout, kind).toBe(`EXTEND_ROOT: ${root}\n_EXTEND_ROOT=${root}\n`);
       const resume = spawnSync(PREAMBLE_SRC, [skill, '--resume'], options);
       expect(resume.status, kind).toBe(0);
-      expect(resume.stdout, kind).toBe('GE_TELEMETRY: session=extend-test-stub start=123\n');
+      expect(resume.stdout, kind).toBe(TELEMETRY_STUB_OUTPUT);
 
       const read = spawnSync(PREAMBLE_SRC, [skill, '--ref', ref, '--expect', digest], options);
       expect(read.status, kind).toBe(0);
@@ -716,5 +796,220 @@ describe('bin/lib/preamble.sh — --ref mode (Track 94I)', () => {
       expect(r.stderr.trimEnd().split('\n'), args.join(' ')).toHaveLength(1);
       expect(r.stdout, args.join(' ')).toBe('');
     }
+  });
+});
+
+describe('bin/lib/preamble.sh — digest-pinned history (Track 113C)', () => {
+  const skill = 'review-and-prep';
+  const ref = 'conditional-sample';
+  const relative = `skills/references/${skill}/${ref}.md`;
+  const before = 'old first line\nold second line\n';
+  const after = 'new first line\n';
+
+  function git(root: string, ...args: string[]): string {
+    const r = spawnSync('git', ['-C', root, ...args], { env: GIT_ENV, encoding: 'utf8' });
+    expect(r.status, r.stderr).toBe(0);
+    return r.stdout.trim();
+  }
+
+  function read(home: string, digest: string, extra: Record<string, string> = {}, lines: string[] = []) {
+    return spawnSync(PREAMBLE_SRC, [skill, '--ref', ref, '--expect', digest, ...lines], {
+      env: scopedEnv(home, { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', ...extra }),
+      encoding: 'utf8',
+      timeout: 10_000,
+    });
+  }
+
+  function fixture() {
+    const home = mkdtempSync(join(baseTmp, 'ref-history-'));
+    const root = makeEmptyRepo(home);
+    const path = join(root, relative);
+    mkdirSync(join(root, 'skills', 'references', skill), { recursive: true });
+    writeUpdateCheck(root);
+    writePointer(home, 'claude', skill, root);
+    writeFileSync(path, before);
+    writeFileSync(join(root, 'VERSION'), '0.136.0\n');
+    git(root, 'add', '.');
+    git(root, 'commit', '-qm', 'original reference');
+
+    function upgrade() {
+      writeFileSync(path, after);
+      writeFileSync(join(root, 'VERSION'), '0.137.1\n');
+      git(root, 'add', '.');
+      git(root, 'commit', '-qm', 'upgraded reference');
+    }
+    return { home, root, path, upgrade };
+  }
+
+  function staleLine(root: string, digest: string) {
+    return `SKILL_REFERENCE_STALE: /${skill} ref ${ref} (cause: digest-mismatch; expected ${digest}; actual ${refDigest(after)}; path ${join(root, relative)}; root ${root}; VERSION 0.137.1) Fix: restart /${skill} so the loaded skill matches checkout VERSION 0.137.1; if it still differs, run "${root}/setup" --host auto from the checkout this host should use. See docs/installation.md#skill-references\n`;
+  }
+
+  test('old and new stages each read their digest across an in-place upgrade', () => {
+    const { home, upgrade } = fixture();
+    const pinned = refDigest(before);
+    const output = `1: old first line\n2: old second line\nREFERENCE_END ${skill}/${ref} lines=2 digest=${pinned}\n`;
+    expect(read(home, pinned).stdout).toBe(output);
+    upgrade();
+
+    const oldStage = read(home, pinned);
+    expect(oldStage.status).toBe(0);
+    expect(oldStage.stdout).toBe(output);
+    expect(oldStage.stderr).toBe('');
+    const chunk = read(home, pinned, {}, ['--lines', '2-2']);
+    expect(chunk.status).toBe(0);
+    expect(chunk.stdout).toBe(output.slice(output.indexOf('2: ')));
+    const latest = refDigest(after);
+    const newStage = read(home, latest);
+    expect(newStage.status).toBe(0);
+    expect(newStage.stdout).toBe(`1: new first line\nREFERENCE_END ${skill}/${ref} lines=1 digest=${latest}\n`);
+    expect(newStage.stderr).toBe('');
+  });
+
+  test('uses a ref beyond HEAD after rollback and ignores inherited git routing', () => {
+    const { home, root, upgrade } = fixture();
+    upgrade();
+    git(root, 'checkout', '-qb', 'rolled-back', 'HEAD^');
+    const other = makeEmptyRepo(home);
+    const result = read(home, refDigest(after), { GIT_DIR: join(other, '.git'), GIT_WORK_TREE: other });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toStartWith('1: new first line\n');
+    expect(result.stderr).toBe('');
+  });
+
+  test('recovers the previous main reference after a merge keeps the topic version', () => {
+    const { home, root, path, upgrade } = fixture();
+    git(root, 'checkout', '-qb', 'topic');
+    writeFileSync(path, 'topic version\n');
+    git(root, 'add', relative);
+    git(root, 'commit', '-qm', 'topic reference');
+    git(root, 'checkout', '-q', 'main');
+    upgrade();
+    git(root, 'merge', '-q', '--no-ff', '-X', 'theirs', 'topic');
+    git(root, 'branch', '-d', 'topic');
+    expect(readFileSync(path, 'utf8')).toBe('topic version\n');
+
+    const pinned = refDigest(after);
+    const found = read(home, pinned);
+    expect(found.status, found.stderr).toBe(0);
+    expect(found.stdout).toBe(`1: new first line\nREFERENCE_END ${skill}/${ref} lines=1 digest=${pinned}\n`);
+  });
+
+  test('history lookup leaves Git commit signature verification off', () => {
+    const { home, root, upgrade } = fixture();
+    upgrade();
+    const commitPath = join(home, 'signed-commit');
+    const signature = [
+      'gpgsig -----BEGIN PGP SIGNATURE-----',
+      ' ',
+      ' Zml4dHVyZQ==',
+      ' -----END PGP SIGNATURE-----',
+    ].join('\n');
+    const commit = git(root, 'cat-file', 'commit', 'HEAD');
+    writeFileSync(commitPath, commit.replace('\n\n', '\n' + signature + '\n\n') + '\n');
+    const signedCommit = git(root, 'hash-object', '-w', '-t', 'commit', commitPath);
+    git(root, 'update-ref', 'HEAD', signedCommit);
+    const verifier = join(home, 'verifier');
+    writeFileSync(verifier, '#!/bin/sh\nprintf "invoked\\n" > "$PREAMBLE_TEST_VERIFY_LOG"\nexit 1\n', { mode: 0o755 });
+    git(root, 'config', 'gpg.program', verifier);
+    git(root, 'config', 'log.showSignature', 'true');
+    git(root, 'config', 'log.follow', 'true');
+
+    const found = read(home, refDigest(before), { PREAMBLE_TEST_VERIFY_LOG: join(home, 'verification.log') });
+    expect(found.status, found.stderr).toBe(0);
+    expect(found.stdout).toStartWith('1: old first line\n');
+    expect(readdirSync(home)).not.toContain('verification.log');
+  });
+
+  test('matches a deleted reference and keeps the missing line for a different digest', () => {
+    const { home, root } = fixture();
+    git(root, 'rm', '--', relative);
+    git(root, 'commit', '-qm', 'remove reference');
+    const found = read(home, refDigest(before));
+    expect(found.status).toBe(0);
+    expect(found.stdout).toStartWith('1: old first line\n');
+    const missing = read(home, refDigest(after));
+    expect(missing.status).toBe(1);
+    expect(missing.stdout).toBe(`SKILL_REFERENCE_MISSING: /${skill} ref ${ref} (cause: absent; path ${join(root, relative)}; root ${root}; VERSION 0.136.0) Fix: run "${root}/bin/update-run" "${root}" (or git -C "${root}" status -- skills/references if the checkout has local changes). See docs/installation.md#skill-references\n`);
+    expect(missing.stderr).toBe('preamble: checked live checkout; git history: searched (2 commits examined).\n');
+  });
+
+  test('reports stale bytes from the live checkout and distinguishes a failed history read', () => {
+    const { home, root, upgrade } = fixture();
+    upgrade();
+    const digest = '0000000000000000';
+    const exhausted = read(home, digest);
+    expect(exhausted.status).toBe(1);
+    expect(exhausted.stdout).toBe(staleLine(root, digest));
+    expect(exhausted.stderr).toBe('preamble: checked live checkout; git history: searched (2 commits examined).\n');
+
+    const bin = join(home, 'bin');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'git'),
+      `#!/bin/sh\n[ "$4" != log ] || exit 1\nexec "${Bun.which('git')}" "$@"\n`,
+      { mode: 0o755 });
+    const failed = read(home, digest, { PATH: `${bin}:${process.env.PATH}` });
+    expect(failed.status).toBe(1);
+    expect(failed.stdout).toBe(exhausted.stdout);
+    expect(failed.stderr).toBe('preamble: checked live checkout; git history: failed (0 commits examined).\n');
+  });
+
+  test('skips a historical symlink blob and serves an older regular file', () => {
+    const { home, root, path, upgrade } = fixture();
+    rmSync(path);
+    symlinkSync('symlink-target', path);
+    git(root, 'add', '.');
+    git(root, 'commit', '-qm', 'replace reference with a symlink');
+    rmSync(path);
+    upgrade();
+    const found = read(home, refDigest(before));
+    expect(found.status).toBe(0);
+    expect(found.stdout).toStartWith('1: old first line\n');
+    const symlink = read(home, refDigest('symlink-target'));
+    expect(symlink.status).toBe(1);
+    expect(symlink.stdout).toBe(staleLine(root, refDigest('symlink-target')));
+    expect(symlink.stderr).toBe('preamble: checked live checkout; git history: searched (3 commits examined).\n');
+  });
+
+  test('a shallow install recovers only from local history', () => {
+    const { home, root, upgrade } = fixture();
+    upgrade();
+    const shallow = join(home, 'shallow');
+    git(root, 'clone', '-q', '--no-local', '--depth=1', root, shallow);
+    writePointer(home, 'claude', skill, shallow);
+    const result = read(home, refDigest(before));
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe(staleLine(shallow, refDigest(before)));
+    expect(result.stderr).toBe('preamble: checked live checkout; git history: searched (1 commits examined).\n');
+  });
+
+  test('keeps missing output without searching available history when no digest utility is installed', () => {
+    const { home, path } = fixture();
+    rmSync(path);
+    const bin = join(home, 'bin');
+    mkdirSync(bin);
+    for (const tool of ['bash', 'readlink', 'grep', 'git', 'mktemp', 'cat', 'awk', 'rm']) {
+      symlinkSync(Bun.which(tool)!, join(bin, tool));
+    }
+
+    const missing = read(home, refDigest(before), { PATH: bin });
+    expect(missing.status).toBe(1);
+    expect(missing.stdout).toStartWith('SKILL_REFERENCE_MISSING: /review-and-prep ref conditional-sample (cause: absent;');
+    expect(missing.stderr).toBe('');
+  });
+
+  test('a non-git install nested in a git checkout cannot use the parent history', () => {
+    const { home, root } = fixture();
+    const nested = join(root, 'nested');
+    const path = join(nested, relative);
+    mkdirSync(join(nested, 'skills', 'references', skill), { recursive: true });
+    writeUpdateCheck(nested);
+    writePointer(home, 'claude', skill, nested);
+    writeFileSync(join(nested, 'VERSION'), '0.137.1\n');
+    writeFileSync(path, after);
+    const result = read(home, refDigest(before));
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe(staleLine(nested, refDigest(before)));
+    expect(result.stderr).toBe('preamble: checked live checkout; git history: not searched (0 commits examined).\n');
   });
 });
