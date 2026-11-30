@@ -864,14 +864,15 @@ running before removing the empty `~/.gstack-extend/bin/.setup.lock` directory.
 
 Skills fetch conditional instructions from `skills/references/<skill>/<file>.md` in the verified checkout through `~/.gstack-extend/bin/preamble <skill> --ref <file> --expect <digest>`. Pass the file stem without `.md`. A required read failure stops the skill at that step and preserves existing holds. After fixing the cause, resume the existing work. If an optional metrics read fails in `/review-and-prep` or `/ship-and-land`, the skill reports the error, records `capture=partial (reference-unavailable)`, and continues the workflow.
 
-The preamble checks the live reference first, then searches up to 200 commits
-that touch that path across the checkout's local Git refs, newest first. It
-returns the first readable regular file with the expected digest. This lets a
-running stage use its original reference after an upgrade changes or removes
-it. Recovery depends on history already present in the checkout. A shallow
-clone may lack the needed commit, and a non-Git install has no history to
-search. When recovery ends in `SKILL_REFERENCE_STALE`, stderr reports whether
-the history search ran or failed and how many commits it examined. The
+The preamble checks the live reference first. A digest mismatch or a missing
+or unreadable live file can trigger a search of up to 200 commits that touch
+the path across the checkout's local Git refs, newest first. It returns the
+first readable regular file with the expected digest. A running stage can
+then read its original reference after an upgrade changes or removes it.
+Recovery uses only local Git objects and requires a working SHA-256 utility.
+A shallow clone may lack the needed commit. A non-Git install skips the search.
+On `SKILL_REFERENCE_STALE`, stderr reports the history result (`searched`,
+`not searched`, or `failed`) and the number of commits examined. The
 preamble also reports those details for a missing or unreadable live file
 when it attempted a history search.
 
