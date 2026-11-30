@@ -1,0 +1,11 @@
+### [review:files=docs/workflow-handoffs.md|tests/handoff-contract.test.ts] Test gap: Cover a missing helper with a matching named-risk digest
+- **ID:** wi-cc859f
+- **Filed by:** worker
+- **Test gap:** no demonstrated defect, filed under test-gaps=record
+- **Description:** The installed probe runs against matching and stale digests using an available helper.
+- **Hypothesis (untested):** Hold the digest fixed and make the helper unavailable to check that the probe prints no supported marker.
+- **Upstream severity:** INFORMATIONAL
+- **Found in:** tests/handoff-contract.test.ts:4164
+- **Evidence:** Audit of 42299438, coverage path 29. Relevant plan and selected tests passed. No failure was reproduced.
+- **Context:** Filed by /review-and-prep on Track 113A at 42299438, before the external gate.
+- **Revisit when:** A follow-up Track touches these files and needs to expand this fixture.

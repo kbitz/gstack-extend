@@ -1,0 +1,11 @@
+### [review:files=src/review-state/merge-check.ts|tests/review-state.test.ts] Test gap: Exercise a later named-risk capture collision
+- **ID:** wi-f5ffeb
+- **Filed by:** worker
+- **Test gap:** no demonstrated defect, filed under test-gaps=record
+- **Description:** Capture collision after an earlier write has no direct fixture.
+- **Hypothesis (untested):** Cause a later exclusive capture to fail and assert that earlier bytes persist and side_effects stays partial.
+- **Upstream severity:** INFORMATIONAL
+- **Found in:** src/review-state/merge-check.ts:308
+- **Evidence:** Audit of 42299438, coverage path 05. Relevant plan and selected tests passed. No failure was reproduced.
+- **Context:** Filed by /review-and-prep on Track 113A at 42299438, before the external gate.
+- **Revisit when:** A follow-up Track touches these files and needs to expand this fixture.

@@ -1296,13 +1296,16 @@ doc-audit-gap: active; reuse=not-applied git-too-old git version 2.35.1 (needs G
 **Mechanical merge named risk.** With active `doc-audit-gap=auto`, a merge
 can carry the accepted audit when only the two-way merge guard fails. It must
 have two parents, a second parent reachable from the fetched base tip, and an
-empty `--remerge-diff`. The parents must share exactly one merge base. On
-Git 2.39+, compare the PR delta from that merge base to the first parent with
-the delta from the second parent to the merge. Both diffs must be nonempty,
-with byte-identical single lines from `git patch-id --verbatim` and
-byte-identical NUL-delimited changed-path lists. A SPEC path on the base side,
-the PR side against the fetched base tip, or in the merge-local PR delta bars
-reuse. The whole walk must still qualify.
+empty `--remerge-diff`. The parents must share exactly one merge base. The
+fetched base tip and PR HEAD must also share exactly one merge base. A different
+count for that pair returns `command-failed` with `merge-check pr-merge-base count=<n>`.
+On Git 2.39+, `bin/review-state merge-check`
+compares the PR delta from the parents' merge base to the first parent with
+the delta from the second parent to the merge. Both diffs must be nonempty
+and match after normalization. Their single-line `git patch-id --verbatim`
+outputs and NUL-delimited changed-path lists must also match byte for byte.
+A SPEC path on the base side, the PR side against the fetched base tip, or in
+the merge-local PR delta bars reuse. The whole walk must still qualify.
 The policy accepts the risk without asking the owner.
 
 With an Overlap failure, the audit carries without re-reading a merged file
@@ -1319,26 +1322,47 @@ Doc-audit named risk: merge=9f8e7d6c5b4a39281706f5e4d3c2b1a098765432; guard=forw
 Auto-chosen (veto by replying on this PR): documentation audit gap (blocked recovery's owner question) → accept a named risk docs-1; classes: base-merge; merges: 9f8e7d6c5b4a forward; offered: continue on the carried audit, run the extra audit, stop for repair, accept a named risk
 ```
 
-If the merge changes the PR delta, reuse still declines. The merge-specific
-evidence locator identifies the recorded inputs and command outputs.
+If the merge changes the PR delta, reuse still declines. Any helper failure
+declines reuse as `command-failed`. The merge-specific evidence locator
+identifies the recorded inputs and command outputs.
 
 ```text
 doc-audit-gap: active; reuse=not-applied merge-guard-failed forward docs/guide.md; named-risk: pr-delta-changed; evidence=inv-1/named-risk-9f8e7d6c5b4a-1/inputs.txt
+doc-audit-gap: active; reuse=not-applied command-failed merge-check before.diff exit 128; evidence=inv-1/named-risk-9f8e7d6c5b4a-1/inputs.txt
 ```
 
-Check whether an installation supports this reuse with
-`grep -F 'Doc-audit named risk:' "<installed skill dir>/SKILL.md"`.
-See the [installation paths](installation.md#installation) for the skill
-directory. Exit 0 means the installation can carry a qualifying guard-failed
-merge with a named risk. An older installation without the marker declines
-those merges. This probe is informational and adds no gate to sending
+To check an installation, set `extend_root` to the `EXTEND_ROOT:` path printed
+by the skill's start command and `skill_dir` to the installed `review-and-prep`
+skill directory. See the [installation paths](installation.md#installation).
+
+```sh
+ref="$extend_root/skills/references/review-and-prep/conditional-post-audit-reuse.md"; digest=$({ if command -v sha256sum >/dev/null 2>&1; then sha256sum <"$ref"; else shasum -a 256 <"$ref"; fi; } | cut -c1-16); printf '%s\n' "$digest" | grep -Eq '^[[:xdigit:]]{16}$' && grep -Eq -- "--ref conditional-post-audit-reuse --expect $digest"'([[:space:]`]|$)' "$skill_dir/SKILL.md" && "$extend_root/bin/review-state" merge-check --help >/dev/null && printf 'supported\n'
+```
+
+The core skill's `--expect` digest binds the loaded skill to its checkout's
+reuse reference. A stale skill copy with an upgraded checkout stops when
+the reference read fails. If the probe does not print `supported`, run
+`/gstack-extend-upgrade` and rerun `/review-and-prep`. See the
+[stale-copy recovery steps](installation.md#skill-references) if the digest
+still differs. This probe is informational and adds no gate to sending
 `doc-audit-gap=auto`.
 
 Veto the decision on the PR to block readiness until a fresh audit covers
 the change or the owner resolves the veto. Omitting `doc-audit-gap=auto`
 restores the guard's decline and disables the policy's other reuse cases.
 
-Try the merge cases from a checkout with
+Try the helper from a checkout.
+
+1. Run `bun install --frozen-lockfile`.
+2. Run `bin/review-state merge-check --help`. The first line starts with
+   `named-risk check for a guard-failed late base merge`.
+3. Run `bun test --timeout 30000 tests/review-state.test.ts -t merge-check`.
+   The tests should pass.
+
+The help text goes to stdout. The source SHA-256 and helper version go to
+stderr, so the installation probe can display that line before `supported`.
+
+Try the merge cases with
 `bun test --timeout 30000 tests/skill-protocols-review-and-prep.test.ts -t E16`.
 
 <a id="doc-audit-gap-reasons"></a>
@@ -1355,7 +1379,7 @@ Try the merge cases from a checkout with
 | `merge-guard-failed` | `doc-audit-gap: active; reuse=not-applied merge-guard-failed <context>; evidence=<evidence locator>` | The sides share a changed path, a changed PR doc names a changed base-side path, or a changed base-side doc names a changed PR path or one of its contracts (up to three paths named), unless the mechanical merge named risk applies | Let the extra audit or owner stop verify the interacting documentation, or upgrade Git to 2.39+ when the context names it |
 | `git-too-old` | `doc-audit-gap: active; reuse=not-applied git-too-old <context>; evidence=<evidence locator>` | `git log --remerge-diff` failed because Git is older than 2.36 (context names `git --version` and `needs Git 2.36+`) | Upgrade Git on the worker machine to 2.36 or later |
 | `docs-roots-unreadable` | `doc-audit-gap: active; reuse=not-applied docs-roots-unreadable <context>; evidence=<evidence locator>` | `doc-roots-<audit_id>.txt` or the accepted audit's snapshot `docs` list is missing or unreadable | Let Prepare record the roots in a fresh audit or let the extra audit or owner stop handle the gap |
-| `command-failed` | `doc-audit-gap: active; reuse=not-applied command-failed <context>; evidence=<evidence locator>` | A git command or the NUL-split script failed unexpectedly (context names the command and exit status, with no stderr text or remote URL) | Inspect the referenced evidence file in the invocation's evidence directory and fix the command error |
+| `command-failed` | `doc-audit-gap: active; reuse=not-applied command-failed <context>; evidence=<evidence locator>` | A Git command, the NUL-split script or the named-risk helper failed. Helper contexts include `merge-check <step> <cause>`, `merge-check exit <n>` and `merge-check output unparsable`. Context omits stderr text and remote URLs. | Inspect the saved evidence. When the helper reports `retry: after-fix`, correct the input and retry once in a fresh evidence directory. Otherwise, decline reuse and let the remaining re-audit, eligible extra audit or owner stop handle the gap. |
 | `classify-not-applied` | `doc-audit-gap: active; reuse=not-applied classify-not-applied <context>; evidence=<evidence locator>` | Classify did not continue on a carried audit. Context gives its reason, such as a failed precondition, a non-waivable re-audit failure, no earlier accepted audit, or an `owner=needed` change. | Address the stated reason or let the remaining re-audit, eligible extra audit, or owner stop handle the gap |
 
 <a id="doc-audit-gap-classification"></a>
