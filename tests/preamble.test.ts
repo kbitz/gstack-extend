@@ -877,6 +877,50 @@ describe('bin/lib/preamble.sh — digest-pinned history (Track 113C)', () => {
     expect(result.stderr).toBe('');
   });
 
+  test('recovers the previous main reference after a merge keeps the topic version', () => {
+    const { home, root, path, upgrade } = fixture();
+    git(root, 'checkout', '-qb', 'topic');
+    writeFileSync(path, 'topic version\n');
+    git(root, 'add', relative);
+    git(root, 'commit', '-qm', 'topic reference');
+    git(root, 'checkout', '-q', 'main');
+    upgrade();
+    git(root, 'merge', '-q', '--no-ff', '-X', 'theirs', 'topic');
+    git(root, 'branch', '-d', 'topic');
+    expect(readFileSync(path, 'utf8')).toBe('topic version\n');
+
+    const pinned = refDigest(after);
+    const found = read(home, pinned);
+    expect(found.status, found.stderr).toBe(0);
+    expect(found.stdout).toBe(`1: new first line\nREFERENCE_END ${skill}/${ref} lines=1 digest=${pinned}\n`);
+  });
+
+  test('history lookup leaves Git commit signature verification off', () => {
+    const { home, root, upgrade } = fixture();
+    upgrade();
+    const commitPath = join(home, 'signed-commit');
+    const signature = [
+      'gpgsig -----BEGIN PGP SIGNATURE-----',
+      ' ',
+      ' Zml4dHVyZQ==',
+      ' -----END PGP SIGNATURE-----',
+    ].join('\n');
+    const commit = git(root, 'cat-file', 'commit', 'HEAD');
+    writeFileSync(commitPath, commit.replace('\n\n', '\n' + signature + '\n\n') + '\n');
+    const signedCommit = git(root, 'hash-object', '-w', '-t', 'commit', commitPath);
+    git(root, 'update-ref', 'HEAD', signedCommit);
+    const verifier = join(home, 'verifier');
+    writeFileSync(verifier, '#!/bin/sh\nprintf "invoked\\n" > "$PREAMBLE_TEST_VERIFY_LOG"\nexit 1\n', { mode: 0o755 });
+    git(root, 'config', 'gpg.program', verifier);
+    git(root, 'config', 'log.showSignature', 'true');
+    git(root, 'config', 'log.follow', 'true');
+
+    const found = read(home, refDigest(before), { PREAMBLE_TEST_VERIFY_LOG: join(home, 'verification.log') });
+    expect(found.status, found.stderr).toBe(0);
+    expect(found.stdout).toStartWith('1: old first line\n');
+    expect(readdirSync(home)).not.toContain('verification.log');
+  });
+
   test('matches a deleted reference and keeps the missing line for a different digest', () => {
     const { home, root } = fixture();
     git(root, 'rm', '--', relative);
@@ -887,7 +931,7 @@ describe('bin/lib/preamble.sh — digest-pinned history (Track 113C)', () => {
     const missing = read(home, refDigest(after));
     expect(missing.status).toBe(1);
     expect(missing.stdout).toBe(`SKILL_REFERENCE_MISSING: /${skill} ref ${ref} (cause: absent; path ${join(root, relative)}; root ${root}; VERSION 0.136.0) Fix: run "${root}/bin/update-run" "${root}" (or git -C "${root}" status -- skills/references if the checkout has local changes). See docs/installation.md#skill-references\n`);
-    expect(missing.stderr).toBe('');
+    expect(missing.stderr).toBe('preamble: checked live checkout; git history: searched (2 commits examined).\n');
   });
 
   test('reports stale bytes from the live checkout and distinguishes a failed history read', () => {
@@ -937,6 +981,21 @@ describe('bin/lib/preamble.sh — digest-pinned history (Track 113C)', () => {
     expect(result.status).toBe(1);
     expect(result.stdout).toBe(staleLine(shallow, refDigest(before)));
     expect(result.stderr).toBe('preamble: checked live checkout; git history: searched (1 commits examined).\n');
+  });
+
+  test('keeps missing output without searching available history when no digest utility is installed', () => {
+    const { home, path } = fixture();
+    rmSync(path);
+    const bin = join(home, 'bin');
+    mkdirSync(bin);
+    for (const tool of ['bash', 'readlink', 'grep', 'git', 'mktemp', 'cat', 'awk', 'rm']) {
+      symlinkSync(Bun.which(tool)!, join(bin, tool));
+    }
+
+    const missing = read(home, refDigest(before), { PATH: bin });
+    expect(missing.status).toBe(1);
+    expect(missing.stdout).toStartWith('SKILL_REFERENCE_MISSING: /review-and-prep ref conditional-sample (cause: absent;');
+    expect(missing.stderr).toBe('');
   });
 
   test('a non-git install nested in a git checkout cannot use the parent history', () => {

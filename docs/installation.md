@@ -871,7 +871,9 @@ running stage use its original reference after an upgrade changes or removes
 it. Recovery depends on history already present in the checkout. A shallow
 clone may lack the needed commit, and a non-Git install has no history to
 search. When recovery ends in `SKILL_REFERENCE_STALE`, stderr reports whether
-the history search ran or failed and how many commits it examined.
+the history search ran or failed and how many commits it examined. The
+preamble also reports those details for a missing or unreadable live file
+when it attempted a history search.
 
 If the shared upgrade flow fails to load, the skill reports the error and
 continues without upgrading. Run `/gstack-extend-upgrade` after fixing the

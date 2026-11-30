@@ -22,6 +22,7 @@ _fail_ref_usage() {
 _fail_ref_missing() {
   printf 'SKILL_REFERENCE_MISSING: /%s ref %s (cause: %s; path %s; root %s; VERSION %s) Fix: %s See docs/installation.md#skill-references\n' \
     "$_ER_SKILL" "$_REF_FILE" "$1" "$_REF_PATH" "$_EXTEND_ROOT" "$_REF_VER" "$2"
+  if [ -n "${3:-}" ]; then printf '%s\n' "$3" >&2; fi
   exit 1
 }
 
@@ -74,13 +75,16 @@ _is_valid_digest() {
 
 _ref_git() (
   unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
-  GIT_NO_LAZY_FETCH=1 git --no-replace-objects -C "$_EXTEND_ROOT" "$@" 2>/dev/null
+  # Keep partial-clone reads local on Git versions that lack GIT_NO_LAZY_FETCH.
+  GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= git --no-replace-objects -C "$_EXTEND_ROOT" "$@" 2>/dev/null
 )
 
 _ref_from_history() {
   local top commits commit entry oid digest seen=' '
   top=$(_ref_git rev-parse --show-toplevel) && [ "$top" -ef "$_EXTEND_ROOT" ] || return 1
-  if ! commits=$(_ref_git log --all --format=%H -n 200 -- "$_REF_REL"); then
+  # Keep versions from every merge parent and read only commit IDs for this path.
+  if ! commits=$(_ref_git log --all --full-history --no-follow --no-show-signature \
+    --format=%H -n 200 -- "$_REF_REL"); then
     _REF_HISTORY=failed
     return 1
   fi
@@ -342,11 +346,13 @@ if [ "$_HAS_REF" -eq 1 ]; then
     fi
   fi
   if [ "$_REF_ACTUAL" != "$_REF_EXPECT" ]; then
+    _REF_HISTORY_DIAG="preamble: checked live checkout; git history: $_REF_HISTORY ($_REF_COMMITS commits examined)."
     if [ -n "$_REF_CAUSE" ]; then
-      _fail_ref_missing "$_REF_CAUSE" "$_REF_FIX"
+      if [ "$_REF_HISTORY" = 'not searched' ]; then _REF_HISTORY_DIAG=""; fi
+      _fail_ref_missing "$_REF_CAUSE" "$_REF_FIX" "$_REF_HISTORY_DIAG"
     fi
     echo "SKILL_REFERENCE_STALE: /$_ER_SKILL ref $_REF_FILE (cause: digest-mismatch; expected $_REF_EXPECT; actual $_REF_ACTUAL; path $_REF_PATH; root $_EXTEND_ROOT; VERSION $_REF_VER) Fix: restart /$_ER_SKILL so the loaded skill matches checkout VERSION $_REF_VER; if it still differs, run \"$_EXTEND_ROOT/setup\" --host auto from the checkout this host should use. See docs/installation.md#skill-references"
-    printf 'preamble: checked live checkout; git history: %s (%s commits examined).\n' "$_REF_HISTORY" "$_REF_COMMITS" >&2
+    printf '%s\n' "$_REF_HISTORY_DIAG" >&2
     exit 1
   fi
   _REF_TOTAL=$(awk 'END { print NR + 0 }' < "$_REF_COPY" 2>/dev/null) ||
