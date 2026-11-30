@@ -21,6 +21,7 @@ import { PAUSE_MARKERS, coreText, referenceText, skillSection } from './helpers/
 import { FALLBACK_REASONS, PART_KEYS, RECEIPT_KEYS, SETTLED_RULE } from '../src/review-delegate/delegate.ts';
 import { BUILD_COMMANDS, BUILT_KEYS, GATE_FLAGS } from '../src/review-state/build.ts';
 import { fullReviewRecordHelp } from '../src/review-state/fence.ts';
+import { LANE_MAP_CAUSES, LANE_MAP_CAUSE_RE, LANE_MAP_FLAGS, runLaneMap, type LaneMapPaths } from '../src/review-state/lane-map.ts';
 import { ENUMS, PART_RE } from '../src/review-state/state.ts';
 import { EXEMPTIONS } from '../src/upstream-check/cli.ts';
 
@@ -450,19 +451,26 @@ function checkNarrowedPregateAnchorsLock(text: string): string[] {
 }
 
 function checkNarrowedPregateDeclineOrderLock(text: string): string[] {
-  const narrow = refHeadingSection(text, H_NARROW_PREGATE).replace(/\s+/g, ' ');
-  const order = [
-    '1. Any anchor missing: `pregate-narrowing: inactive — anchor changed (<which>)`.',
-    '`inactive — pending repair`',
-    '`inactive — head policy (exception)`',
-    '`inactive — head policy (registry)`',
+  const section = refHeadingSection(text, H_NARROW_PREGATE);
+  const narrow = section.replace(/\s+/g, ' ');
+  const causeParagraph = section.split(/\n[ \t]*\n/).map((paragraph) => paragraph.trim())
+    .find((paragraph) => paragraph.startsWith('A non-empty `cause` declines'))?.replace(/\s+/g, ' ') ?? '';
+  const causeOffset = causeParagraph ? narrow.indexOf(causeParagraph) : -1;
+  const causes = [
     '`base moved`',
     '`copy <rev>`',
     '`keys <n>`',
     '`non-test <n>`',
     '`lanes` for failed',
     '`platform <lane>`',
-    '`script` if the script',
+    '`script` if `lane-map`',
+  ];
+  const order = [
+    '1. Any anchor missing: `pregate-narrowing: inactive — anchor changed (<which>)`.',
+    '`inactive — pending repair`',
+    '`inactive — head policy (exception)`',
+    '`inactive — head policy (registry)`',
+    ...causes,
     '`inactive — partial coverage (<lanes>; head-added)`',
     '`inactive — probe no test lane`',
     'Anything else is `inactive — probe <status/code>`',
@@ -474,7 +482,11 @@ function checkNarrowedPregateDeclineOrderLock(text: string): string[] {
     '`inactive — partial coverage (<lanes>; runner expansion)`',
     '`pregate-narrowing: active`',
   ];
-  const positions = order.map((phrase) => narrow.indexOf(phrase));
+  const positions = order.map((phrase) => {
+    if (!causes.includes(phrase)) return narrow.indexOf(phrase);
+    const position = causeParagraph.indexOf(phrase);
+    return position < 0 || causeOffset < 0 ? -1 : causeOffset + position;
+  });
   return order.filter((_, i) => positions[i]! < 0 || (i > 0 && positions[i]! <= positions[i - 1]!));
 }
 
@@ -507,6 +519,19 @@ const HEAD_POLICY_BASE_BINDING =
 const HEAD_POLICY_REGISTRY_BINDING =
   'Bind `.gstack/generated.json` to both HEAD and the probe tip. Require it to be absent in both Git trees and the worktree, or to be identical regular Git blobs in both trees and a regular worktree file with no symlink in its path.';
 
+const LANE_MAP_EVIDENCE =
+  "along with `lane-map`'s stdout, stderr and exit code; its first stderr line names the SHA-256 of the helper's comparison source.";
+const LANE_MAP_CALL =
+  "Run `\"<extend-root>/bin/review-state\" lane-map`, passing `--head`, `--merge-base`, `--tip` and `--lanes` with the absolute paths of the saved files.";
+const LANE_MAP_RESULT =
+  "Accept the result only when `lane-map` exits 0 and prints one JSON object whose `addedKeys`, `addedTests`, `nonTest`, `nonDependencyKeysDiffering` and `platformLanes` are string arrays and whose `cause` is exactly `''`, `base moved`, `copy head`, `copy merge-base`, `copy tip`, `keys <n>`, `non-test <n>`, `lanes` or `platform <lane>`, with `<n>` a positive integer and `<lane>` a lane ID of the form `<workflow>.yml/<job>` or `.yaml`.";
+const LANE_MAP_FAILURE =
+  "`lane-map` is stateless: it reads only those four files and writes nothing. Any failure of it, including a launcher prerequisite failure or an older helper's `unknown command \"lane-map\"`, is the `script` decline and never the calls document's Degraded path, whatever its `FIX:` line says.";
+const LANE_MAP_DECLINE =
+  "`script` if `lane-map` cannot run, exits nonzero or its result is unreadable";
+const LANE_MAP_COMPARISON =
+  "`lane-map` computes both.";
+
 function checkHeadPolicyNarrowingLock(text: string): string[] {
   const narrow = refHeadingSection(text, H_NARROW_PREGATE).replace(/\s+/g, ' ');
   return [
@@ -519,7 +544,7 @@ function checkHeadPolicyNarrowingLock(text: string): string[] {
     '`non-test <n>`',
     '`lanes` for failed or unreadable lane discovery',
     '`platform <lane>`',
-    '`script` if the script fails or its result is unreadable',
+    LANE_MAP_DECLINE,
     "never put a key or path from the PR's lane map into the receipt or a shell command",
     "tip is the commit named by the probe's `lanes` check's `inputs.base`",
     '`git merge-base <tip> HEAD`',
@@ -532,8 +557,11 @@ function checkHeadPolicyNarrowingLock(text: string): string[] {
     HEAD_POLICY_REGISTRY_BINDING,
     'probe reports `CI_CARRY: accepted` and the comparison finds additions, decline `inactive — unknown coverage`',
     '`gstack-pregate lanes --json` stdout, stderr and exit code',
-    'the script below copied verbatim and its JSON output',
-    '`bun --no-env-file --no-install --config=/dev/null`',
+    LANE_MAP_EVIDENCE,
+    LANE_MAP_CALL,
+    LANE_MAP_RESULT,
+    LANE_MAP_FAILURE,
+    LANE_MAP_COMPARISON,
     'Added tests are paths a head `dependencies` key lists that the merge-base copy does not list under that key.',
     'Added keys are keys the merge-base copy lacks.',
     'Decline `inactive — probe no test lane` for `PREGATE_NO_LANE` or if the probe detail or lines report any touched file with no test lane',
@@ -1908,11 +1936,12 @@ describe('review-and-prep external full-suite gate and narrowed pregate', () => 
 
   test('head-policy narrowing binds the copies, coverage and preflight evidence', () => {
     expect(checkHeadPolicyNarrowingLock(REF_PREGATE_NARROWING)).toEqual([]);
+    for (const cause of LANE_MAP_CAUSES) expect(LANE_MAP_RESULT).toContain('`' + cause + '`');
+    expect(REF_PREGATE_NARROWING).not.toMatch(/^\x60{3}js\b/m);
+    expect(REF_PREGATE_NARROWING).not.toContain('copied verbatim');
   });
 
-  test('the shipped head-policy comparison fence calculates additions and fixed decline causes', () => {
-    const fence = REF_PREGATE_NARROWING.match(/^\x60{3}js\n([\s\S]*?)^\x60{3}$/m)?.[1];
-    expect(fence).toBeDefined();
+  test('the shipped head-policy comparison calculates additions and fixed decline causes', () => {
     const temp = makeBaseTmp('head-policy-narrowing-');
     const addedTest = 'tests/full.test.ts';
     const dependencies = { 'src/a.ts': ['tests/a.test.ts'], 'src/b.ts': ['tests/b.test.ts'] };
@@ -1933,6 +1962,11 @@ describe('review-and-prep external full-suite gate and narrowed pregate', () => 
     const invalidTestPaths = [
       './tests/full.test.ts', 'tests//full.test.ts', 'tests/../full.test.ts',
       'tests\\full.test.ts', 'tests/*.test.ts', 'tests/full test.test.ts', 'tests/full\n.test.ts',
+    ];
+    const directory = Symbol('directory');
+    const trailingSlash = Symbol('trailing slash');
+    const orderedTests = [
+      'B.test.ts', 'a.test.ts', 'b.spec.mjs', 'd_test.go', 'e_spec.rb', 'f.bats', 'test_c.py',
     ];
     const rows: Array<[string, Record<string, unknown>, string, typeof empty]> = [
       ['existing two keys', {}, '', additions],
@@ -1968,27 +2002,68 @@ describe('review-and-prep external full-suite gate and narrowed pregate', () => 
       }, '', additions],
       ['empty added key', { head: { dependencies: { ...dependencies, 'src/empty.ts': [] } }, lanes: [platform] },
         '', { ...empty, addedKeys: ['src/empty.ts'] }],
+      ...[
+        { ...platform, manual: true },
+        { ...platform, runsTests: false },
+        { ...platform, tier: 'unit' },
+      ].flatMap((lane): Array<[string, Record<string, unknown>, string, typeof empty]> =>
+        [[], [addedTest]].map((testFiles) => [
+          `ignored lane ${lane.tier} manual=${lane.manual} runsTests=${lane.runsTests} tests=${testFiles.length}`,
+          { lanes: [{ ...lane, testFiles }] }, '', additions,
+        ])),
+      ['missing merge-base', { 'merge-base': undefined }, 'copy merge-base', empty],
+      ['malformed head', { head: '{' }, 'copy head', empty],
+      ['malformed tip', { tip: '{' }, 'copy tip', empty],
+      ['directory head', { head: directory }, 'copy head', empty],
+      ['non-object tip', { tip: [] }, 'copy tip', empty],
+      ['invalid head local', { head: { ...head, local: [false] } }, 'copy head', empty],
+      ['non-object dependencies', { head: { dependencies: [] } }, 'copy head', empty],
+      ['trailing slash head', { head: trailingSlash }, 'copy head', empty],
+      ['BOM head', { head: '\uFEFF{}' }, 'copy head', empty],
+      ['sort additions and settings before declining', {
+        head: { z: true, a: true, dependencies: { 'src/z.ts': ['z.test.ts'], 'src/a-new.ts': ['a.test.ts'] } },
+        lanes: undefined,
+      }, 'keys 2', {
+        ...empty, addedKeys: ['src/a-new.ts', 'src/z.ts'], addedTests: ['a.test.ts', 'z.test.ts'],
+        nonDependencyKeysDiffering: ['a', 'z'],
+      }],
+      ['sort two non-test entries before declining', {
+        head: { dependencies: { ...dependencies, 'src/a.ts': ['z*.test.ts', 'a.txt', ...dependencies['src/a.ts']] } },
+        lanes: undefined,
+      }, 'non-test 2', { ...empty, addedTests: ['a.txt', 'z*.test.ts'], nonTest: ['a.txt', 'z*.test.ts'] }],
+      ['sort deduplicated test names by code unit', {
+        head: { dependencies: { first: [...orderedTests].reverse(), second: ['B.test.ts'] } },
+      }, '', { ...empty, addedKeys: ['first', 'second'], addedTests: orderedTests }],
+      ['sort platform matches and exclude tip local lane', {
+        head: { ...head, local: ['ci.yml/local'] },
+        'merge-base': { dependencies, local: ['ci.yml/local'] },
+        tip: { local: ['ci.yml/local'], dependencies },
+        lanes: ['ci.yaml/z', 'ci.yml/b', 'ci.yml/local'].map((id) => ({ ...platform, id })),
+      }, 'platform ci.yaml/z', { ...additions, platformLanes: ['ci.yaml/z', 'ci.yml/b'] }],
     ];
     try {
-      const script = join(temp, 'compare.js');
-      writeFileSync(script, fence!);
-      const bunArgs = ['--no-env-file', '--no-install', '--config=/dev/null', script];
       for (const [name, overrides, cause, lists] of rows) {
-        const args = Object.entries({ ...defaults, ...overrides }).flatMap(([key, value]) => {
+        const values: Record<string, unknown> = { ...defaults, ...overrides };
+        const paths = Object.fromEntries(LANE_MAP_FLAGS.map((flag) => {
+          const key = flag.slice(2);
+          const value = values[key];
           const path = join(temp, name.replaceAll(' ', '-') + '-' + key + '.json');
-          if (value !== undefined) writeFileSync(path, typeof value === 'string' ? value : JSON.stringify(value));
-          return [`--${key}`, path];
-        });
-        const run = spawnSync(process.execPath, [...bunArgs, ...args], { cwd: temp, encoding: 'utf8' });
-        expect(run.status, `${name}: ${run.stderr}`).toBe(0);
-        expect(JSON.parse(run.stdout), name).toEqual({ cause, ...lists });
+          if (value === directory) mkdirSync(path);
+          else if (value === trailingSlash) writeFileSync(path, '{}');
+          else if (value !== undefined) writeFileSync(path, typeof value === 'string' ? value : JSON.stringify(value));
+          return [key, value === trailingSlash ? `${path}/` : path];
+        })) as LaneMapPaths;
+        expect(runLaneMap(paths), name).toBe(JSON.stringify({ cause, ...lists }) + '\n');
+        expect(cause, name).toMatch(LANE_MAP_CAUSE_RE);
       }
-      // A launcher or script failure yields no usable JSON and takes the fixed script decline.
-      const failed = spawnSync(process.execPath, [...bunArgs, '--unknown'], { cwd: temp, encoding: 'utf8' });
-      expect(failed.status).not.toBe(0);
-      expect(failed.stdout).toBe('');
     } finally {
       rmSync(temp, { recursive: true, force: true });
+    }
+  });
+
+  test('head-policy cause grammar rejects malformed causes', () => {
+    for (const cause of ['x', 'copy other', 'keys 0', 'keys 01', 'non-test -1', 'platform not-a-lane', 'base moved ', 'lanes extra']) {
+      expect(cause).not.toMatch(LANE_MAP_CAUSE_RE);
     }
   });
 
@@ -3884,6 +3959,12 @@ describe('kept contract locks fail on mutation', () => {
       mutate: (t) => t.replace('`inactive — pending repair`', '`inactive — repair`'),
     },
     {
+      name: 'narrowed pregate: swap two causes in the decline paragraph',
+      lock: checkNarrowedPregateDeclineOrderLock,
+      mutate: (t) => t.replace(/(A non-empty `cause` declines[\s\S]*?)`base moved`([\s\S]*?)`copy <rev>`/,
+        '$1`copy <rev>`$2`base moved`'),
+    },
+    {
       name: 'narrowed pregate: widen the preflight command to all stages',
       lock: checkNarrowedPregateCommandLock,
       mutate: (t) => t.replace('preflight --allow-repo-commands', 'all --allow-repo-commands'),
@@ -3895,6 +3976,8 @@ describe('kept contract locks fail on mutation', () => {
       ['runner expansion coverage', RUNNER_EXPANSION_COVERAGE],
       ['narrowed run base binding', HEAD_POLICY_BASE_BINDING],
       ['registry binding', HEAD_POLICY_REGISTRY_BINDING],
+      ['lane-map result acceptance', LANE_MAP_RESULT],
+      ['lane-map failure handling', LANE_MAP_FAILURE],
     ].map(([name, phrase]) => ({
       name: `head-policy narrowing: drop ${name}`,
       lock: checkHeadPolicyNarrowingLock,

@@ -9,6 +9,7 @@ import { ADVISORY_REFUSALS, BUILD_COMMANDS, buildHelp, buildRequest, checkAdviso
 import { main } from '../src/review-state/cli.ts';
 import { EXPORT_SCHEMA, NAMESPACE, projectState, uuidv5, type ReviewStateExport } from '../src/review-state/export.ts';
 import { allocateExclusiveFile, FIELD_FMT, isFreshForBinding, makeCtx, RENDER_EXAMPLES, RENDER_SCHEMA, RENDER_SHAPES, renderDelegationPolicyLine, tilde, unresolvedFindings, wirePart, type RenderCtx } from '../src/review-state/render.ts';
+import { isReadDecline, LANE_MAP_CAUSES, LANE_MAP_FLAGS, LANE_MAP_KEYS, LANE_MAP_USAGE, runLaneMap } from '../src/review-state/lane-map.ts';
 import { SHOW_SCHEMA } from '../src/review-state/show.ts';
 import { ADDITIVE_V1_DEFAULTS, applyCommand, DELEGATE_RUNNER_EXTRA_KEYS, HEX40_RE, REASON_TABLE, REQUEST_EXAMPLES, REQUEST_SHAPES, serializeState, STATE_KEYS, validateStoredState, writerOrderKnown, WTREE_RE, type CommandName, type DelegationPolicy, type EnvChecker, type GitInfo, type ReviewRunState } from '../src/review-state/state.ts';
 import { classifyLockHolder, readHelperVersion, readLocalBootId, readLocalPidNs } from '../src/review-state/store.ts';
@@ -176,6 +177,150 @@ afterAll(() => {
   if (baseTmp) rmSync(baseTmp, { recursive: true, force: true });
 });
 afterAll(cleanupTelemetryFixtures, 60_000);
+
+describe('review-state lane-map', () => {
+  const usageFix = "Rerun as: bin/review-state lane-map --head FILE --merge-base FILE --tip FILE --lanes FILE, each flag once with an absolute path (see lane-map --help). In /review-and-prep, apply the narrowing reference's lane-map failure rule; this refusal is not a run-state failure and leaves run-state recording as it was.";
+  const internalFix = "lane-map is not a run-state call. In /review-and-prep, apply the narrowing reference's lane-map failure rule and leave run-state recording as it was. Keep this stderr in the evidence directory and report the ERROR line.";
+  const source = () => readFileSync(join(REPO_ROOT, 'src/review-state/lane-map.ts'), 'utf8');
+
+  function fixture(dir: string) {
+    const paths = {
+      head: writeJson(dir, 'head.json', {}),
+      'merge-base': writeJson(dir, 'base.json', {}),
+      tip: writeJson(dir, 'tip.json', {}),
+      lanes: writeJson(dir, 'lanes.json', []),
+    };
+    return { paths, args: ['lane-map', ...Object.entries(paths).flatMap(([key, file]) => [`--${key}`, file])] };
+  }
+
+  test('refuses invalid argument shapes with a lane-map usage envelope', () => {
+    const { args } = fixture(newDir());
+    const cases: Array<[string[], string]> = [
+      [args.slice(0, -2), '--lanes is required'],
+      [[...args.slice(0, 1), '--head'], '--head requires a value'],
+      [[...args, '--head', '/duplicate'], 'duplicate --head flag'],
+      [[args[0]!, '--head=/copy', ...args.slice(3)], '--head=value form is not accepted; use --head FILE'],
+      [[args[0]!, 'positional', ...args.slice(1)], 'unknown argument positional'],
+      [[...args, '--other'], 'unknown argument --other'],
+      ...['relative.json', '--merge-base', '--help', ''].map((value): [string[], string] => [
+        [...args.slice(0, 2), value, ...args.slice(3)], '--head requires an absolute path',
+      ]),
+    ];
+    for (const [argList, message] of cases) {
+      const result = runCli(argList);
+      expect(result.code).toBe(2);
+      expect(result.json).toMatchObject({
+        command: 'lane-map', status: 'usage', reason: 'usage', detail: { message },
+        fix: usageFix, retry: 'after-fix', state_path: null,
+      });
+      expect(result.json).not.toHaveProperty('cause');
+      expect(result.out.trim().split('\n')).toHaveLength(1);
+      expect(result.err.split('\n')[0]).toBe(`lane-map: source sha256 ${sha256(source())}; helper ${readHelperVersion() ?? 'unknown'}`);
+      expect(result.err).toContain('ERROR USAGE:');
+      expect(result.json.fix).not.toMatch(/D1|Degraded|--input|--dir/);
+    }
+  });
+
+  test('classifies read declines and envelopes unexpected path errors without a trace', () => {
+    expect(isReadDecline(new SyntaxError())).toBe(true);
+    expect(isReadDecline(Object.assign(new Error(), { code: 'ENOENT', syscall: 'open' }))).toBe(true);
+    expect(isReadDecline(Object.assign(new TypeError(), { code: 'ERR_INVALID_ARG_VALUE' }))).toBe(false);
+
+    const { args } = fixture(newDir());
+    const nulPath = '/lane-map\0';
+    let readError: unknown;
+    try { readFileSync(nulPath, 'utf8'); } catch (error) { readError = error; }
+    expect(readError).toBeDefined();
+    const result = runCli([...args.slice(0, 2), nulPath, ...args.slice(3)]);
+    if (isReadDecline(readError)) {
+      expect(result.code).toBe(0);
+      expect(result.json.cause).toBe('copy head');
+    } else {
+      expect(result.code).toBe(5);
+      expect(result.json).toMatchObject({
+        command: 'lane-map', status: 'error', reason: 'internal-error', detail: { trace: null },
+        fix: internalFix, retry: 'same-input', state_path: null,
+      });
+      expect(result.json).not.toHaveProperty('cause');
+      expect(result.json.fix).not.toMatch(/D1|Degraded|--input|--dir/);
+      expect(result.err).toContain('ERROR INTERNAL_ERROR:');
+    }
+  });
+
+  test('reports the source identity and keeps results independent in process', () => {
+    const { paths, args } = fixture(newDir());
+    writeFileSync(paths.head, JSON.stringify({ dependencies: { 'src/a.ts': ['a.test.ts'] } }));
+    const first = runCli(args);
+    expect(first.code).toBe(0);
+    expect(first.json.addedTests).toEqual(['a.test.ts']);
+    expect(first.err).toBe(`lane-map: source sha256 ${sha256(source())}; helper ${readHelperVersion() ?? 'unknown'}\n`);
+
+    const second = runCli(fixture(newDir()).args);
+    expect(second.code).toBe(0);
+    expect(second.json).toEqual({
+      cause: '', addedKeys: [], addedTests: [], nonTest: [], nonDependencyKeysDiffering: [], platformLanes: [],
+    });
+    const imports = [...source().matchAll(/^import .* from '([^']+)'/gm)].map((match) => match[1]);
+    expect(imports.length).toBeGreaterThan(0);
+    for (const specifier of imports) expect(specifier).toStartWith('node:');
+  });
+
+  test('launcher preserves absolute paths, emits one line and writes no files', () => {
+    const dir = newDir();
+    const { paths, args } = fixture(dir);
+    const files = readdirSync(dir).sort();
+    const launch = (argv: string[]) => spawnWithFileOutput(BIN_PATH, argv, { cwd: dir, env: GIT_ENV, encoding: 'utf8' });
+    const valid = launch(args);
+    expect(valid.status).toBe(0);
+    expect(valid.stdout).toBe(runLaneMap(paths));
+    const trailing = launch([...args.slice(0, 2), `${paths.head}/`, ...args.slice(3)]);
+    expect(trailing.status).toBe(0);
+    expect(JSON.parse(trailing.stdout).cause).toBe('copy head');
+    for (const [argv, message] of [
+      [[...args.slice(0, 2), 'head.json', ...args.slice(3)], '--head requires an absolute path'],
+      [args.slice(0, -2), '--lanes is required'],
+    ] as const) {
+      const refusal = launch([...argv]);
+      expect(refusal.status).toBe(2);
+      expect(refusal.stdout.trim().split('\n')).toHaveLength(1);
+      expect(JSON.parse(refusal.stdout)).toMatchObject({ status: 'usage', detail: { message } });
+      expect(refusal.stderr).toContain(`ERROR USAGE: ${message}`);
+    }
+    expect(readdirSync(dir).sort()).toEqual(files);
+  });
+
+  test('launcher documents lane-map and its exact help switches', () => {
+    const launch = (argv: string[]) => spawnWithFileOutput(BIN_PATH, argv, { env: GIT_ENV, encoding: 'utf8' });
+    for (const flag of ['--help', '-h']) {
+      const help = launch(['lane-map', flag]);
+      expect(help.status).toBe(0);
+      for (const phrase of [...LANE_MAP_FLAGS, ...LANE_MAP_KEYS, ...LANE_MAP_CAUSES]) expect(help.stdout).toContain(phrase);
+      expect(help.stdout).toContain('0 result (including every decline) · 2 usage · 5 internal-error');
+      expect(help.stdout).toContain('Example:');
+      expect(help.stdout).toContain('Docs: docs/review-run-state-calls.md#lane-map-comparison');
+    }
+    const help = launch(['--help']);
+    expect(help.status).toBe(0);
+    expect(help.stdout).toContain(`Stateless utilities (not run-state calls):\n  ${LANE_MAP_USAGE}\n  lane-map has its own exit codes (lane-map --help).`);
+  });
+
+  test('calls document keeps lane-map failures out of D1 and its smoke example runs', () => {
+    const doc = readFileSync(join(REPO_ROOT, 'docs', 'review-run-state-calls.md'), 'utf8');
+    const section = /^## Degraded path \(design D1\)\n([\s\S]+?)^## Lane-map comparison\n([\s\S]+?)^## Receipts and handoffs/m.exec(doc);
+    expect(section).not.toBeNull();
+    const [, degraded, comparison] = section!;
+    expect(degraded).toContain("`lane-map` is not a state call. A `lane-map` failure (a helper that cannot run, including an older helper's `unknown command \"lane-map\"`, a nonzero exit, or a result the narrowing reference does not accept) takes that reference's `script` decline and never this path.");
+    const keys = /The result keys in order are ([^.]+)\./.exec(comparison!)?.[1];
+    expect(keys?.match(/\x60[^\x60]+\x60/g)?.map((key) => key.slice(1, -1))).toEqual([...LANE_MAP_KEYS]);
+    const example = /Smoke example: save \x60([^\x60]+)\x60 .* and \x60([^\x60]+)\x60 in .* The output is \x60([^\x60]+)\x60/.exec(comparison!);
+    expect(example).not.toBeNull();
+    const [, policy, lanes, expected] = example!;
+    const { paths } = fixture(newDir());
+    for (const path of [paths.head, paths['merge-base'], paths.tip]) writeFileSync(path, policy!);
+    writeFileSync(paths.lanes, lanes!);
+    expect(runLaneMap(paths)).toBe(expected + '\n');
+  });
+});
 
 describe('bin/review-state', () => {
   test('replay preserves each pass timestamp and JSON numeric zero', () => {
