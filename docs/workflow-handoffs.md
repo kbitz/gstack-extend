@@ -1359,6 +1359,9 @@ Try the helper from a checkout.
 3. Run `bun test --timeout 30000 tests/review-state.test.ts -t merge-check`.
    The tests should pass.
 
+The help text goes to stdout. The source SHA-256 and helper version go to
+stderr, so the installation probe can display that line before `supported`.
+
 Try the merge cases with
 `bun test --timeout 30000 tests/skill-protocols-review-and-prep.test.ts -t E16`.
 
