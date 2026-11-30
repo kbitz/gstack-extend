@@ -22,11 +22,15 @@ confirmed status.
 
 ## From Projects with no deploy target
 
-Classify the configuration with this read-only check. Set `_DEPLOY_DOC` to the
-bound checkout's CLAUDE.md. It prints one token; act on the token:
+Set `_DEPLOY_DOC` to the instruction file the discovered land-and-deploy copy reads
+for `## Deploy Configuration` in the bound checkout (`CLAUDE.md` or `AGENTS.md`).
+Set `_DEPLOY_ALT` to the other file. Read it only if the host's file is absent.
+Act on the token printed by this read-only check.
 
 ```bash
-_DEPLOY_DOC="<bound checkout CLAUDE.md>"
+_DEPLOY_DOC="<bound checkout's host instruction file>"
+_DEPLOY_ALT="<bound checkout's other instruction file>"
+[ -f "$_DEPLOY_DOC" ] || _DEPLOY_DOC="$_DEPLOY_ALT"
 if [ ! -f "$_DEPLOY_DOC" ]; then
   echo "NOT_NO_DEPLOY"
 else
@@ -63,7 +67,7 @@ fi
 `NO_DEPLOY` requires all of: the section exists; a `Platform` field is present;
 and every field value is exactly `none` (trimmed, case-insensitive), except
 `Merge method`, `Project type` and `Pre-merge`, which describe the merge, not
-a deploy target. A missing file or section, a missing `Platform`, an empty
+a deploy target. Both files missing, a missing section or `Platform`, an empty
 field value, or any other value — a production URL, a deploy workflow, a
 deploy trigger, a status command, a health check, or any unlisted field —
 prints `NOT_NO_DEPLOY`.

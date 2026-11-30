@@ -62,12 +62,14 @@ immutable verified full record, with its path, SHA-256, tested tree, policy
 source and cleared requires-remote obligations, separately from the final
 preflight record, which has no lanes.
 
+Use row 11.5's stage-table route. Skip `gstack-review-scope summary`.
 In Step 19, run `gstack-ship-receipt write` without its `--pregate` argument
-pair on this path, keeping every other argument and its validation, because
-neither record verifies for the final tree (preparation's names the prepared
-tree; the preflight record holds no lanes) and its `PREGATE_STALE` recovery
-would rerun the whole pregate. The `Ship and land` receipt carries both
-records; the native receipt makes no pregate claim.
+pair on this path and omit the `--review-loop` pair under row 11.5. Keep every
+other argument and its validation. Neither pregate record verifies for the
+final tree: preparation's names the prepared tree and the preflight record
+holds no lanes. Native `PREGATE_STALE` recovery would rerun the whole pregate.
+The `Ship and land` receipt carries both records; the native receipt makes
+no pregate claim.
 
 Preparation findings include documentation drift, a coverage gap the
 threshold decision does not accept, a pregate or test failure, a missing plan

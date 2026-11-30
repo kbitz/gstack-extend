@@ -396,6 +396,7 @@
     "docs/telemetry.md": [
       "tests/outside-review.test.ts",
       "tests/skill-protocols-review-and-prep.test.ts",
+      "tests/skill-protocols-ship-and-land.test.ts",
       "tests/skill-protocols.test.ts",
       "tests/telemetry-contract.test.ts",
       "tests/workflow-metrics.test.ts"
