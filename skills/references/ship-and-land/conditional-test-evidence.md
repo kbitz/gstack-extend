@@ -19,8 +19,8 @@ For tests, derive each lane's exact command from the repository's verification
 instructions and compare the recorded spelling with it as data; never place
 receipt text in a shell command. When they match, prefer `gstack-evidence check`
 with that lane, the repository-derived command, the 24-hour test age (`--max-age 24`)
-under **Test evidence** in the core, and its release-path exceptions. Preserve command spelling rather than adding
-a redirection suffix and causing a gratuitous mismatch. When
+under **Test evidence** in the core, and its release-path exceptions. Preserve
+command spelling rather than adding a redirection suffix and causing a mismatch. When
 `.gstack/pregate.json` declares a runner, also accept the latest FRESH `tests`
 ledger record as covering the `AGENTS.md` / `CLAUDE.md` main test command when
 every condition below holds, so preparation's pregate-wrapped record lets ship
