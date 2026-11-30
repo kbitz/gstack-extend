@@ -448,6 +448,7 @@ function checkTodosDeclineLock({ ship }: Documents): string[] {
   return missingTokens(shipOverride(ship, 'Version, CHANGELOG, TODOs, commits (12–15)'), [
     '`todos-declined-<slug>`', 'take Skip without asking', TODOS_RECORD_AUTHORIZATION,
     'create the record exclusively without following symlinks',
+    'or `PR: none` with the bound branch before PR creation',
   ]);
 }
 
@@ -544,6 +545,7 @@ const MUTATION_ROWS: { name: string; lock: Lock; mutate: (docs: Documents) => Do
   // Value: protects=a saved Skip suppresses the question and only the user's answer writes it; fails_when=the question repeats or someone else can persist the answer; why_new=existing locks cover release-only TODO edits only; seam=the release bookkeeping override
   { name: 'unattributed Skip can write the TODOs record', lock: checkTodosDeclineLock, mutate: replaceIn('ship', TODOS_RECORD_AUTHORIZATION, 'Any Skip answer writes the record') },
   { name: 'decline can replace an entry at the record path', lock: checkTodosDeclineLock, mutate: replaceIn('ship', 'create the record exclusively without following symlinks', 'write the record even if one already exists') },
+  { name: 'decline persistence waits for PR creation', lock: checkTodosDeclineLock, mutate: replaceIn('ship', ' or `PR: none` with the bound branch before PR creation', '') },
   { name: 'saved TODOs decline still prompts the user', lock: checkTodosDeclineLock, mutate: replaceIn('ship', 'take Skip without asking', 'ask whether to Skip') },
 ];
 
