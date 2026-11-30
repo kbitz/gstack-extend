@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.138.0] - 2026-11-30
+
+### Changed
+
+- `/ship-and-land` now reads deploy settings from `AGENTS.md` when the agent host uses it or the project has no `CLAUDE.md`, stops asking again to create `TODOS.md` after you decline it once for a project, keeps an over-long receipt instead of stalling, and records every stopped run as a success in local telemetry.
+- `/ship-and-land` keeps oversized protected receipt content and reports the overage.
+- `/ship-and-land` preserves native receipt validation when it reuses a review.
+- Full shipping runs produce their own documentation audit snapshot.
+- Shipping stops record success in telemetry, and blocked exits record an error.
+- Deploy discovery prefers the active host’s instruction file.
+- An explicit `TODOS.md` decline persists for the project, including before a PR exists.
+
+### Upgrade notes
+
+- After you decline creating `TODOS.md` once, `/ship-and-land` stops offering it for that project on that machine until you ask for the file or delete the recorded decision it names.
+
 ## [0.137.1] - 2026-11-30
 
 ### Changed

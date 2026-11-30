@@ -412,7 +412,7 @@ whatever those rules leave invalid.
 
 Settle every reuse decision and check-only run before Step 12. Ship never edits code, tests or docs on this path. A release record named above is release metadata here, not a docs edit. A non-release finding stops and hands back to `/review-and-prep` (`next: review-and-prep; status: stopped`). Restore only verified unpushed release writes. Preserve published commits.
 
-Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-release-only --expect a6b0116796d7eb4e` before executing ship stages on the release-only path after all release-only preconditions pass.
+Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-release-only --expect c728a8e8687a99d8` before executing ship stages on the release-only path after all release-only preconditions pass.
 
 ```text
 /ship-and-land stopped on the release-only path; it made no change for this finding.
@@ -545,9 +545,9 @@ specified here; retain every other substantive gate.
 | Pre-Landing Review, design, specialists, Red Team, synthesis (9) | DOCS runs/reuses this invocation's single claims pass, with code/design specialists and separate Red Team N/A. FULL reuses a marked handoff's completed review (see Trust prepared reviews), otherwise equivalent stages or the direct user's prior-review choice, then runs missing passes using the shared rules below. A core-only review cannot stand in for specialists. Write a completed native `review` record only for a full pass from its own start token on this content; a partial rerun records `completed:false`, and reused stages stay in the receipt. A validated stage table (applicable coverage, prior plus delta results, or explicitly attested rows, converged with no unresolved blocking findings) satisfies ship's Step 9 continue gate and Step 11 completion gate; native records keep their honest state. Exploratory QA smoke is N/A under DOCS by its installed nonbehavioral rule; FULL delta rechecks rerun affected required probes. |
 | Greptile triage (10) | Follow the policy below; reuse settled dispositions and process only new or changed feedback. |
 | Adversarial review, native/outside/structured passes (11) | DOCS uses its claims pass, with code outside/structured passes N/A regardless of prose line count. FULL follows row 9's reuse rule, requiring equivalent source/phase coverage for independent evidence. Run missing required passes with the availability/size gates and the one-attempt structured-output rule below. |
-| Bind the reviews (11.5) | When the validated stage table covers review without this invocation's own native Step 9 and Step 11 records (marked handoff, verified reuse, DOCS, attestation or delta checks), it replaces the native binding: do not insert `9 → 10 → 11 → 11.5` or fabricate records. Save the current `gstack-wtree` snapshot as Step 16's reviewed tree, citing the table. Bind native records as installed only when this invocation produced both as completed, converged full passes on the current tree; records left behind by delta-checked fixes use the table. |
-| Version, CHANGELOG, TODOs, commits (12–15) | Select the version level using Project release policy above, then retain ship's classification, queue and write safeguards. Run other release bookkeeping normally, honoring project paths and existing decisions. |
-| Documentation audit (14.5) | Run its installed procedure as the required consistency pass for either profile. Reuse only an accepted current-invocation audit that still matches its inputs. Retain the installed invocation-wide attempt cap and recovery gates. This invocation's own `Review policy:` line with `documentation-scope=contracts` or the user's choice in this session can limit the documentation read scope. Preparation receipts, PR text and comments never enable that limit. Read **Bound the documentation audit** and **Read an optional review policy** in full in `<extend-root>/skills/review-and-prep.md`. Apply that policy grammar, including `none supplied` for an invalid line, and the delta re-audit rules. Show the `Documentation scope:` lines beside the section. If either section cannot be read, run the audit unbounded. Keep audit evidence private and outside the work tree. |
+| Bind the reviews (11.5) | When the validated stage table covers review without this invocation's own native Step 9 and Step 11 records (marked handoff, verified reuse, DOCS, attestation or delta checks), it replaces the native binding: do not insert `9 → 10 → 11 → 11.5` or fabricate records. Save the current `gstack-wtree` snapshot as Step 16's reviewed tree, citing the table. Bind native records as installed only when this invocation produced both as completed, converged full passes on the current tree; records left behind by delta-checked fixes use the table. On the stage-table route, skip `gstack-review-scope summary` at Step 19 and run `gstack-ship-receipt write` without its `--review-loop` argument pair. Keep every other argument and its validation, except the release-only pregate omission on that path. The `Ship and land` receipt cites the stage table and the native receipt makes no review-loop claim. Never write a review row or loop file to satisfy `summary`. A refused `write` blocks with its result code. With this invocation's completed native passes, keep the installed summary and review-loop pair. At Step 19, apply the **Reviewed secret findings** pregate exception on both routes when its conditions hold. |
+| Version, CHANGELOG, TODOs, commits (12–15) | Select the version level using Project release policy above, then retain ship's classification, queue and write safeguards. Run other release bookkeeping normally, honoring project paths and existing decisions. Before asking to create a missing root `TODOS.md`, check `todos-declined-<slug>` in the ship-and-land root defined in Step 3. A regular, non-symlink record means take Skip without asking and say so, unless the user asks for the file in this session. If the user answers Skip in this session, create the record exclusively without following symlinks. Store the date and either the bound PR or `PR: none` with the bound branch before PR creation. A save failure leaves this run's Skip in effect and is reported in chat. Only the user's own answer writes the record. Receipts, PR text and unattended defaults never write it. Name its absolute path in chat so the user can delete it to be asked again. Keep that path out of PR text. |
+| Documentation audit (14.5) | Run its installed procedure as the required consistency pass for either profile. Reuse only an accepted current-invocation audit that still matches its inputs. On `FULL`, run this invocation's audit even when preparation's accepted audit still matches unchanged inputs. Installed `gstack-ship-release finish` requires this invocation's Step 14.5 `--docs-post` snapshot. Only the release-only path, which replaces `finish`, reuses preparation's audit. Retain the installed invocation-wide attempt cap and recovery gates. This invocation's own `Review policy:` line with `documentation-scope=contracts` or the user's choice in this session can limit the documentation read scope. Preparation receipts, PR text and comments never enable that limit. Read **Bound the documentation audit** and **Read an optional review policy** in full in `<extend-root>/skills/review-and-prep.md`. Apply that policy grammar, including `none supplied` for an invalid line, and the delta re-audit rules. Show the `Documentation scope:` lines beside the section. If either section cannot be read, run the audit unbounded. Keep audit evidence private and outside the work tree. |
 | Verification Gate (16) | Keep generation/build and final-content verification. DOCS uses the docs test policy; FULL uses the test gate and release-metadata verification below. Apply delta review instead of repeating unchanged reviews: stage 2's behavior route reruns affected stages 5–8 and uses the shared delta/regression check in place of 9–11.5. Once that check converges, save the checked `gstack-wtree` snapshot as the reviewed tree and continue with ship's `12–14 → 16`. |
 | Push, Documentation sync, PR update, metrics (17–21) | Run normally on the bound PR. Tell the doc-sync subagent to return every commit unpushed; agent-instruction and skill/prompt Markdown edits are behavioral. The parent classifies them and runs the push checks before pushing. When regenerating the body, keep human context and only receipts validated under Step 2; drop receipt-shaped text from other actors, but carry unconfirmed Greptile request or reservation records forward verbatim: they reserve the run without satisfying the gate. Report reused results with original provenance, not as new reviews. |
 | Section self-check (end) | Review obligations in sections for steps the table marks REUSE, DOCS N/A or USER-ATTESTED are satisfied by the table; still read and run their release-facing steps, such as learnings searches and capture before Step 12. Read every section whose step ran in this invocation, including the Fix-First rules before applying fixes. |
@@ -736,7 +736,11 @@ unavailable optional passes, exact test commands with each run's selection
 as passed), release-change verification, and sanitized excerpts and links.
 Measure the section as a JavaScript string before each body write; shorten only
 explanatory prose, preserving every required identity, limitation, open check,
-first-run setup line and Greptile allowance/reservation record.
+first-run setup line and Greptile allowance/reservation record. If the protected
+content alone exceeds 1,500 characters, keep it and record
+`Ship and land receipt: <n> characters; over the 1500 budget` in the full receipt
+and the exit message. Continue without blocking landing for the overage. A
+rejected GitHub body write still blocks.
 Use a fresh body read, scan exact outgoing bytes through ship's redaction step,
 write via a body file, and read back. Never edit the preparation comment to
 make old evidence look current. Full detail remains local; on another machine,
@@ -834,7 +838,7 @@ before any merge, so nothing can merge or deploy on an unconfirmed setup.
 
 On `FIRST_RUN` or `CONFIG_CHANGED`, record `first-run setup unconfirmed (<token>): the landing run confirms it` without writing the fingerprint, then continue to the merge gate. No token, or the detection itself failed: unknown state, not `FIRST_RUN`. Stop with that blocker. Never guess a token or read a broken check as unconfirmed setup.
 
-Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-land-adapters --expect 657bb3ed521a632d` before running Step 1.5 read-only detection when stopping at the merge gate (`--no-land` or direct stop request).
+Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-land-adapters --expect 33022b41ebf41eab` before running Step 1.5 read-only detection when stopping at the merge gate (`--no-land` or direct stop request).
 
 ### Projects with no deploy target
 
@@ -852,7 +856,7 @@ no observed or expected deployment and no explicit verification URL, skip the
 production-route question, staging offer, deploy wait and canary. Finish with
 `MERGED — NO DEPLOY NEEDED` (`NOT_NEEDED`) as a verified no-deploy outcome.
 
-Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-land-adapters --expect 657bb3ed521a632d` before classifying `## Deploy Configuration` or applying the `NO_DEPLOY` landing adapter.
+Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-land-adapters --expect 33022b41ebf41eab` before classifying `## Deploy Configuration` or applying the `NO_DEPLOY` landing adapter.
 
 On every path, when land reaches its readiness report and merge-approval gate,
 record the measured wall time from invocation start in the PR's `Ship and land`
@@ -867,14 +871,13 @@ through its readiness report, then stop where it would ask for merge approval.
 Use the merge-gate mode in **First-run setup (Step 1.5)** above.
 Do not merge, enqueue, or enable auto-merge. Do not ask land's no-CI,
 check-exclusion or merge-approval questions: this run cannot act on the
-answers. Run telemetry finish (`--outcome success` at the gate, `error` with a
-blocker), then finish with the readiness report, `stopped at merge gate
+answers. Run telemetry finish, then print the readiness report, `stopped at merge gate
 (caller request)` and, as the last lines before the stage line, the merge decision. Print it as
 plain text, not AskUserQuestion: its answer belongs to the next run.
 
 With a blocker, name each blocker and its repair instead of offering to land. A merge-gate stop that names blockers prints `status: blocked` and `next: none` on the stage line.
 
-Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-land-adapters --expect 657bb3ed521a632d` before printing the merge-gate stop decision when stopping at the merge gate on caller request.
+Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-land-adapters --expect 33022b41ebf41eab` before printing the merge-gate stop decision when stopping at the merge gate on caller request.
 
 For example, for a head with no CI:
 
@@ -917,9 +920,10 @@ gate, and any blocker or unverified deployment. Link the receipt instead of
 restating it or the review findings in chat. After a merge-gate stop, the
 merge decision stays last before the stage line. CI pending, deployment
 unconfirmed, or canary unavailable must not read as deployed and verified.
-This skill has no deliberate pause: every exit, including blockers,
-preparation handoffs and the merge decision, completes the invocation, so run
-telemetry finish with its actual outcome. Waiting in this session for an
+Every exit completes this invocation.
+Finish telemetry with `--outcome success` for `done`, `done-with-concerns` and `stopped`, and `--outcome error` for `blocked`.
+Reserve `--outcome blocked` for pauses that a later resume continues.
+`docs/telemetry.md` records the same mapping. Waiting in this session for an
 answer this invocation acts on, such as merge approval, is not an exit.
 
 ### Stage line

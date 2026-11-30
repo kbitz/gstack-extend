@@ -309,6 +309,7 @@ export const MANUAL_TOUCHFILES: Record<string, string[]> = {
     skill('ship-and-land'),
     skillRefs('ship-and-land'),
     skill('review-and-prep'),
+    'docs/telemetry.md',
     'docs/workflow-handoffs.md',
     'tests/fixtures/handoffs/d-release-only-handback.txt',
   ],
