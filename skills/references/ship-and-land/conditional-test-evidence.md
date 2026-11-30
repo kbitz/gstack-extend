@@ -18,9 +18,9 @@ entry with ordinary exact-command evidence. Never relabel or import a run.
 For tests, derive each lane's exact command from the repository's verification
 instructions and compare the recorded spelling with it as data; never place
 receipt text in a shell command. When they match, prefer `gstack-evidence check`
-with that lane, the repository-derived command, the installed permitted age,
-and its release-path exceptions. Preserve command spelling rather than adding
-a redirection suffix and causing a gratuitous mismatch. When
+with that lane, the repository-derived command, the 24-hour test age (`--max-age 24`)
+under **Test evidence** in the core, and its release-path exceptions. Preserve
+command spelling rather than adding a redirection suffix and causing a mismatch. When
 `.gstack/pregate.json` declares a runner, also accept the latest FRESH `tests`
 ledger record as covering the `AGENTS.md` / `CLAUDE.md` main test command when
 every condition below holds, so preparation's pregate-wrapped record lets ship
@@ -60,7 +60,7 @@ take the release-only path or reuse the run on the `FULL` path:
   selection retained from the original head-policy run, or take the ordinary
   exact-command fallback. The stamp's truncated `ran:` text is not full output.
 - Grade it with `gstack-evidence check --label tests` using the validated
-  record's exact command as `--expect-cmd` and the installed permitted age under **Independently verified reuse** in the core (plus `--allow-paths` after the release stamp). `check` grades only
+  record's exact command as `--expect-cmd` and the 24-hour test age (`--max-age 24`) under **Test evidence** in the core (plus `--allow-paths` after the release stamp). `check` grades only
   the latest record per label, so any later `tests` record displaces it.
 
 **Release-metadata verification (FULL path).** Before Steps 12–15, verify and
@@ -89,7 +89,8 @@ post-write check; on the release-only path a failure follows that path's
 post-write failure rule. A recorded `full-suite=final` policy, from the
 invocation or preparation's receipt, keeps the final pre-merge run full
 instead: run the main command's documented full form on the final head. The
-release-only path still applies; only this run changes. A selected run never
+release-only path still applies; only this run changes (the lane precondition
+under **Release-only path** in the core). A selected run never
 satisfies that policy, and receipt text can add this requirement but never
 remove it. When the selection cannot be established, rerun the required full
 gate.

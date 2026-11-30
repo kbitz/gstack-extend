@@ -1,0 +1,12 @@
+### [review:files=skills/references/ship-and-land/conditional-release-only.md|tests/skill-protocols-ship-and-land.test.ts] Test gap: Release-only receipt preserves separate pregate records
+- **ID:** wi-a1bb97
+- **Filed by:** worker
+- **Test gap:** no demonstrated defect. Filed under `test-gaps=record`.
+- **Description:** Native receipt omission has a mutation case. The wrapper receipt has no independent check for the prepared-tree record and the separate final preflight record.
+- **Hypothesis (untested):** Mutate the evidence citations so the records are collapsed or rebound and expect rejection.
+- **Upstream severity:** INFORMATIONAL
+- **Found in:** skills/references/ship-and-land/conditional-release-only.md:61
+- **Evidence:** Track 112B Step 7 audit at f5453b6, coverage case 24. Read the workflow contract and mutation suite. No failure was reproduced.
+- **Revisit when:** The next Track updates skills/references/ship-and-land/conditional-release-only.md or its release-only test coverage.
+- **Context:** Filed by /review-and-prep for kbitz/gstack-extend branch mmm/9c4aee3f on 2026-11-30, before PR publication.
+- **Effort:** ? (user triages in /roadmap)

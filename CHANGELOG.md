@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.137.1] - 2026-11-30
+
+### Changed
+
+- `/ship-and-land` keeps its release-only path when preparation ran under `full-suite=final` or the release adds a release-history row such as one in `docs/PROGRESS.md`, and on that path it no longer reruns the whole test suite after the release commit.
+- The `/ship-and-land` release-only path verifies exact lane commands, reruns only an expired eligible lane, and requires preflight before pushing.
+- `/ship-and-land` selects `FULL` after a base move or when release-only cannot satisfy Plan, untested-scope, or queue gates.
+- `/ship-and-land` treats project release-history rows as release bookkeeping while keeping Acceptance rows in the version decision.
+
+### Upgrade notes
+
+- On the release-only path the native ship receipt no longer records a pregate result, so a reader of that field should read the `Ship and land` receipt, which cites preparation's verified pregate record and the final preflight record.
+
 ## [0.137.0] - 2026-11-30
 
 ### Added
