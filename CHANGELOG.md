@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.139.0] - 2026-11-30
+
+### Changed
+
+- /review-and-prep now decides a mechanical late base merge's named risk with the tested bin/review-state merge-check helper instead of agent-run Git commands.
+- `/review-and-prep` uses `bin/review-state merge-check` to verify that a late base merge leaves the PR delta unchanged before carrying forward the documentation audit under a named risk.
+
+### Upgrade notes
+
+- none expected; the helper adds a normalized-diff comparison as defense in depth, and any helper failure declines reuse as command-failed, so reuse falls back to the extra audit or the owner stop.
+
 ## [0.138.0] - 2026-11-30
 
 ### Changed
