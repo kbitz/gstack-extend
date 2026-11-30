@@ -38,6 +38,8 @@ import { GIT_ENV, makeEmptyRepo } from './helpers/fixture-repo.ts';
 
 const REPO_ROOT = resolve(import.meta.dir, '..');
 const PREAMBLE_SRC = join(REPO_ROOT, 'bin', 'lib', 'preamble.sh');
+const SPAWNED_SESSION_OUTPUT = 'UPGRADE_SESSION=spawned\n';
+const TELEMETRY_STUB_OUTPUT = 'GE_TELEMETRY: session=extend-test-stub start=123\n';
 const baseTmp = mkdtempSync(join(tmpdir(), 'gx-preamble-'));
 
 afterAll(() => {
@@ -344,12 +346,11 @@ describe('bin/lib/preamble.sh — flags, usage errors, modes, and diagnostics', 
     writeTelemetryStub(home, telemetryLog);
     const env = scopedEnv(home, { PREAMBLE_TEST_UPDATE_LOG: updateLog });
     const rootOutput = `EXTEND_ROOT: ${root}\n_EXTEND_ROOT=${root}\n`;
-    const telemetryOutput = 'GE_TELEMETRY: session=extend-test-stub start=123\n';
     const telemetryCall = 'start --skill extend:pair-review\n';
     const cases = [
       { mode: '--root', flags: ['--root'], stdout: rootOutput, updateCalls: '', telemetryCalls: '' },
-      { mode: 'default', flags: [], stdout: rootOutput + telemetryOutput, updateCalls: 'update-check\n', telemetryCalls: telemetryCall },
-      { mode: '--resume', flags: ['--resume'], stdout: telemetryOutput, updateCalls: '', telemetryCalls: telemetryCall },
+      { mode: 'default', flags: [], stdout: rootOutput + TELEMETRY_STUB_OUTPUT, updateCalls: 'update-check\n', telemetryCalls: telemetryCall },
+      { mode: '--resume', flags: ['--resume'], stdout: TELEMETRY_STUB_OUTPUT, updateCalls: '', telemetryCalls: telemetryCall },
     ];
 
     for (const entry of cases) {
@@ -372,7 +373,6 @@ describe('bin/lib/preamble.sh — flags, usage errors, modes, and diagnostics', 
     writeTelemetryStub(home, telemetryLog);
     const env = scopedEnv(home, { PREAMBLE_TEST_UPDATE_LOG: updateLog });
     const rootOutput = `EXTEND_ROOT: ${root}\n_EXTEND_ROOT=${root}\n`;
-    const telemetryOutput = 'GE_TELEMETRY: session=extend-test-stub start=123\n';
     const sessionKinds = [undefined, '', 'interactive', 'headless', 'spawned', 'unattended'];
 
     for (const variant of VARIANTS) {
@@ -387,13 +387,13 @@ describe('bin/lib/preamble.sh — flags, usage errors, modes, and diagnostics', 
         writeFileSync(updateLog, '');
         writeFileSync(telemetryLog, '');
         const sessionEnv = kind === undefined ? env : { ...env, GSTACK_SESSION_KIND: kind };
-        const marker = kind === 'spawned' || kind === 'unattended' ? 'UPGRADE_SESSION=spawned\n' : '';
+        const marker = kind === 'spawned' || kind === 'unattended' ? SPAWNED_SESSION_OUTPUT : '';
         const label = `${variant.name} / ${JSON.stringify(kind)}`;
         const result = spawnSync(PREAMBLE_SRC, variant.args, { env: sessionEnv, encoding: 'utf8' });
 
         expect(result.status, label).toBe(0);
         expect(result.stderr, label).toBe('');
-        expect(result.stdout, label).toBe(rootOutput + updateOutput + marker + telemetryOutput);
+        expect(result.stdout, label).toBe(rootOutput + updateOutput + marker + TELEMETRY_STUB_OUTPUT);
         expect(readFileSync(updateLog, 'utf8'), label).toBe('update-check\n');
         expect(readFileSync(telemetryLog, 'utf8'), label).toBe(`start --skill extend:${variant.skill}\n`);
       }
@@ -433,7 +433,7 @@ describe('bin/lib/preamble.sh — flags, usage errors, modes, and diagnostics', 
         expect(r.status).toBe(0);
         expect(r.stdout).toBe(
           (unresolved ? '' : `EXTEND_ROOT: ${root}\n_EXTEND_ROOT=${root}\n`) +
-          'UPGRADE_SESSION=spawned\nGE_TELEMETRY: session=extend-test-stub start=123\n',
+          SPAWNED_SESSION_OUTPUT + TELEMETRY_STUB_OUTPUT,
         );
         expect(r.stderr).toBe(unresolved
           ? 'preamble: no gstack-extend install under ~/.claude/skills/roadmap or ~/.codex/skills/roadmap\n'
@@ -588,7 +588,7 @@ describe('bin/lib/preamble.sh — --ref mode (Track 94I)', () => {
       expect(rootOnly.stdout, kind).toBe(`EXTEND_ROOT: ${root}\n_EXTEND_ROOT=${root}\n`);
       const resume = spawnSync(PREAMBLE_SRC, [skill, '--resume'], options);
       expect(resume.status, kind).toBe(0);
-      expect(resume.stdout, kind).toBe('GE_TELEMETRY: session=extend-test-stub start=123\n');
+      expect(resume.stdout, kind).toBe(TELEMETRY_STUB_OUTPUT);
 
       const read = spawnSync(PREAMBLE_SRC, [skill, '--ref', ref, '--expect', digest], options);
       expect(read.status, kind).toBe(0);
