@@ -347,9 +347,16 @@ announce the decision with its reason. Take the path only when all of these hold
   `DOCS` keeps its own coverage.
 - The user has not explicitly asked for the full ship path. That request disables
   release-only without discarding otherwise valid review reuse.
-- Required downstream gates accept this path's evidence. Use the `FULL` path
+- Read the fetched base's effective policy with
+  `gstack-ship-policy show-effective --base <base> --json` and check the project's
+  shipping instructions for a required queue READY step. Use the `FULL` path
   before writes when the project's shipping policy requires a full pregate on
   the stamped tree, such as through `gstack-ship-queue ready`.
+- Use `FULL` before writes when the effective Plan record mode is `require`,
+  so installed `finish` enforces the owner Plan approval. Resolve the mode as
+  installed ship does, including `GSTACK_PLAN_RECORD` and the machine's
+  `plan_record` setting when the base policy leaves the mode off. Unverified
+  policy or mode also selects `FULL`.
 - A marked handoff validated under Trust prepared reviews, and its prepared HEAD
   equals the bound PR head and local HEAD: no commit follows it and no intended
   work is uncommitted.
@@ -369,6 +376,8 @@ announce the decision with its reason. Take the path only when all of these hold
   the marked handoff's review-only shortcut does not authenticate these audits.
 - Every required test lane has FRESH ledger evidence under the test gate below,
   and required evals have reusable recorded results for the prepared tree.
+  If no lanes are declared, use `FULL` unless Step 5's explicit untested-scope
+  approval is verified.
   Under a recorded `full-suite=final` (from the invocation or preparation's
   receipt `Review policy:` line), the required lane is the main command as
   documented, so preparation's FRESH selected run qualifies; the full form is
