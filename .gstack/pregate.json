@@ -47,6 +47,10 @@
       "tests/telemetry.test.ts",
       "tests/update.test.ts"
     ],
+    "bin/deploy-config": [
+      "tests/ship-and-land-helpers.test.ts",
+      "tests/skill-protocols-ship-and-land.test.ts"
+    ],
     "bin/docs-ship": [
       "tests/bun-prereq.test.ts",
       "tests/docs-ship.test.ts"
@@ -292,6 +296,10 @@
     "bin/todo-file": [
       "tests/bun-prereq.test.ts",
       "tests/todo-file.test.ts"
+    ],
+    "bin/trailer-check": [
+      "tests/ship-and-land-helpers.test.ts",
+      "tests/skill-protocols-ship-and-land.test.ts"
     ],
     "bin/update-check": [
       "tests/setup-hosts.test.ts",

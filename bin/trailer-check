@@ -1,0 +1,117 @@
+#!/bin/sh
+
+usage() {
+  cat <<'EOF'
+Usage: trailer-check --repo DIR --since SHA --base SHA
+       trailer-check --help | -h
+
+--repo is the checkout to inspect. --since and --base take full lowercase
+40- or 64-character hexadecimal commit IDs. --since must be on HEAD's
+first-parent chain.
+
+Checks only first-parent commits after --since that --base cannot reach.
+Published base ancestry stays untouched, including after a fast-forward.
+Re-hashes commits without co-author lines, preserving trees, authors,
+committers and second parents. Refuses to change a signed commit, write an
+empty message or change the tree. Moves the branch only if HEAD has not
+moved since the check began.
+
+Exit 0: TRAILERS: CLEAN or TRAILERS: STRIPPED <old> -> <new>
+Exit 1: TRAILERS: BLOCKED — <reason> for a refused rewrite. Git failures
+        and unresolvable commits can also exit 1 without a result line.
+Exit 2: Invalid arguments or checkout directory.
+EOF
+}
+
+argument_error() {
+  printf 'trailer-check: %s\n' "$1" >&2
+  exit 2
+}
+
+full_sha() {
+  case "$1" in
+    ''|*[!0123456789abcdef]*) return 1 ;;
+  esac
+  [ "${#1}" -eq 40 ] || [ "${#1}" -eq 64 ]
+}
+
+case "$1" in
+  --help|-h) [ "$#" -eq 1 ] && { usage; exit 0; } ;;
+esac
+
+_REPO=
+_SINCE=
+_BASE=
+while [ "$#" -gt 0 ]; do
+  case "${2-}" in
+    ''|--*|-h) argument_error "$1 requires a value" ;;
+  esac
+  case "$1" in
+    --repo)
+      [ -z "$_REPO" ] || argument_error "repeated argument: $1"
+      _REPO=$2
+      ;;
+    --since)
+      [ -z "$_SINCE" ] || argument_error "repeated argument: $1"
+      _SINCE=$2
+      ;;
+    --base)
+      [ -z "$_BASE" ] || argument_error "repeated argument: $1"
+      _BASE=$2
+      ;;
+    *) argument_error "unknown argument: $1" ;;
+  esac
+  shift 2
+done
+
+[ -n "$_REPO" ] || argument_error "--repo is required"
+full_sha "$_SINCE" || argument_error "--since requires a full lowercase commit SHA"
+full_sha "$_BASE" || argument_error "--base requires a full lowercase commit SHA"
+[ "$_REPO" != - ] || _REPO=./-
+[ -d "$_REPO" ] && CDPATH= cd -- "$_REPO" >/dev/null 2>&1 ||
+  argument_error "cannot enter checkout directory: $_REPO"
+
+_BASE=$(git rev-parse --verify "$_BASE^{commit}") || exit 1
+_HEAD=$(git rev-parse --verify HEAD) || exit 1
+_BRANCH=$(git symbolic-ref --quiet --short HEAD) || { echo "TRAILERS: BLOCKED — detached HEAD"; exit 1; }
+git merge-base --is-ancestor "$_SINCE" "$_HEAD" || { echo "TRAILERS: BLOCKED — HEAD does not descend from $_SINCE"; exit 1; }
+_COMMITS=$(git rev-list --reverse --first-parent "$_SINCE..$_HEAD") || exit 1
+if [ -n "$_COMMITS" ]; then
+  _FIRST=$(printf '%s\n' "$_COMMITS" | sed -n '1p')
+  [ "$(git rev-parse --verify "$_FIRST^1")" = "$_SINCE" ] || { echo "TRAILERS: BLOCKED — starting point is not on the first-parent chain"; exit 1; }
+fi
+_BAD=$(git log --no-show-signature --first-parent --format=%H --regexp-ignore-case --grep='^co-authored-by:' "$_SINCE..$_HEAD" "^$_BASE") || exit 1
+if [ -z "$_BAD" ]; then echo "TRAILERS: CLEAN"; exit 0; fi
+_TIP=$_SINCE
+for _C in $(printf '%s\n' "$_COMMITS"); do
+  git merge-base --is-ancestor "$_C" "$_BASE"
+  _ANCESTOR=$?
+  if [ "$_ANCESTOR" -eq 0 ]; then _TIP=$_C; continue; fi
+  [ "$_ANCESTOR" -eq 1 ] || exit 1
+  _OLD=$(git rev-parse --verify "$_C^1") || exit 1
+  _NEW=$(git cat-file commit "$_C" |
+    awk -v op="parent $_OLD" -v np="parent $_TIP" '
+      BEGIN { h = 1 }
+      h {
+        if (!d && $0 == op) { $0 = np; d = 1 }
+        print
+        if ($0 == "") h = 0
+        next
+      }
+      tolower($0) ~ /^co-authored-by:/ { next }
+      { l[++n] = $0 }
+      END {
+        while (n > 0 && l[n] == "") n--
+        for (i = 1; i <= n; i++) print l[i]
+      }
+    ' | git hash-object -t commit -w --stdin) || exit 1
+  if [ "$_NEW" != "$_C" ] && git cat-file commit "$_C" | sed '/^$/q' | grep -q '^gpgsig'; then
+    echo "TRAILERS: BLOCKED — $_C is signed; a rewrite would invalidate its signature"
+    exit 1
+  fi
+  [ -n "$(git log -1 --no-show-signature --format=%s "$_NEW")" ] || { echo "TRAILERS: BLOCKED — $_C would have an empty message"; exit 1; }
+  _TIP=$_NEW
+done
+[ "$(git rev-parse "$_TIP^{tree}")" = "$(git rev-parse "$_HEAD^{tree}")" ] || { echo "TRAILERS: BLOCKED — the rewrite changed the tree"; exit 1; }
+git update-ref -m "ship-and-land: drop co-author trailers" "refs/heads/$_BRANCH" "$_TIP" "$_HEAD" || { echo "TRAILERS: BLOCKED — $_BRANCH moved during the check"; exit 1; }
+echo "TRAILERS: STRIPPED $_HEAD -> $_TIP"

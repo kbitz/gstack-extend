@@ -1,0 +1,92 @@
+#!/bin/sh
+
+usage() {
+  cat <<'EOF'
+Usage: deploy-config --doc FILE [--alt FILE]
+       deploy-config --help | -h
+
+Reads --doc when it is a regular file (following symlinks). Otherwise
+reads --alt when it is a regular file.
+
+Prints NO_DEPLOY for an active "## Deploy Configuration" heading
+(optionally suffixed with " (configured by /setup-deploy)") with a
+Platform field and every deploy field value exactly none after trimming,
+ignoring case. Merge method, Project type and Pre-merge are exempt.
+Fenced examples are ignored. Missing files, section or Platform, empty
+values and any other deploy value yield NOT_NO_DEPLOY.
+
+Exit 0: One classification token on stdout.
+Exit 1: The selected file could not be read or classified.
+Exit 2: Invalid arguments.
+EOF
+}
+
+argument_error() {
+  printf 'deploy-config: %s\n' "$1" >&2
+  exit 2
+}
+
+case "$1" in
+  --help|-h) [ "$#" -eq 1 ] && { usage; exit 0; } ;;
+esac
+
+doc=
+alt=
+while [ "$#" -gt 0 ]; do
+  case "${2-}" in
+    ''|--*|-h) argument_error "$1 requires a value" ;;
+  esac
+  case "$1" in
+    --doc)
+      [ -z "$doc" ] || argument_error "repeated argument: $1"
+      doc=$2
+      ;;
+    --alt)
+      [ -z "$alt" ] || argument_error "repeated argument: $1"
+      alt=$2
+      ;;
+    *) argument_error "unknown argument: $1" ;;
+  esac
+  shift 2
+done
+
+[ -n "$doc" ] || argument_error "--doc is required"
+[ -f "$doc" ] || doc=$alt
+if [ ! -f "$doc" ]; then
+  printf '%s\n' NOT_NO_DEPLOY
+  exit 0
+fi
+
+# Hold back the token until both opening the file and running awk succeed.
+if result=$(awk '
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    {
+      line = trim($0)
+      if (match(line, /^(```+|~~~+)/)) {
+        delimiter = substr(line, 1, RLENGTH)
+        if (!fence) { fence = substr(delimiter, 1, 1); fence_len = length(delimiter) }
+        else if (substr(delimiter, 1, 1) == fence && length(delimiter) >= fence_len && trim(substr(line, RLENGTH + 1)) == "") fence = ""
+        next
+      }
+      if (fence) next
+      if ($0 ~ /^## Deploy Configuration([ \t]*$| \(configured by \/setup-deploy\)[ \t]*$)/) { insec = 1; seen = 1; next }
+      if ($0 ~ /^##? /) insec = 0
+      if (!insec) next
+      sub(/^- /, "", line)
+      i = index(line, ":")
+      if (i == 0) next
+      key = trim(substr(line, 1, i - 1))
+      gsub(/\*/, "", key)
+      lk = tolower(trim(key))
+      if (lk == "") next
+      if (lk == "merge method" || lk == "project type" || lk == "pre-merge") next
+      if (lk == "platform") pseen = 1
+      if (tolower(trim(substr(line, i + 1))) != "none") fail = 1
+    }
+    END { print (seen && pseen && !fail) ? "NO_DEPLOY" : "NOT_NO_DEPLOY" }
+' 2>/dev/null < "$doc"); then
+  printf '%s\n' "$result"
+else
+  printf 'deploy-config: cannot read or classify %s\n' "$doc" >&2
+  exit 1
+fi

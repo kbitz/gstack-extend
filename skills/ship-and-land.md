@@ -692,21 +692,18 @@ ordinary test invalidation (including docs/TODO inputs consumed by the lane).
 Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-greptile-feedback --expect 9601ac9450b020a0` before checking automatic review settings for each push when Greptile applies.
 
 Drop the `Co-Authored-By` line from ship's commit template. Some hosts' commit
-wrappers append a trailer anyway; Cursor adds `Co-authored-by: Cursor`, even on
-`--amend`. Run this check after each ship step that commits and before every
-push. Set `_SINCE` to local HEAD as bound in Step 1, then to each tip this
-invocation pushes, so the check covers only commits this invocation created;
-set `_BASE` to the fetched base tip. Exclude published base ancestry even when
-base integration fast-forwards, and require a first-parent starting point.
-It re-hashes
-those unpushed commits without co-author lines, keeping each tree, author,
-committer and second parent, and moves the branch only if HEAD has not moved
-since the check began:
+wrappers append a trailer anyway, even on `--amend`.
+Run this check after each ship step that commits and before every push.
+Pass local HEAD as bound in Step 1 as `--since`, then each tip this invocation
+pushes, so the check covers only commits this invocation created;
+pass the fetched base tip as `--base`.
 
-Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-trailer-check --expect e3dbbd2ae086513e` before stripping or verifying co-author trailers after each ship commit and before every push.
+Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-trailer-check --expect 1cbc786b3dfe559d` before stripping or verifying co-author trailers after each ship commit and before every push.
 
-`BLOCKED` stops the push. Report it with the named commit; never rewrite
-pushed history or invalidate a signature to clear it.
+`BLOCKED` stops the push, and so does a missing helper or any result other than
+`CLEAN` or `STRIPPED`. Require exit 0 to proceed. Report a block with the named
+commit when available; never rewrite pushed history or invalidate a signature
+to clear it.
 
 Before leaving ship, re-fetch and reconcile head, base, new feedback and local
 state. A retargeted base branch, or a base advance that makes the PR conflict,
@@ -838,13 +835,15 @@ before any merge, so nothing can merge or deploy on an unconfirmed setup.
 
 On `FIRST_RUN` or `CONFIG_CHANGED`, record `first-run setup unconfirmed (<token>): the landing run confirms it` without writing the fingerprint, then continue to the merge gate. No token, or the detection itself failed: unknown state, not `FIRST_RUN`. Stop with that blocker. Never guess a token or read a broken check as unconfirmed setup.
 
-Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-land-adapters --expect 33022b41ebf41eab` before running Step 1.5 read-only detection when stopping at the merge gate (`--no-land` or direct stop request).
+Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-land-adapters --expect ab5560d7ff260714` before running Step 1.5 read-only detection when stopping at the merge gate (`--no-land` or direct stop request).
 
 ### Projects with no deploy target
 
 Whenever gathering deployment facts, classify the bound checkout's
 `## Deploy Configuration` with the read-only check in the reference below.
-`NOT_NO_DEPLOY` keeps land's installed procedure. `NO_DEPLOY` records the
+`NOT_NO_DEPLOY` keeps land's installed procedure.
+A missing helper, a failed run or any other output counts as `NOT_NO_DEPLOY`.
+`NO_DEPLOY` records the
 user's explicit confirmation of no deploy target. When current deployment
 facts support it and the caller provided no verification URL,
 record the no-deploy target before approval. Omit the promise of a later production URL
@@ -856,7 +855,7 @@ no observed or expected deployment and no explicit verification URL, skip the
 production-route question, staging offer, deploy wait and canary. Finish with
 `MERGED — NO DEPLOY NEEDED` (`NOT_NEEDED`) as a verified no-deploy outcome.
 
-Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-land-adapters --expect 33022b41ebf41eab` before classifying `## Deploy Configuration` or applying the `NO_DEPLOY` landing adapter.
+Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-land-adapters --expect ab5560d7ff260714` before classifying `## Deploy Configuration` or applying the `NO_DEPLOY` landing adapter.
 
 On every path, when land reaches its readiness report and merge-approval gate,
 record the measured wall time from invocation start in the PR's `Ship and land`
@@ -877,7 +876,7 @@ plain text, not AskUserQuestion: its answer belongs to the next run.
 
 With a blocker, name each blocker and its repair instead of offering to land. A merge-gate stop that names blockers prints `status: blocked` and `next: none` on the stage line.
 
-Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-land-adapters --expect 33022b41ebf41eab` before printing the merge-gate stop decision when stopping at the merge gate on caller request.
+Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-land-adapters --expect ab5560d7ff260714` before printing the merge-gate stop decision when stopping at the merge gate on caller request.
 
 For example, for a head with no CI:
 
