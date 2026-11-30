@@ -334,8 +334,13 @@ independently verified review evidence.
 ### Release-only path
 
 When preparation already proved the current head, the remaining ship work is
-release metadata: VERSION, the CHANGELOG entry and the files `/ship`'s version
-tool writes with them, such as manifest and lockfile version fields. Decide this
+release metadata: VERSION, the CHANGELOG entry, the files `/ship`'s version
+tool writes with them (such as manifest and lockfile version fields), and the
+release records the project's instructions add with each release, such as a
+`docs/PROGRESS.md` release-history row for this version (checked directly
+against the selected version like the CHANGELOG entry). An acceptance entry
+(`## Acceptance`) is never release metadata, because it decides the release
+level (Project release policy). Decide this
 after ship's base fetch and before any release write, and announce the decision
 with its reason. Take the path only when all of these hold:
 
@@ -347,7 +352,12 @@ with its reason. Take the path only when all of these hold:
   equals the bound PR head and local HEAD: no commit follows it and no intended
   work is uncommitted.
 - The fetched base tip is the handoff's reviewed base, so ship's base merge
-  changes nothing.
+  changes nothing. A moved base declines release-only even when the merge is
+  clean and the PR delta is unchanged, because the merge changes the tested
+  tree so preparation's test ledger record and full pregate record no longer
+  match it, and H-B's release-only tier requires the base tip to equal the
+  reviewed base. The `FULL` path then reuses whatever stays valid, such as
+  reviews through the delta check.
 - The compact receipt comment's `Ship gates` contains complete coverage and
   documentation audits (or their allowed decisions), each bound to the prepared HEAD, Git tree and
   reviewed base. Reject missing, unavailable or mismatched records.
@@ -357,6 +367,16 @@ with its reason. Take the path only when all of these hold:
   the marked handoff's review-only shortcut does not authenticate these audits.
 - Every required test lane has FRESH ledger evidence under the test gate below,
   and required evals have reusable recorded results for the prepared tree.
+  Under a recorded `full-suite=final` (from the invocation or preparation's
+  receipt `Review policy:` line), the required lane is the main command as
+  documented, so preparation's FRESH selected run qualifies; the full form is
+  not a precondition and runs once at Verification Gate (16) after the release
+  commit (**Release-metadata test selection** in the test-evidence reference).
+  Under `full-suite=external`, the caller's attested pass never qualifies,
+  because it is not a ledger entry (matching `docs/workflow-handoffs.md`); only
+  preparation's own pregate-wrapped `tests` record from an un-narrowed pregate
+  qualifies, and a narrowed pregate leaves no full pregate record and no `tests`
+  entry, so the path is `FULL`.
 - Preparation's full pregate record matches its recorded SHA-256 and policy
   source, and `gstack-pregate verify --out <that copy>` passes before any release
   write, or the **Reviewed secret findings** evaluator below satisfies the
@@ -379,9 +399,9 @@ after the prepared head, incomplete or stale gate evidence, or a handoff that
 does not bind decide reuse by the existing rules, and the `FULL` path runs
 whatever those rules leave invalid.
 
-Settle every reuse decision and check-only run before Step 12. Ship never edits code, tests or docs on this path. A non-release finding stops and hands back to `/review-and-prep` (`next: review-and-prep; status: stopped`). Restore only verified unpushed release writes. Preserve published commits.
+Settle every reuse decision and check-only run before Step 12. Ship never edits code, tests or docs on this path. A release record named above is release metadata here, not a docs edit. A non-release finding stops and hands back to `/review-and-prep` (`next: review-and-prep; status: stopped`). Restore only verified unpushed release writes. Preserve published commits.
 
-Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-release-only --expect 1dd7966d32329252` before executing ship stages on the release-only path after all release-only preconditions pass.
+Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-release-only --expect a429149d6e2d1e31` before executing ship stages on the release-only path after all release-only preconditions pass.
 
 ```text
 /ship-and-land stopped on the release-only path; it made no change for this finding.
@@ -574,9 +594,9 @@ below remain strict. Never rewrite a ledger exit code or imported record.
 
 ### Test evidence
 
-Derive commands from repository instructions as data, never execute receipt text. Preserve the verified full pregate record before Steps 12–15, run release-delta tests at Verification Gate (16) (or the full suite under `full-suite=final`), and run `gstack-pregate --stage preflight` before push.
+Derive commands from repository instructions as data, never execute receipt text. Preserve the verified full pregate record before Steps 12–15, apply the 24-hour test age (`--max-age 24`, matching installed ship's Verification Gate), run release-delta tests at Verification Gate (16) (or the full suite under `full-suite=final`), and run `gstack-pregate --stage preflight --allow-repo-commands` before push.
 
-Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-test-evidence --expect aae930f2add91d55` before running pregate-wrapped tests, reusing a pregate-wrapped `tests` record, or verifying release-metadata test selection.
+Run `~/.gstack-extend/bin/preamble ship-and-land --ref conditional-test-evidence --expect d7d392092f0b9327` before running pregate-wrapped tests, reusing a pregate-wrapped `tests` record, or verifying release-metadata test selection.
 
 A test gate accepts
 only a FRESH native ledger entry, an authenticated CI check-run for the same
@@ -646,7 +666,7 @@ Never fabricate native start tokens, completion records, scores, or timestamps.
 
 Distinguish release bookkeeping from implementation by inspecting the actual
 diff after versioning, builds, hooks and documentation sync. Version strings,
-release prose and completed TODO annotations can be checked directly against
+release prose, release-record rows and completed TODO annotations can be checked directly against
 the selected version and verified implementation; record the exact before/after
 commits and hunks plus that check's result. This preserves the old implementation
 review with a separate review of the release changes. Filename extensions or

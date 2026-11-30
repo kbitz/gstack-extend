@@ -300,6 +300,69 @@ function checkLegacyPathRuleLock({ ship }: Documents): string[] {
     ? [] : ['state the legacy receipt path rule at most once'];
 }
 
+function checkReleaseOnlyFinishLock(docs: Documents): string[] {
+  const ref = docs['conditional-release-only']!;
+  const violations = missingTokens(ref, [
+    'Do not call `gstack-ship-release finish` on this path',
+    '`--max-age 24`',
+    'Never fall back to a full pregate run on this path',
+    '`gstack-ship-receipt write` without its `--pregate` argument pair',
+  ]);
+  if (ref.replace(/\s+/g, ' ').includes('In stage 4, pass `--allow-paths`')) {
+    violations.push('conditional-release-only: stale stage-4 --allow-paths instruction remains');
+  }
+  return violations;
+}
+
+function checkFullSuitePolicyLock(docs: Documents): string[] {
+  const section = skillSection(docs.ship, '### Release-only path');
+  return [
+    ...missingTokens(section, ['full-suite=final', 'full-suite=external', 'attested pass never']),
+    ...missingTokens(docs.handoffs, ["An attested pass never satisfies `/ship-and-land`'s test gate"]),
+    ...missingTokens(docs['conditional-test-evidence']!, ['The release-only path still applies']),
+  ];
+}
+
+function checkMovedBaseLock(docs: Documents): string[] {
+  const section = skillSection(docs.ship, '### Release-only path');
+  const mergeRow = docs['conditional-release-only']!.split('\n')
+    .find((line) => line.startsWith('| Merge base (3) |')) ?? '';
+  return [
+    ...missingTokens(section, ['A moved base declines release-only']),
+    ...missingTokens(docs.handoffs, ['additionally needs the fetched base tip to equal the reviewed base']),
+    ...missingTokens(mergeRow, ['Must be a no-op']),
+  ];
+}
+
+function checkReleaseRecordsLock({ ship }: Documents): string[] {
+  const section = skillSection(ship, '### Release-only path');
+  return missingTokens(section, [
+    'docs/PROGRESS.md',
+    '`## Acceptance`',
+    'is never release metadata',
+  ]);
+}
+
+function checkTestAgeLock(docs: Documents): string[] {
+  const ref = docs['conditional-test-evidence']!;
+  const violations = [
+    ...missingTokens(ref, ['24-hour test age', '--max-age 24']),
+    ...missingTokens(skillSection(docs.ship, '### Test evidence'), ['--max-age 24']),
+  ];
+  if (ref.replace(/\s+/g, ' ').includes('permitted age under **Independently verified reuse**')) {
+    violations.push('conditional-test-evidence: still points test age at Independently verified reuse');
+  }
+  return violations;
+}
+
+function checkPreflightSpellingLock(docs: Documents): string[] {
+  const bare = /gstack-pregate --stage preflight(?! --allow-repo-commands\b)/;
+  return ['ship', ...Object.keys(references)].flatMap((name) => {
+    const normalized = docs[name]!.replace(/\s+/g, ' ');
+    return bare.test(normalized) ? [`${name}: gstack-pregate --stage preflight missing --allow-repo-commands`] : [];
+  });
+}
+
 function replaceIn(name: string, before: string, after: string) {
   return (docs: Documents): Documents => ({ ...docs, [name]: docs[name]!.replace(before, after) });
 }
@@ -347,6 +410,18 @@ const MUTATION_ROWS: { name: string; lock: Lock; mutate: (docs: Documents) => Do
   { name: 'duplicated Greptile gate', lock: checkCoreOwnsGatesLock, mutate: appendTo('conditional-greptile-feedback', '\nNever make a ready PR draft.') },
   { name: 'duplicated release-only gate', lock: checkCoreOwnsGatesLock, mutate: appendTo('conditional-release-only', '\nShip never edits code, tests or docs on this path.') },
   { name: 'duplicated legacy path rule', lock: checkLegacyPathRuleLock, mutate: appendTo('ship', '\nA receipt with a legacy `~/` or absolute path reads as today.') },
+  { name: 'release-only calls finish', lock: checkReleaseOnlyFinishLock, mutate: replaceIn('conditional-release-only', 'Do not call `gstack-ship-release finish` on this path', 'Call `gstack-ship-release finish` on this path') },
+  { name: 'release-only restores stale stage-4 --allow-paths', lock: checkReleaseOnlyFinishLock, mutate: appendTo('conditional-release-only', '\nIn stage 4, pass `--allow-paths` naming release files.') },
+  { name: 'release-only drops --max-age 24', lock: checkReleaseOnlyFinishLock, mutate: replaceAllIn('conditional-release-only', '`--max-age 24`', 'the permitted age') },
+  { name: 'release-only drops receipt --pregate omission rule', lock: checkReleaseOnlyFinishLock, mutate: replaceIn('conditional-release-only', '`gstack-ship-receipt write` without its `--pregate` argument', '`gstack-ship-receipt write` with its `--pregate` argument') },
+  { name: 'full-suite=external dropped from release-only core', lock: checkFullSuitePolicyLock, mutate: replaceAllIn('ship', 'full-suite=external', 'full-suite=omitted') },
+  { name: 'attested pass allowed on release-only path', lock: checkFullSuitePolicyLock, mutate: replaceIn('ship', 'attested pass never', 'attested pass may') },
+  { name: 'test-evidence reference drops release-only under full-suite=final', lock: checkFullSuitePolicyLock, mutate: replaceIn('conditional-test-evidence', 'release-only path still applies', 'release-only path no longer applies') },
+  { name: 'moved base keeps release-only', lock: checkMovedBaseLock, mutate: replaceIn('ship', 'A moved base declines release-only', 'A moved base keeps release-only') },
+  { name: 'release records drop docs/PROGRESS.md', lock: checkReleaseRecordsLock, mutate: replaceIn('ship', '`docs/PROGRESS.md` release-history row', 'release-history row') },
+  { name: 'acceptance exclusion flipped', lock: checkReleaseRecordsLock, mutate: replaceIn('ship', 'is never release metadata', 'is release metadata') },
+  { name: 'test age restores Independently verified reuse pointer', lock: checkTestAgeLock, mutate: replaceIn('conditional-test-evidence', 'the 24-hour test age (`--max-age 24`) under **Test evidence** in the core (plus', 'the installed permitted age under **Independently verified reuse** in the core (plus') },
+  { name: 'preflight spelling drops --allow-repo-commands', lock: checkPreflightSpellingLock, mutate: replaceIn('ship', 'gstack-pregate --stage preflight --allow-repo-commands', 'gstack-pregate --stage preflight') },
 ];
 
 describe('ship-and-land kept contract locks fail on mutation', () => {
