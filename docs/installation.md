@@ -864,6 +864,15 @@ running before removing the empty `~/.gstack-extend/bin/.setup.lock` directory.
 
 Skills fetch conditional instructions from `skills/references/<skill>/<file>.md` in the verified checkout through `~/.gstack-extend/bin/preamble <skill> --ref <file> --expect <digest>`. Pass the file stem without `.md`. A required read failure stops the skill at that step and preserves existing holds. After fixing the cause, resume the existing work. If an optional metrics read fails in `/review-and-prep` or `/ship-and-land`, the skill reports the error, records `capture=partial (reference-unavailable)`, and continues the workflow.
 
+The preamble checks the live reference first, then searches up to 200 commits
+that touch that path across the checkout's local Git refs, newest first. It
+returns the first readable regular file with the expected digest. This lets a
+running stage use its original reference after an upgrade changes or removes
+it. Recovery depends on history already present in the checkout. A shallow
+clone may lack the needed commit, and a non-Git install has no history to
+search. When recovery ends in `SKILL_REFERENCE_STALE`, stderr reports whether
+the history search ran or failed and how many commits it examined.
+
 If the shared upgrade flow fails to load, the skill reports the error and
 continues without upgrading. Run `/gstack-extend-upgrade` after fixing the
 reported cause, or run `"<root>/bin/update-run" "<root>"` with the verified
@@ -875,7 +884,7 @@ checkout path to upgrade directly.
 | `SKILL_REFERENCE_MISSING` (`cause: absent`) on a linked worktree | The verified root is a linked worktree (`bin/update-run` refuses linked worktrees) | Run `setup --host auto` from your stable gstack-extend checkout |
 | `SKILL_REFERENCE_MISSING` (`cause: unreadable`) | The reference could not be read or its bytes could not be verified | Follow the fix in the error line. Check the file, temporary directory, or digest utility it names. |
 | `SKILL_REFERENCE_MISSING` (`cause: no-root`) | No verified gstack-extend checkout was found under `~/.claude` or `~/.codex` | Run `setup --host auto` from your gstack-extend checkout (see Installation) |
-| `SKILL_REFERENCE_STALE` (`cause: digest-mismatch`) | The loaded skill copy and the checkout's reference file are different versions (for example, after a manual `git pull` without rerunning `setup`, or after a mid-run upgrade) | Restart `/<skill>` so the loaded copy matches the checkout; if it still differs, run `"<root>/setup" --host auto` from the checkout this host should use |
+| `SKILL_REFERENCE_STALE` (`cause: digest-mismatch`) | The live reference differs from the loaded skill's digest, and local history could not supply a match | Restart `/<skill>` so the loaded copy matches the checkout. If it still differs, run `"<root>/setup" --host auto` from the checkout this host should use. |
 | `SKILL_REFERENCE_USAGE` (`cause: usage`) | Bad arguments passed to `preamble ... --ref` (exit 2) | Re-run the exact command from the skill's read instruction (`preamble <skill> --ref <file> --expect <digest> [--lines <a>-<b>]`) |
 | `PREAMBLE_USAGE` (exit 2) on `--ref` | The shared `~/.gstack-extend/bin/preamble` predates `--ref` support | Run `./setup --host auto` from your updated gstack-extend checkout |
 | `SKILL_REFERENCE_INCOMPLETE` | The skill still could not verify the full reference after retrying in chunks | Report the step, reference, harness and version before resuming |

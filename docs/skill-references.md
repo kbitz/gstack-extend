@@ -27,6 +27,14 @@ gstack-extend checkout rather than beside each host's installed `SKILL.md`:
   checkout can never silently drift apart, and prints numbered lines with a
   `REFERENCE_END` trailer for truncation detection.
 
+The preamble checks the live file first. If it cannot serve the expected
+digest there, it searches the newest 200 commits that touch the reference
+path across the verified checkout's local Git refs, newest first. It serves
+the first readable regular file with the expected digest, including a
+reference an upgrade removed. A shallow clone can recover only the history
+it already has. If no match is available, follow the error's recovery steps
+in the installation guide.
+
 ## What stays in the core vs. what moves to a reference
 
 ### Always stays in the core (`skills/<skill>.md`)
