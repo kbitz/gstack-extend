@@ -10141,6 +10141,14 @@ describe('review-state merge-check', () => {
     });
     expect(existsSync(join(zero.dir, 'before.diff.out'))).toBe(false);
 
+    const prBaseError = attempt(merge);
+    expect(run(merge, prBaseError.args, (args, opts) => args[0] === 'merge-base' && args.at(-1) === merge.head
+      ? gitOutput('', 1, 'merge-base diagnostic\n') : real(args, opts))).toMatchObject({
+      ...failed('pr-merge-base exit 1'), stderr_file: 'pr-merge-base.err',
+    });
+    expect(readFileSync(join(prBaseError.dir, 'pr-merge-base.err'), 'utf8')).toBe('merge-base diagnostic\n');
+    expect(existsSync(join(prBaseError.dir, 'base-paths.out'))).toBe(false);
+
     const paths = attempt(merge);
     expect(run(merge, paths.args, (args, opts) => args.includes('--name-only') && args.at(-1) === merge.merge
       ? gitOutput('different-path\0') : real(args, opts))).toMatchObject({ ...changed, detail: 'paths' });

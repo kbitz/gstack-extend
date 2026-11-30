@@ -1032,6 +1032,8 @@ const MERGE_CHECK_OUTCOME_RULES = {
   'shell and timeout': "Run the reuse reference's fence as one POSIX `sh` command from the checkout with at least 300 seconds allowed.",
   qualifying: 'A named-risk merge is a qualifying base merge for this group and Readiness.',
   'no product spec': MERGE_CHECK_NO_SPEC,
+  'literal shell words': "Render every supplied variable value and hit path as one single-quoted POSIX shell word, encoding each embedded apostrophe as `'\\''`.",
+  'current attempt directory': 'Read evidence only from the directory printed by this attempt on stdout.',
   'guarantee scope': MERGE_CHECK_GUARANTEE,
   verdict: MERGE_CHECK_VERDICT,
   'acceptance evidence': MERGE_CHECK_EVIDENCE,
@@ -2962,6 +2964,7 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
         const opts = lateMerge(cwd, () => {
           put(cwd, 'docs/a.md', 'Describes src/base.ts.\n');
           put(cwd, 'docs/b.md', 'Also describes src/base.ts.\n');
+          put(cwd, "docs/owner's guide.md", 'Describes src/base.ts.\n');
         }, () => put(cwd, 'src/base.ts', 'export const base = 2;\n'));
         const [fence, ...extras] = extractFences(REF_POST_AUDIT_REUSE);
         expect(fence?.lang).toBe('sh');
@@ -2979,7 +2982,7 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
           merge: opts.merge,
           product_spec: '',
         };
-        const run = (vars = env) => spawnSync(shell, ['-c', fence!.body], {
+        const run = (vars = env, body = fence!.body) => spawnSync(shell, ['-c', body], {
           cwd, env: vars, encoding: 'utf8', timeout: 15_000,
         });
         const artifact = (n: number, file: string) =>
@@ -2990,6 +2993,7 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
         for (const n of [1, 2]) {
           const call = run();
           expect(call.status, call.stderr).toBe(0);
+          expect(call.stdout).toBe(join(evidence_parent, `named-risk-${opts.merge.slice(0, 12)}-${n}`) + '\n');
           expect(artifact(n, 'inputs.txt')).toBe(
             `trigger=pre-attempt\naudit=audit-1\nhead=${env.head}\nbase-tip=${opts.baseTip}\nmerge=${opts.merge}\n`,
           );
@@ -3010,6 +3014,17 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
           );
         }
 
+        const quoted = fence!.body.replace("'docs/a.md' 'docs/b.md'", "'docs/owner'\\''s guide.md'");
+        expect(run(env, quoted).status).toBe(0);
+        expect(artifact(3, 'forward.nul')).toBe("docs/owner's guide.md\0");
+        expect(JSON.parse(artifact(3, 'merge-check.out'))).toMatchObject({
+          result: 'named-risk', forward: ["docs/owner's guide.md"],
+        });
+
+        const incomplete = run({ ...env, audit: '' });
+        expect(incomplete.status).not.toBe(0);
+        expect(incomplete.stdout).toBe('');
+
         // A substitute launcher records any call. A missing parent must refuse before it runs.
         const fakeRoot = mkdtempSync(join(tmp, 'merge-check-launcher-'));
         mkdirSync(join(fakeRoot, 'bin'));
@@ -3021,7 +3036,7 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
         expect(refusal.status).toBe(1);
         expect(refusal.stderr).toContain('merge-check evidence missing');
         expect(readdirSync(fakeRoot)).toEqual(['bin']);
-        expect(readdirSync(evidence_parent)).toHaveLength(2);
+        expect(readdirSync(evidence_parent)).toHaveLength(3);
       },
     );
 

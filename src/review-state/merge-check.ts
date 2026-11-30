@@ -26,7 +26,7 @@ export const mergeCheckFailureContexts = [
   '<capture> write-failed',
   'forward|reverse missing|unreadable|malformed|outside-list',
   'guard no-failed-leg',
-  'before.diff|after.diff|git-version unparsable',
+  'base-paths|pr-paths|before.diff|after.diff|merge-local-paths|git-version unparsable',
 ];
 export const mergeCheckExample = MERGE_CHECK_USAGE
   .replace(/SHA/g, '0123456789abcdef0123456789abcdef01234567')
@@ -361,7 +361,7 @@ export function runMergeCheck(argv: string[], options: { cwd: string; env: NodeJ
 
   function paths(name: keyof typeof mergeCheckDiffArgs): string[] {
     const list = nulPaths(diff(name));
-    if (!list) throw new CheckFailure(name, 'unparsable', name + '.err');
+    if (!list) throw new CheckFailure(name, 'unparsable');
     return list;
   }
 
@@ -385,12 +385,12 @@ export function runMergeCheck(argv: string[], options: { cwd: string; env: NodeJ
     const parents = capture('parents', ['rev-parse', merge + '^@']);
     if (parents.status !== 0) throw parents.failure;
     const parentCount = lines(parents.stdout).length;
-    if (parentCount !== 2) throw new CheckFailure('parents', 'count=' + parentCount, 'parents.err');
+    if (parentCount !== 2) throw new CheckFailure('parents', 'count=' + parentCount);
 
     const prBase = capture('pr-merge-base', ['merge-base', '--all', baseTip, head]);
-    if (prBase.status !== 0 && !(prBase.status === 1 && prBase.stdout.length === 0)) throw prBase.failure;
+    if (prBase.status !== 0 && !(prBase.status === 1 && prBase.stdout.length === 0 && prBase.stderr.length === 0)) throw prBase.failure;
     const prBaseCount = lines(prBase.stdout).length;
-    if (prBaseCount !== 1) throw new CheckFailure('pr-merge-base', 'count=' + prBaseCount, 'pr-merge-base.err');
+    if (prBaseCount !== 1) throw new CheckFailure('pr-merge-base', 'count=' + prBaseCount);
 
     const basePaths = paths('base-paths');
     const prPaths = paths('pr-paths');
@@ -419,7 +419,7 @@ export function runMergeCheck(argv: string[], options: { cwd: string; env: NodeJ
       if (patch.status !== 0) {
         const version = checked('git-version', ['--version']).toString('utf8').trim();
         const match = /^git version (\d+)\.(\d+)(?:[.a-zA-Z0-9()+ _-]*)$/.exec(version);
-        if (!match) throw new CheckFailure('git-version', 'unparsable', 'git-version.err');
+        if (!match) throw new CheckFailure('git-version', 'unparsable');
         const major = Number(match[1]);
         const minor = Number(match[2]);
         if (major < 2 || (major === 2 && minor < 39)) return decline(version + ' (needs Git 2.39+)', 'patch-id');
@@ -432,13 +432,13 @@ export function runMergeCheck(argv: string[], options: { cwd: string; env: NodeJ
     }
 
     const normalized = compareNormalizedDiffs(before, after);
-    if ('side' in normalized) throw new CheckFailure(normalized.side + '.diff', 'unparsable', normalized.side + '.diff.err', normalized.detail);
+    if ('side' in normalized) throw new CheckFailure(normalized.side + '.diff', 'unparsable', undefined, normalized.detail);
     if (!normalized.equal) return decline('pr-delta-changed', 'normalized-diff');
 
     const local = diff('merge-local-paths', mb);
     if (!local.equals(diff('merge-result-paths'))) return decline('pr-delta-changed', 'paths');
     const localPaths = nulPaths(local);
-    if (!localPaths) throw new CheckFailure('merge-local-paths', 'unparsable', 'merge-local-paths.err');
+    if (!localPaths) throw new CheckFailure('merge-local-paths', 'unparsable');
     const specBytes = productSpec === undefined ? undefined : Buffer.from(productSpec).toString('latin1');
     for (const list of [basePaths, prPaths, localPaths]) {
       const spec = list.find((path) => path === specBytes || /^spec(?:\.|$)/i.test(path.slice(path.lastIndexOf('/') + 1)));

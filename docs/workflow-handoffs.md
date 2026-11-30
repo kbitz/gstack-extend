@@ -1296,8 +1296,10 @@ doc-audit-gap: active; reuse=not-applied git-too-old git version 2.35.1 (needs G
 **Mechanical merge named risk.** With active `doc-audit-gap=auto`, a merge
 can carry the accepted audit when only the two-way merge guard fails. It must
 have two parents, a second parent reachable from the fetched base tip, and an
-empty `--remerge-diff`. The parents must share exactly one merge base, as must
-the fetched base tip and PR HEAD. On Git 2.39+, `bin/review-state merge-check`
+empty `--remerge-diff`. The parents must share exactly one merge base. The
+fetched base tip and PR HEAD must also share exactly one merge base. A different
+count for that pair returns `command-failed` with `merge-check pr-merge-base count=<n>`.
+On Git 2.39+, `bin/review-state merge-check`
 compares the PR delta from the parents' merge base to the first parent with
 the delta from the second parent to the merge. Both diffs must be nonempty
 and match after normalization. Their single-line `git patch-id --verbatim`

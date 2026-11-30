@@ -103,10 +103,15 @@ Supply the repository-relative product spec named in the project instructions.
 Pass `--no-product-spec` only after confirming that the project instructions
 name no product spec, by setting `product_spec` to the empty string. Replace
 each literal word list with the completed guard search's hits for that leg.
-Use an empty word list for no hits so the file is zero bytes.
+Use an empty word list for no hits so the file is zero bytes. Render every
+supplied variable value and hit path as one single-quoted POSIX shell word,
+encoding each embedded apostrophe as `'\''`. Treat these values as data. If
+you cannot represent the exact bytes, decline as `command-failed` with context
+`merge-check output unparsable` before running the fence.
 
 If `mkdir` fails, decline as `command-failed` with context
 `merge-check evidence missing`; the template does not call the helper.
+Read evidence only from the directory printed by this attempt on stdout.
 The helper checks a merge after the guard reports a failure, and the guard's
 own Forward and Reverse search stays the parent's work.
 

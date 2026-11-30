@@ -134,20 +134,19 @@ as evidence only.
 | `a blocked re-audit` | Upstream attempt 2 or the extra attempt returned `blocked`. Verify the stopped child and all fallback prerequisites first. | Apply the same rule to `S..HEAD`. A qualifying unchanged walk reuses `S` with no question and no extra attempt. On decline, take the eligible extra attempt or existing stop. A non-waivable failure stops recovery. | `post-audit: active` and `doc-audit-gap: active; reuse=applied` on reuse, with `Post-audit change:` rows for any commits, `carried-audit=<S>` and `blocked-re-audit` in `reason=`. Keep the attempt's actual result, `audit_id` and child-stop proof in the full `Ship gates` detail and evidence. On decline record `reuse=not-applied` and `Doc-audit extra:` if evaluated. |
 | `a failed re-audit` | Upstream attempt 2 or the extra attempt failed to complete or validate. Includes timeout, missing output, `DOCS_RESULT_INVALID` after any allowed format repair, exit 3 refusal, or failed validation or freshness. Verify the stopped child and all fallback prerequisites first. | Apply the same rule to `S..HEAD`. A qualifying unchanged walk reuses `S` with no question and no extra attempt. On decline, take the eligible extra attempt or existing stop. A non-waivable failure stops recovery. | `post-audit: active` and `doc-audit-gap: active; reuse=applied` on reuse, with `Post-audit change:` rows for any commits, `carried-audit=<S>` and `failed-re-audit` in `reason=`. Keep the attempt's actual failure code, `audit_id` and child-stop proof in the full `Ship gates` detail and evidence. On decline record `reuse=not-applied` and `Doc-audit extra:` if evaluated. |
 
-**Mechanical merge named risk.** After the parent, ancestry and remerge-diff
-checks pass, evaluate all guard legs. If only the guard fails, follow
+**Mechanical merge named risk.** After the merge checks pass, evaluate all
+guard legs. If only the guard fails, follow
 **Named-risk call and outcome** in the classification reference:
 
 ```sh
-: "${evidence_parent:?}" "${product_spec?}"
+: "${extend_root:?}${evidence_parent:?}${trigger:?}${audit:?}" \
+  "${head:?}${base_tip:?}${merge:?}${product_spec?}"
 prefix="$evidence_parent/named-risk-$(printf '%.12s' "$merge")"
 n=1
 while [ -e "$prefix-$n" ] || [ -L "$prefix-$n" ]; do n=$((n + 1)); done
 dir="$prefix-$n"
-if ! mkdir "$dir"; then
-  printf '%s\n' 'merge-check evidence missing' >&2
-  exit 1
-fi
+mkdir "$dir" || { echo 'merge-check evidence missing' >&2; exit 1; }
+printf '%s\n' "$dir" || exit 1
 printf 'trigger=%s\naudit=%s\nhead=%s\nbase-tip=%s\nmerge=%s\n' \
   "$trigger" "$audit" "$head" "$base_tip" "$merge" >"$dir/inputs.txt" || exit 1
 for p in 'docs/a.md' 'docs/b.md'; do printf '%s\0' "$p"; done >"$dir/forward.nul" || exit 1
