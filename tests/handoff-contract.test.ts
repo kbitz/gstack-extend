@@ -31,6 +31,7 @@ import { join, resolve } from 'node:path';
 import { RECEIPT_KEYS } from '../src/review-delegate/delegate.ts';
 import { composeGreptileValue, evalGrammar, FIELD_FMT, getActiveBinding, makeCtx, renderBlock, renderComment, renderDelegationPolicyLine, renderDisclosures, renderFinal, renderStageHandoffLine } from '../src/review-state/render.ts';
 import { ENUMS, validateStoredState, type ReviewRunState } from '../src/review-state/state.ts';
+import { spawnSync as spawnWithFileOutput } from './helpers/child-stdio.ts';
 import { GIT_ENV as FIXTURE_GIT_ENV } from './helpers/fixture-repo.ts';
 import { referenceText } from './helpers/skill-protocols.ts';
 
@@ -4138,18 +4139,61 @@ describe('(R) doc-audit-gap=auto', () => {
   });
 
   test('mechanical merge named risk documents the probe, refusal and published receipt fields', () => {
-    const skillPath = join(ROOT, 'skills', 'review-and-prep.md');
-    expect(spawnSync('grep', ['-F', 'Doc-audit named risk:', skillPath]).status).toBe(0);
     const namedRisk = DOC.slice(DOC.indexOf('<a id="doc-audit-named-risk"></a>'), DOC.indexOf('<a id="doc-audit-gap-reasons"></a>'));
-    expect(namedRisk).toContain(`grep -F 'Doc-audit named risk:' "<installed skill dir>/SKILL.md"`);
+    expect(namedRisk).toContain('`bin/review-state merge-check`');
+    expect(squash(namedRisk)).toContain('Any helper failure declines reuse as `command-failed`.');
     expect(namedRisk).toContain('(installation.md#installation)');
+    expect(namedRisk).toContain('(installation.md#skill-references)');
+    expect(squash(namedRisk)).toContain('The core skill\'s `--expect` digest binds the loaded skill to its checkout\'s reuse reference.');
+    expect(squash(namedRisk)).toContain('If the probe does not print `supported`, run `/gstack-extend-upgrade` and rerun `/review-and-prep`.');
     expect(namedRisk).toContain('This probe is informational and adds no gate');
+    expect(namedRisk).toContain('1. Run `bun install --frozen-lockfile`.');
+    expect(squash(namedRisk)).toContain('2. Run `bin/review-state merge-check --help`. The first line starts with `named-risk check for a guard-failed late base merge`.');
+    expect(squash(namedRisk)).toContain('3. Run `bun test --timeout 30000 tests/review-state.test.ts -t merge-check`. The tests should pass.');
     expect(namedRisk).toContain('bun test --timeout 30000 tests/skill-protocols-review-and-prep.test.ts -t E16');
     expect(namedRisk).toMatch(/^doc-audit-gap: active; reuse=not-applied merge-guard-failed .+; named-risk: pr-delta-changed; evidence=\S+\/named-risk-[0-9a-f]{12}-\d+\/inputs\.txt$/m);
+    expect(namedRisk).toContain('doc-audit-gap: active; reuse=not-applied command-failed merge-check before.diff exit 128; evidence=inv-1/named-risk-9f8e7d6c5b4a-1/inputs.txt');
+    const failureRow = DOC.split('\n').find((line) => line.startsWith('| `command-failed` | `doc-audit-gap:'));
+    expect(failureRow).toContain('`merge-check <step> <cause>`');
+    expect(failureRow).toContain('When the helper reports `retry: after-fix`, correct the input and retry once in a fresh evidence directory. Otherwise, decline reuse');
     expect(DOC).toContain('or upgrade Git to 2.39+ when the context names it');
     expect(doc).toContain('Clean and named-risk reuse both record `doc-audit-gap: active; reuse=applied`. Look for a `Doc-audit named risk:` line in the full receipt or the chosen `→ accept a named risk <audit_id>` veto option in H-F.');
     expect(DOC).toContain('| `Doc-audit named risk:` lines | receipt-present |');
     expect(PREP_POLICY_ROWS).toMatch(/\|[^|\n]*`Post-audit change:`[^|\n]*`Doc-audit named risk:`[^|\n]*\|[^|\n]*\| yes \| yes \| yes \|/);
+  });
+
+  test('the named-risk installation probe requires the loaded core digest and helper', () => {
+    const namedRisk = DOC.slice(DOC.indexOf('<a id="doc-audit-named-risk"></a>'), DOC.indexOf('<a id="doc-audit-gap-reasons"></a>'));
+    const probe = /^```sh\n([^\n]+)\n```$/m.exec(namedRisk)?.[1] ?? '';
+    expect(probe).toContain('sha256sum');
+    expect(probe).toContain('shasum -a 256');
+    expect(probe).toContain('"$extend_root/bin/review-state" merge-check --help >/dev/null');
+    const core = read('skills/review-and-prep.md');
+    const stale = core.replace(/(--ref conditional-post-audit-reuse --expect )([0-9a-f])([0-9a-f]{15})/, (_match, flag, first, rest) =>
+      `${flag}${first === '0' ? '1' : '0'}${rest}`,
+    );
+    expect(stale).not.toBe(core);
+
+    const skillDir = mkdtempSync(join(tmpdir(), 'handoff-named-risk-'));
+    try {
+      const skillPath = join(skillDir, 'SKILL.md');
+      const runProbe = (skill: string) => {
+        writeFileSync(skillPath, skill);
+        return spawnWithFileOutput('sh', ['-c', probe], {
+          cwd: ROOT,
+          env: { ...process.env, extend_root: ROOT, skill_dir: skillDir },
+          encoding: 'utf8',
+        });
+      };
+      const matching = runProbe(core);
+      expect(matching.status, matching.stderr).toBe(0);
+      expect(matching.stdout).toBe('supported\n');
+      const mismatching = runProbe(stale);
+      expect(mismatching.status).toBe(1);
+      expect(mismatching.stdout).toBe('');
+    } finally {
+      rmSync(skillDir, { recursive: true, force: true });
+    }
   });
 
   test('the mechanical merge named-risk receipt example matches the producer templates', () => {

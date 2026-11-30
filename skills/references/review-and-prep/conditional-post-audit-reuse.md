@@ -135,21 +135,32 @@ as evidence only.
 | `a failed re-audit` | Upstream attempt 2 or the extra attempt failed to complete or validate. Includes timeout, missing output, `DOCS_RESULT_INVALID` after any allowed format repair, exit 3 refusal, or failed validation or freshness. Verify the stopped child and all fallback prerequisites first. | Apply the same rule to `S..HEAD`. A qualifying unchanged walk reuses `S` with no question and no extra attempt. On decline, take the eligible extra attempt or existing stop. A non-waivable failure stops recovery. | `post-audit: active` and `doc-audit-gap: active; reuse=applied` on reuse, with `Post-audit change:` rows for any commits, `carried-audit=<S>` and `failed-re-audit` in `reason=`. Keep the attempt's actual failure code, `audit_id` and child-stop proof in the full `Ship gates` detail and evidence. On decline record `reuse=not-applied` and `Doc-audit extra:` if evaluated. |
 
 **Mechanical merge named risk.** After the parent, ancestry and remerge-diff
-checks pass, evaluate all guard legs. If only the guard fails:
-1. Require one line `<mb>` from `git merge-base --all <merge>^1 <merge>^2`.
-   Run `GIT_DIFF_OPTS= git -c diff.suppressBlankEmpty=false diff --no-color --binary --unified=3 --inter-hunk-context=0 --diff-algorithm=myers --indent-heuristic --submodule=short --no-renames --no-ext-diff --no-textconv --ignore-submodules=none --no-relative <old> <new>`
-   for `<mb> <merge>^1` and `<merge>^2 <merge>`. Require nonempty diffs,
-   byte-identical single lines from `git patch-id --verbatim`, and byte-identical
-   output with `--name-only -z` on both pairs.
-2. Bar any SPEC (re-audit item 3) across both guard lists and those paths.
+checks pass, evaluate all guard legs. If only the guard fails, follow
+**Named-risk call and outcome** in the classification reference:
 
-A named-risk merge is a qualifying base merge for this group and Readiness.
-A decline keeps `merge-guard-failed`; append the first failed condition:
-`named-risk: merge-bases=<n>` (multiple bases), `named-risk: empty-delta`
-(empty before), `named-risk: pr-delta-changed` (empty after, unequal IDs or paths),
-`named-risk: patch-id-lines=<n>` (nonempty diff), `named-risk: spec-path <path>`,
-or `named-risk: <git --version output> (needs Git 2.39+)` for patch-id failure on
-older Git. Other command failures are `command-failed`.
+```sh
+: "${evidence_parent:?}" "${product_spec?}"
+prefix="$evidence_parent/named-risk-$(printf '%.12s' "$merge")"
+n=1
+while [ -e "$prefix-$n" ] || [ -L "$prefix-$n" ]; do n=$((n + 1)); done
+dir="$prefix-$n"
+if ! mkdir "$dir"; then
+  printf '%s\n' 'merge-check evidence missing' >&2
+  exit 1
+fi
+printf 'trigger=%s\naudit=%s\nhead=%s\nbase-tip=%s\nmerge=%s\n' \
+  "$trigger" "$audit" "$head" "$base_tip" "$merge" >"$dir/inputs.txt" || exit 1
+for p in 'docs/a.md' 'docs/b.md'; do printf '%s\0' "$p"; done >"$dir/forward.nul" || exit 1
+for p in; do printf '%s\0' "$p"; done >"$dir/reverse.nul" || exit 1
+spec=--no-product-spec
+[ -z "$product_spec" ] || spec=--product-spec
+status=0
+"$extend_root/bin/review-state" merge-check --merge "$merge" --base-tip "$base_tip" \
+  --head "$head" --evidence "$dir" "$spec" ${product_spec:+"$product_spec"} \
+  >"$dir/merge-check.out" 2>"$dir/merge-check.err" || status=$?
+printf '%s\n' "$status" >"$dir/merge-check.status" || exit 1
+exit "$status"
+```
 
 Let `S` be the commit representing the accepted audit's content. If the verified
 post-child snapshot has no pending changes, use its HEAD. Otherwise the snapshot

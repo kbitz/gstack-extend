@@ -3,6 +3,7 @@ import { buildHelp, executeBuild, type BuildOverride } from './build.ts';
 import { executeExport, EXPORT_SCHEMA } from './export.ts';
 import { FULL_REVIEW_RECORD_PREFIX, fullReviewRecordHelp, runFullReviewRecord } from './fence.ts';
 import { LANE_MAP_USAGE, laneMapHelp, laneMapSourceHash, parseLaneMapArgs, runLaneMap, type LaneMapArgumentError } from './lane-map.ts';
+import { MERGE_CHECK_USAGE, MergeCheckUsageError, mergeCheckHelp, mergeCheckInternalFix, mergeCheckSourceHash, mergeCheckUsageFix, runMergeCheck } from './merge-check.ts';
 import { executeRender, RENDER_EXAMPLES, RENDER_SCHEMA, RENDER_SHAPES } from './render.ts';
 import { executeShow, SHOW_SCHEMA } from './show.ts';
 import { isObj, REASON_TABLE, REQUEST_EXAMPLES, REQUEST_SHAPES, SCHEMA_VERSION, truncate80, type CommandName } from './state.ts';
@@ -32,9 +33,11 @@ show and export are read-only: no --input, no lock, and no state writes.
 render reads review-run-state.json without locking or modifying it and writes output files in --dir.
 full-review-record prints one FULL_REVIEW_RECORD: line with its own exit codes (full-review-record --help). /review-and-prep calls it when the fence command is available, including when state recording is unavailable.
 
-Stateless utilities (not run-state calls):
+Utilities (not run-state calls):
   ${LANE_MAP_USAGE}
+  ${MERGE_CHECK_USAGE}
   lane-map has its own exit codes (lane-map --help).
+  merge-check has its own exit codes (merge-check --help).
 
 Environment:
   GSTACK_EXTEND_REVIEW_STATE_LOCK_WAIT_MS  Lock wait in ms (integer 0..60000, default 5000)
@@ -104,7 +107,7 @@ function laneMapUsageMessage(error: LaneMapArgumentError): string {
   }
 }
 
-function emitResult(res: StoreResult, io: CliIo, err?: unknown): number {
+function emitResult(res: Omit<StoreResult, 'side_effects'> & { side_effects: StoreResult['side_effects'] | 'unknown' }, io: CliIo, err?: unknown): number {
   const { exitCode, ...envelope } = res;
   io.stdout(`${JSON.stringify(envelope)}\n`);
   const downgrades = res.detail.identity_downgraded;
@@ -133,9 +136,37 @@ function emitResult(res: StoreResult, io: CliIo, err?: unknown): number {
   return exitCode;
 }
 
+function runMergeCheckCommand(argv: string[], io: CliIo, env: NodeJS.ProcessEnv): number {
+  const version = readHelperVersion(io.versionPath);
+  try {
+    io.stderr(`merge-check: source sha256 ${mergeCheckSourceHash()}; helper ${version ?? 'unknown'}\n`);
+    if (argv.length === 1 && (argv[0] === '--help' || argv[0] === '-h')) {
+      io.stdout(mergeCheckHelp());
+      return 0;
+    }
+    const res = runMergeCheck(argv, { cwd: io.cwd, env });
+    io.stdout(`${JSON.stringify(res)}\n`);
+    if (res.result !== 'command-failed') return 0;
+    const inspect = res.stderr_file ? `See ${res.stderr_file} in --evidence. ` : '';
+    const exit128 = res.context.endsWith(' exit 128') ? 'Exit 128 usually means a wrong working directory, an unknown SHA or shallow history. ' : '';
+    const route = res.retry === 'after-fix'
+      ? 'In /review-and-prep, correct the input and retry once in a fresh evidence directory, or decline as command-failed.'
+      : 'In /review-and-prep, decline this merge as command-failed without retrying.';
+    io.stderr(`ERROR MERGE_CHECK_COMMAND_FAILED: ${res.context}\nFIX: ${inspect}${exit128}${route}\n`);
+    return 1;
+  } catch (err) {
+    if (err instanceof MergeCheckUsageError) {
+      return emitResult(makeEnvelope('merge-check', 'usage', { message: err.message }, null, null, mergeCheckUsageFix, version), io);
+    }
+    const res = internalErrorResult('merge-check', err, null, version);
+    return emitResult({ ...res, fix: mergeCheckInternalFix, retry: 'never', side_effects: 'unknown' }, io, err);
+  }
+}
+
 export function main(argv: string[], io: CliIo): number {
   const env = io.env ?? process.env;
   resetValidatedStateDir();
+  if (argv[0] === 'merge-check') return runMergeCheckCommand(argv.slice(1), io, env);
   if (argv[0] === 'full-review-record') {
     const restArgs = argv.slice(1);
     if (restArgs.includes('--help') || restArgs.includes('-h')) {

@@ -94,33 +94,80 @@ Write these lines in the receipt and beside the documentation section, never
 inside it: the section stays the child's unchanged text, so its SHA-256 still
 matches.
 
+**Named-risk call and outcome.** Under active `doc-audit-gap=auto`:
+
+Run the reuse reference's fence as one POSIX `sh` command from the checkout
+with at least 300 seconds allowed. Supply the named variables with the template: the verified extend root, the invocation's absolute evidence
+directory, and the current trigger, audit ID, HEAD, fetched base tip and merge.
+Supply the repository-relative product spec named in the project instructions.
+Pass `--no-product-spec` only after confirming that the project instructions
+name no product spec, by setting `product_spec` to the empty string. Replace
+each literal word list with the completed guard search's hits for that leg.
+Use an empty word list for no hits so the file is zero bytes.
+
+If `mkdir` fails, decline as `command-failed` with context
+`merge-check evidence missing`; the template does not call the helper.
+The helper checks a merge after the guard reports a failure, and the guard's
+own Forward and Reverse search stays the parent's work.
+
+Accept exit 0 with one JSON object of the documented shape as a verdict:
+`named-risk` qualifies, and `decline` appends its `context` to
+`merge-guard-failed`. See the result keys in `bin/review-state merge-check --help`.
+Record a named-risk acceptance only after all five `inputs.txt` lines match
+the current evaluation, the result echoes the same merge, HEAD and base tip
+in `merge`, `head` and `baseTip`, and `merge-check.out`, `merge-check.err`
+and `merge-check.status` are saved. A mismatch declines as `command-failed`
+with context `merge-check output unparsable`.
+
+Exit 1 with one `command-failed` object of the documented shape declines
+with its `context`. Only for `retry: after-fix`, correct the input and
+make exactly one more attempt in a fresh `<n+1>` directory. All other
+`command-failed` results decline at once. Exit 0 or 1 without one JSON
+object of the documented shape, or a call without `merge-check.status`,
+declines as `command-failed` with context `merge-check output unparsable`
+(except a failed `mkdir` as above). Any other exit, including an older
+helper's `unknown command "merge-check"` or a launcher prerequisite failure,
+declines as `command-failed` with context `merge-check exit <n>`. A decline
+never takes the calls document's Degraded path, whatever a `FIX:` line
+says. Never rerun the moved commands by hand.
+
+A named-risk merge is a qualifying base merge for this group and Readiness.
+A verdict that declines keeps `merge-guard-failed` and appends its first
+failed condition:
+- `named-risk: merge-bases=<n>`
+- `named-risk: empty-delta`
+- `named-risk: pr-delta-changed`
+- `named-risk: patch-id-lines=<n>`
+- `named-risk: spec-path <path>`
+- `named-risk: <git --version output> (needs Git 2.39+)`
+
 **Mechanical merge named risk receipt.** When the whole walk qualifies and
 current reuse relies on a named-risk merge, keep `doc-audit-gap: active; reuse=applied`. Use the
 `Post-audit change:` template in re-audit item 4 with `class=base-merge`,
 `owner=not-needed` and `reason=<trigger phase> named risk <failed legs>`. Beside
 the documentation section, add one line per named-risk merge in first-parent
-walk order, oldest first:
+walk order, oldest first. Use the helper's `guard` joined with commas and no
+spaces for `<failed legs>`. Take the helper's `fields`, then append
+`carried-audit=` and `evidence=` in this order:
 
 `Doc-audit named risk: merge=<full SHA>; guard=<legs>; paths=<up to three repository-relative paths>; pr-delta=<patch ID>; carried-audit=<audit_id> <section-sha256>; evidence=<evidence locator>`
 
-- `guard=` lists failed legs in overlap, forward, reverse order, comma-separated
-  with no spaces. For `paths=`, take shared paths, Forward PR documents, then Reverse base
-  documents, in the diff's name-only output order within each leg. Deduplicate
-  at the first leg that reports each path. Keep the first three, comma-separated
-  with no spaces. `pr-delta=` takes the first whitespace-delimited field of the
-  patch-id line.
-- In receipt lines, decline context and the PR body, replace any path reported
-  by this rule or the guard with `[unsafe path]` if it contains a semicolon,
-  comma, equals sign, pipe, backtick, angle bracket or Unicode Cc or Cf
-  character. Use code spans for paths in the PR body.
+- For paths in the guard's decline context, other tokens' contexts and the
+  PR body outside the helper's output, use `[unsafe path]` for invalid UTF-8
+  or a semicolon, comma, equals sign, pipe, backtick, angle bracket or Unicode
+  Cc or Cf character. Use code spans for paths in the PR body.
 - Use a fresh `named-risk-<12-char merge SHA>-<n>/` in the invocation's evidence
   directory per evaluation. Write the trigger, audit ID, HEAD, fetched base tip
-  and full merge SHA in `inputs.txt`. Capture `.out`, `.err` and `.status` for
-  each of `merge-base`, `before.diff`, `after.diff`, `patch-id-before`,
-  `patch-id-after`, `merge-local-paths` and `merge-result-paths`. Patch-id reads
-  only the diff's `.out` file. Point `evidence=` at `inputs.txt` on the merge row, named-risk
-  line and any named-risk decline. Append only the first failed condition to
-  the existing decline context and apply the path display rule.
+  and full merge SHA in `inputs.txt`. The parent also writes `forward.nul`
+  and `reverse.nul` and saves `merge-check.out`, `merge-check.err` and
+  `merge-check.status`. Retain the helper's `.out`, `.err` and `.status`
+  captures for each command that ran: `parents`, `pr-merge-base`,
+  `base-paths`, `pr-paths`, `merge-base`, `before.diff`, `after.diff`,
+  `patch-id-before`, `patch-id-after`, `merge-local-paths`,
+  `merge-result-paths` and `git-version` after a patch-id failure. Point
+  `evidence=` at `inputs.txt` on the merge row, named-risk line and any
+  named-risk decline. Append only the first failed condition to the existing
+  decline context and apply the path display rule.
 - Recheck when the trigger, HEAD, audit or fetched base changes. If the earlier
   decision is superseded, move both its merge row and named-risk line to
   evidence only and use the latest reuse decision for the status line.
@@ -136,12 +183,14 @@ walk order, oldest first:
      `base-merge`), comma-separated with no spaces.
   2. `; merges: ` followed by up to three entries joined by ` | `. List named-risk
      merges first as `<12-char SHA> <legs>` and guard-passing merges as
-     `<12-char SHA> guard-pass`, oldest first in each group. Use no paths. Append
+     `<12-char SHA> guard-pass`, oldest first in each group. Use the helper's
+     `guard` joined with commas and no spaces for `<legs>`. Use no paths. Append
      ` | +<n> more` when entries remain. List fewer merges and increase the
      omitted count as needed to fit 500 characters, keeping the classes and
      offered options.
   3. `; offered: continue on the carried audit, run the extra audit, stop for repair, accept a named risk`.
-- In the PR body's risks line, name up to three Forward or Reverse document hits
+- In the PR body's risks line, take the helper's `forward`, `reverse` and
+  `overlap` arrays. Name up to three Forward or Reverse document hits
   as “`<doc>` may describe behavior the other side changed” and up to three
   Overlap paths as “both sides changed `<path>`”. Those documents and shared
   paths may go unread against the merged code.

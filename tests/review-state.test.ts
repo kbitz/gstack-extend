@@ -3,13 +3,14 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
-import { basename, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { PART_KEYS, PARTS } from '../src/review-delegate/delegate.ts';
 import { ADVISORY_REFUSALS, BUILD_COMMANDS, buildHelp, buildRequest, checkAdvisoryOnlyWarnRecord, FLAG_TABLES, NARROWED_PREGATE_FIXES, parseDelegationLine, PASS_STATE_FLAGS, PASS_STATES, PREGATE_ADVISORY_PAIRS, rubricForPart, type AdvisoryRefusal } from '../src/review-state/build.ts';
 import { main } from '../src/review-state/cli.ts';
 import { EXPORT_SCHEMA, NAMESPACE, projectState, uuidv5, type ReviewStateExport } from '../src/review-state/export.ts';
 import { allocateExclusiveFile, FIELD_FMT, isFreshForBinding, makeCtx, RENDER_EXAMPLES, RENDER_SCHEMA, RENDER_SHAPES, renderDelegationPolicyLine, tilde, unresolvedFindings, wirePart, type RenderCtx } from '../src/review-state/render.ts';
 import { isReadDecline, LANE_MAP_CAUSES, LANE_MAP_FLAGS, LANE_MAP_KEYS, LANE_MAP_USAGE, runLaneMap } from '../src/review-state/lane-map.ts';
+import { createMergeCheckGitRunner, mergeCheckInternalFix, mergeCheckUsageFix, runMergeCheck, type GitRunner } from '../src/review-state/merge-check.ts';
 import { SHOW_SCHEMA } from '../src/review-state/show.ts';
 import { ADDITIVE_V1_DEFAULTS, applyCommand, DELEGATE_RUNNER_EXTRA_KEYS, HEX40_RE, REASON_TABLE, REQUEST_EXAMPLES, REQUEST_SHAPES, serializeState, STATE_KEYS, validateStoredState, writerOrderKnown, WTREE_RE, type CommandName, type DelegationPolicy, type EnvChecker, type GitInfo, type ReviewRunState } from '../src/review-state/state.ts';
 import { classifyLockHolder, readHelperVersion, readLocalBootId, readLocalPidNs } from '../src/review-state/store.ts';
@@ -301,7 +302,8 @@ describe('review-state lane-map', () => {
     }
     const help = launch(['--help']);
     expect(help.status).toBe(0);
-    expect(help.stdout).toContain(`Stateless utilities (not run-state calls):\n  ${LANE_MAP_USAGE}\n  lane-map has its own exit codes (lane-map --help).`);
+    expect(help.stdout).toContain(`Utilities (not run-state calls):\n  ${LANE_MAP_USAGE}\n`);
+    expect(help.stdout).toContain('  lane-map has its own exit codes (lane-map --help).');
   });
 
   test('calls document keeps lane-map failures out of D1 and its smoke example runs', () => {
@@ -9789,5 +9791,502 @@ describe('cross-cycle finding identity', () => {
     const oversized = newDir();
     expect(imports(oversized, 1450, Buffer.alloc(fileLimit + 1, 0x20)).json)
       .toMatchObject({ reason: 'recorded', detail: { prior_findings: { status: 'unavailable', reason: 'unusable-file' } } });
+  });
+});
+
+describe('review-state merge-check', () => {
+  const verdict = { result: 'named-risk' };
+  const changed = { result: 'decline', context: 'named-risk: pr-delta-changed' };
+  const failed = (context: string, retry = 'never', side_effects = 'partial') =>
+    ({ result: 'command-failed', context: `merge-check ${context}`, retry, side_effects });
+  const lines = Array.from({ length: 20 }, (_, i) => `line${i + 1}\n`).join('');
+  const shortLines = 'line1\nline2\nline3\nline4\nline5\n';
+  const head = (cwd: string) => git(cwd, ['rev-parse', 'HEAD']);
+  const commit = (cwd: string, message = 'fixture') => git(cwd, ['commit', '-qm', message, '--allow-empty']);
+  const put = (cwd: string, path: string, value: string) => {
+    mkdirSync(dirname(join(cwd, path)), { recursive: true });
+    writeFileSync(join(cwd, path), value);
+    git(cwd, ['add', '--', path]);
+  };
+  function fixture(files: Record<string, string> = { 'shared.txt': lines }) {
+    const cwd = makeEmptyRepo(baseTmp);
+    git(cwd, ['config', 'diff.ignoreSubmodules', 'all']);
+    for (const [path, value] of Object.entries(files)) put(cwd, path, value);
+    commit(cwd);
+    return cwd;
+  }
+  function lateMerge(cwd: string, prEdit: () => void, baseEdit: () => void) {
+    git(cwd, ['checkout', '-qb', 'feature']);
+    prEdit();
+    commit(cwd, 'PR fixture');
+    const pr = head(cwd);
+    git(cwd, ['checkout', '-q', 'main']);
+    baseEdit();
+    commit(cwd, 'base fixture');
+    const baseTip = head(cwd);
+    git(cwd, ['checkout', '-q', 'feature']);
+    git(cwd, ['merge', '-q', '--no-ff', '-m', 'Merge main', 'main']);
+    return { cwd, merge: head(cwd), head: pr, baseTip };
+  }
+  function sharedEdits(prLine = 1, baseLine = 20, baseText = `base-line${baseLine}`, body = lines) {
+    const cwd = fixture({ 'shared.txt': body });
+    return lateMerge(cwd,
+      () => put(cwd, 'shared.txt', body.replace(`line${prLine}\n`, 'PR change\n')),
+      () => put(cwd, 'shared.txt', body.replace(`line${baseLine}\n`, `${baseText}\n`)),
+    );
+  }
+  function twoHunks(baseEdit: (body: string) => string, second: number, body = lines, first = 5) {
+    const cwd = fixture({ 'shared.txt': body });
+    return lateMerge(cwd,
+      () => put(cwd, 'shared.txt', body.replace(`line${first}\n`, 'PR first\n').replace(`line${second}\n`, 'PR second\n')),
+      () => put(cwd, 'shared.txt', baseEdit(body)),
+    );
+  }
+  type Merge = ReturnType<typeof lateMerge>;
+  function attempt(merge: Merge, forward: string[] = [], reverse: string[] = [], spec?: string) {
+    const dir = newDir();
+    writeFileSync(join(dir, 'inputs.txt'), `trigger=final\naudit=1\nhead=${merge.head}\nbase-tip=${merge.baseTip}\nmerge=${merge.merge}\n`);
+    for (const [leg, hits] of [['forward', forward], ['reverse', reverse]] as const) {
+      writeFileSync(join(dir, `${leg}.nul`), hits.map(path => `${path}\0`).join(''));
+    }
+    const args = ['--merge', merge.merge, '--base-tip', merge.baseTip, '--head', merge.head, '--evidence', dir,
+      ...(spec === undefined ? ['--no-product-spec'] : ['--product-spec', spec])];
+    return { dir, args };
+  }
+  function run(merge: Merge, args: string[], runGit?: GitRunner, env = GIT_ENV) {
+    const result = runMergeCheck(args, { cwd: merge.cwd, env, runGit });
+    expect(result).toMatchObject({ merge: merge.merge, head: merge.head, baseTip: merge.baseTip });
+    return result;
+  }
+  const captures = ['parents', 'pr-merge-base', 'base-paths', 'pr-paths', 'merge-base', 'before.diff', 'after.diff',
+    'patch-id-before', 'patch-id-after', 'merge-local-paths', 'merge-result-paths'];
+  const captureFiles = (name: string) => ['out', 'err', 'status'].map(ext => `${name}.${ext}`);
+  const inputFiles = ['inputs.txt', 'forward.nul', 'reverse.nul'];
+  const gitOutput = (stdout: string, status = 0, stderr = '') =>
+    ({ stdout: Buffer.from(stdout), stderr: Buffer.from(stderr), status, signal: null });
+  function cli(merge: Merge, args: string[]) {
+    let stdout = '', stderr = '';
+    const status = main(['merge-check', ...args], {
+      cwd: merge.cwd,
+      env: GIT_ENV,
+      stdout: (chunk) => { stdout += chunk; },
+      stderr: (chunk) => { stderr += chunk; },
+    });
+    expect(stdout.trim().split('\n')).toHaveLength(1);
+    return { status, json: JSON.parse(stdout), stderr };
+  }
+
+  // Value: protects=verdict and capture parity at the launcher boundary; fails_when=Git inputs or the CLI channel drift; why_new=Track 113A; seam=real merge and launcher
+  test('qualifies distant overlap through the bin launcher and captures only the commands that ran', () => {
+    const merge = sharedEdits();
+    const { dir, args } = attempt(merge);
+    const result = spawnWithFileOutput(BIN_PATH, ['merge-check', ...args], { cwd: merge.cwd, env: GIT_ENV, encoding: 'utf8' });
+    const patchID = readFileSync(join(dir, 'patch-id-before.out'), 'utf8').split(/\s+/)[0];
+    expect(result.status).toBe(0);
+    expect(result.stdout.trim().split('\n')).toHaveLength(1);
+    expect(JSON.parse(result.stdout)).toEqual({
+      ...verdict, merge: merge.merge, head: merge.head, baseTip: merge.baseTip,
+      fields: `merge=${merge.merge}; guard=overlap; paths=shared.txt; pr-delta=${patchID}`,
+      guard: ['overlap'], overlap: ['shared.txt'], forward: [], reverse: [],
+    });
+    const source = readFileSync(join(REPO_ROOT, 'src/review-state/merge-check.ts'));
+    expect(result.stderr).toBe(`merge-check: source sha256 ${sha256(source)}; helper ${readHelperVersion() ?? 'unknown'}\n`);
+    expect(readdirSync(dir).sort()).toEqual([...inputFiles, ...captures.flatMap(captureFiles)].sort());
+  });
+
+  test.each(['forward', 'reverse'] as const)('qualifies a %s hit alone', (leg) => {
+    const cwd = fixture();
+    const merge = lateMerge(cwd, () => put(cwd, 'pr.txt', 'PR\n'), () => put(cwd, 'base.txt', 'base\n'));
+    const { args } = attempt(merge, leg === 'forward' ? ['pr.txt'] : [], leg === 'reverse' ? ['base.txt'] : []);
+    expect(run(merge, args)).toMatchObject({ ...verdict, guard: [leg], [leg]: [leg === 'forward' ? 'pr.txt' : 'base.txt'] });
+  });
+
+  test('orders all three legs and their paths, keeping the first three deduplicated display paths', () => {
+    const cwd = fixture({ 'a-shared.txt': lines });
+    const merge = lateMerge(cwd, () => {
+      put(cwd, 'a-shared.txt', lines.replace('line1\n', 'PR first\n'));
+      for (const path of ['b,unsafe.txt', 'c-pr.txt', 'd-pr.txt']) put(cwd, path, 'PR\n');
+    }, () => {
+      put(cwd, 'a-shared.txt', lines.replace('line20\n', 'base last\n'));
+      put(cwd, 'e-base.txt', 'base\n');
+    });
+    const { args } = attempt(merge, ['d-pr.txt', 'a-shared.txt', 'c-pr.txt', 'b,unsafe.txt', 'c-pr.txt'], ['e-base.txt', 'a-shared.txt']);
+    expect(run(merge, args)).toMatchObject({
+      ...verdict, guard: ['overlap', 'forward', 'reverse'], overlap: ['a-shared.txt'],
+      forward: ['a-shared.txt', '[unsafe path]', 'c-pr.txt'], reverse: ['a-shared.txt', 'e-base.txt'],
+      fields: expect.stringContaining('; guard=overlap,forward,reverse; paths=a-shared.txt,[unsafe path],c-pr.txt; pr-delta='),
+    });
+  });
+
+  test('qualifies a PR edit merged with a base-only chmod of the same file', () => {
+    const cwd = fixture();
+    const merge = lateMerge(cwd,
+      () => put(cwd, 'shared.txt', lines.replace('line1\n', 'PR\n')),
+      () => {
+        chmodSync(join(cwd, 'shared.txt'), 0o755);
+        git(cwd, ['add', '--chmod=+x', '--', 'shared.txt']);
+      },
+    );
+    const { dir, args } = attempt(merge);
+    expect(run(merge, args)).toMatchObject(verdict);
+    expect(readFileSync(join(dir, 'before.diff.out'), 'utf8')).toMatch(/^index .* 100644$/m);
+    expect(readFileSync(join(dir, 'after.diff.out'), 'utf8')).toMatch(/^index .* 100755$/m);
+  });
+
+  test.each([
+    ['deletion between two hunks', () => twoHunks(body => body.replace('line9\n', ''), 13), [2, 1]],
+    ['insertion splitting one hunk', () => twoHunks(body => body.replace('line8\n', 'line8\nbase insert\n'), 12), [1, 2]],
+    ['insertion above a hunk', () => twoHunks(body => 'base insert\n' + body, 12), [1, 1]],
+  ] as const)('qualifies a base %s', (_, build, counts) => {
+    const merge = build();
+    const { dir, args } = attempt(merge);
+    expect(run(merge, args)).toMatchObject(verdict);
+    expect(['before', 'after'].map(side =>
+      (readFileSync(join(dir, `${side}.diff.out`), 'utf8').match(/^@@ /gm) ?? []).length)).toEqual([...counts]);
+  });
+
+  test.each(['before', 'after'] as const)('declines an empty %s delta before patch-id runs', (empty) => {
+    const cwd = fixture();
+    const sameEdit = () => put(cwd, 'shared.txt', lines.replace('line1\n', 'same edit\n'));
+    const merge = lateMerge(cwd, empty === 'before' ? () => {} : sameEdit, sameEdit);
+    put(cwd, 'shared.txt', lines.replace('line1\n', 'later edit\n'));
+    commit(cwd);
+    const current = { ...merge, head: head(cwd) };
+    const { dir, args } = attempt(current);
+    const { status, json, stderr } = cli(current, args);
+    expect(status, stderr).toBe(0);
+    expect(json).toMatchObject({ result: 'decline', detail: `${empty}.diff`,
+      context: empty === 'before' ? 'named-risk: empty-delta' : changed.context });
+    expect(existsSync(join(dir, 'patch-id-before.out'))).toBe(false);
+  });
+
+  test('declines when independently selected merge parents or the PR pair have two merge bases', () => {
+    const merge = sharedEdits();
+    const tree = git(merge.cwd, ['rev-parse', `${merge.merge}^{tree}`]);
+    const makeMerge = (first: string, second: string, message: string) =>
+      git(merge.cwd, ['commit-tree', tree, '-p', first, '-p', second, '-m', message]);
+    const left = makeMerge(merge.head, merge.baseTip, 'first criss-cross');
+    const right = makeMerge(merge.baseTip, merge.head, 'second criss-cross');
+
+    const crissCrossParents = { ...merge, merge: makeMerge(left, right, 'merge criss-cross branches'), head: left };
+    const parents = attempt(crissCrossParents, ['shared.txt']);
+    expect(run(crissCrossParents, parents.args)).toMatchObject({
+      result: 'decline', context: 'named-risk: merge-bases=2', detail: 'merge-base',
+    });
+    const crissCrossPr = { ...merge, head: left, baseTip: right };
+    const pr = attempt(crissCrossPr);
+    expect(run(crissCrossPr, pr.args)).toMatchObject(failed('pr-merge-base count=2'));
+    expect(existsSync(join(pr.dir, 'base-paths.out'))).toBe(false);
+  });
+
+  test.each(['base', 'pr', 'merge-local', 'named'] as const)('declines SPEC paths from %s inputs', (source) => {
+    const cwd = fixture();
+    const path = source === 'named' ? 'docs/product.md' : 'docs/SpEc.policy.md';
+    const addSpec = () => put(cwd, path, '# Project policy\n');
+    let merge = lateMerge(cwd, () => {
+      put(cwd, 'pr.txt', 'PR\n');
+      if (source === 'pr' || source === 'merge-local') addSpec();
+    }, () => {
+      put(cwd, 'base.txt', 'base\n');
+      if (source === 'base' || source === 'named') addSpec();
+    });
+    if (source === 'merge-local') {
+      git(cwd, ['checkout', '-q', 'main']);
+      addSpec();
+      commit(cwd);
+      const baseTip = head(cwd);
+      git(cwd, ['checkout', '-q', 'feature']);
+      git(cwd, ['merge', '-q', '--no-ff', '-m', 'Merge updated main', 'main']);
+      merge = { ...merge, baseTip, head: head(cwd) };
+    }
+    const { dir, args } = attempt(merge, ['pr.txt'], [], source === 'named' ? path : undefined);
+    expect(run(merge, args)).toMatchObject({ result: 'decline', context: `named-risk: spec-path ${path}`, detail: 'spec-path' });
+    if (source === 'merge-local') {
+      for (const capture of ['pr-paths', 'base-paths']) expect(readFileSync(join(dir, `${capture}.out`), 'utf8')).not.toContain(path);
+      expect(readFileSync(join(dir, 'merge-local-paths.out'), 'utf8')).toContain(path);
+    }
+  });
+
+  test('rejects the binary-first mode-only rename when the patch IDs match', () => {
+    const cwd = fixture({ 'asset.bin': '\0old bytes\n', 'src/run.sh': '#!/bin/sh\nexit 0\n' });
+    const merge = lateMerge(cwd, () => {
+      put(cwd, 'asset.bin', '\0new bytes\n');
+      chmodSync(join(cwd, 'src/run.sh'), 0o755);
+      git(cwd, ['add', '--chmod=+x', '--', 'src/run.sh']);
+    }, () => git(cwd, ['mv', '--', 'src/run.sh', 'src/renamed.sh']));
+    const { dir, args } = attempt(merge, ['src/run.sh']);
+    expect(run(merge, args)).toMatchObject({ ...changed, detail: 'normalized-diff' });
+    expect(readFileSync(join(dir, 'patch-id-before.out'))).toEqual(readFileSync(join(dir, 'patch-id-after.out')));
+    expect(existsSync(join(dir, 'merge-local-paths.out'))).toBe(false);
+  });
+
+  test('compares synthetic patch bodies as bytes only after validating both hunk counts', () => {
+    const merge = sharedEdits();
+    const diff = 'diff --git "a/a b" "b/a b"\n';
+    const marker = '\\ No newline at end of file\n';
+    const first = diff + 'index a123..b456 100644\n@@ -1,2 +1,2 @@ old context\n--- gone\n+++ new\n same\n' + marker;
+    const second = diff + 'index c456..d789 100755\n@@ -20 +20 @@ new context\n--- gone\n+++ new\n@@ -31 +31 @@\n same\n' + marker;
+    const binary = 'diff --git a/bin b/bin\nGIT binary patch\nliteral 1\nAc$\n\n';
+    const cases = [
+      [first + binary, second + binary, verdict],
+      [first, second.replace('+++ new', '+++ New'), { ...changed, detail: 'normalized-diff' }],
+      [first + binary, second + binary.replace('Ac$', 'Ad$'), { ...changed, detail: 'normalized-diff' }],
+      [first, second.replace('a b', 'c b'), { ...changed, detail: 'normalized-diff' }],
+      [first.replace(' same\n' + marker, ''), second, failed('before.diff unparsable')],
+      [first.replace(' same\n', '\n'), second, failed('before.diff unparsable')],
+      [first.replace(' same\n', '@@ -3 +4 @@\n'), second, failed('before.diff unparsable')],
+      [first, second.replace('@@ -20 +20 @@', '@@ -x +20 @@'), failed('after.diff unparsable')],
+    ] as const;
+    for (const [before, after, expected] of cases) {
+      const gitRunner = createMergeCheckGitRunner(merge.cwd);
+      const runGit: GitRunner = (args, opts) => {
+        if (args[0] === 'patch-id') return gitOutput('equal-ID\n');
+        if (args.includes('--binary') && !args.includes('--name-only')) {
+          return gitOutput(args.at(-1) === merge.merge ? after : before);
+        }
+        return gitRunner(args, opts);
+      };
+      expect(run(merge, attempt(merge).args, runGit)).toMatchObject(expected);
+    }
+  });
+
+  // Value: protects=the ambient Git settings cannot change a mechanical verdict; fails_when=any one pin is removed or its fixture becomes insensitive; why_new=E16 port and normalized comparison; seam=real Git through a single stripped pin
+  test('applies each of eight pins under ambient settings and proves each with a stripped-pin verdict', () => {
+    const originalTwoHunkBody = lines.split('line17')[0]!;
+    const patchIdChanged = { ...changed, detail: 'patch-id' };
+    const pinCases = [
+      { pin: '--no-color', build: () => sharedEdits(), config: ['color.diff', 'always'],
+        pinned: verdict, stripped: { result: 'decline', context: 'named-risk: patch-id-lines=0' } },
+      { pin: '--unified=3', build: () => sharedEdits(1, 3, 'base-line3', shortLines), config: ['diff.context', '0'],
+        pinned: patchIdChanged, stripped: verdict },
+      { pin: 'GIT_DIFF_OPTS=', build: () => sharedEdits(1, 3, 'base-line3', shortLines),
+        pinned: patchIdChanged, stripped: verdict },
+      { pin: '--inter-hunk-context=0', build: () => twoHunks(body => body.replace('line6\n', 'base line\n'), 12, originalTwoHunkBody, 1),
+        config: ['diff.interHunkContext', '10'], pinned: verdict, stripped: patchIdChanged },
+      { pin: '--submodule=short', build: () => {
+        const cwd = fixture();
+        const target = head(cwd);
+        const link = () => git(cwd, ['update-index', '--add', '--cacheinfo', `160000,${target},vendor/sub`]);
+        return lateMerge(cwd,
+          () => { link(); put(cwd, 'pr.txt', 'PR\n'); },
+          () => { link(); put(cwd, 'base.md', 'References pr.txt.\n'); },
+        );
+      }, config: ['diff.submodule', 'log'], pinned: patchIdChanged, stripped: failed('before.diff unparsable') },
+      { pin: 'diff.suppressBlankEmpty=false', build: () => {
+        const body = originalTwoHunkBody.replace('line2\n', '\n');
+        return twoHunks(text => text.replace('line14\n', 'base line\n'), 12, body, 1);
+      }, config: ['diff.suppressBlankEmpty', 'true'], pinned: patchIdChanged, stripped: failed('before.diff unparsable') },
+      { pin: '--indent-heuristic', build: () => {
+        const cwd = fixture({ 'shared.txt': '\n\n  beta\n    alpha\nend\n' });
+        return lateMerge(cwd,
+          () => put(cwd, 'shared.txt', '\n\n  beta\n    alpha\n  beta\n    alpha\nend\n'),
+          () => put(cwd, 'shared.txt', 'base revised\n\n  beta\n    alpha\nend\n'),
+        );
+      }, config: ['diff.indentHeuristic', 'false'], pinned: patchIdChanged, stripped: verdict },
+      { pin: '--verbatim', build: () => sharedEdits(1, 3, 'line3 ', shortLines),
+        config: ['patchid.verbatim', 'false'], pinned: patchIdChanged, stripped: { ...changed, detail: 'normalized-diff' } },
+    ];
+    for (const { pin, build, config, pinned, stripped } of pinCases) {
+      const merge = build();
+      const reverse = pin === '--submodule=short' ? ['base.md'] : [];
+      const first = run(merge, attempt(merge, [], reverse).args);
+      expect(first, pin).toMatchObject(pinned);
+      if (config) git(merge.cwd, ['config', ...config]);
+      const env = pin === 'GIT_DIFF_OPTS=' ? { ...GIT_ENV, GIT_DIFF_OPTS: '--unified=0' } : GIT_ENV;
+      expect(run(merge, attempt(merge, [], reverse).args, undefined, env), pin).toEqual(first);
+
+      const real = createMergeCheckGitRunner(merge.cwd);
+      let strippedCount = 0;
+      const stripPin: GitRunner = (args, opts) => {
+        if (pin === 'GIT_DIFF_OPTS=') {
+          strippedCount++;
+          return real(args, { ...opts, env: { ...opts.env, GIT_DIFF_OPTS: '--unified=0' } });
+        }
+        const index = args.indexOf(pin);
+        if (index < 0) return real(args, opts);
+        strippedCount++;
+        const configPin = pin === 'diff.suppressBlankEmpty=false';
+        return real([...args.slice(0, configPin ? index - 1 : index), ...args.slice(index + 1)], opts);
+      };
+      const result = run(merge, attempt(merge, [], reverse).args, stripPin, env);
+      expect(strippedCount, pin).toBeGreaterThan(0);
+      expect(result, pin).toMatchObject(stripped);
+      expect(result, pin).not.toMatchObject(pinned);
+    }
+  });
+
+  test('maps patch-id failures, declines a zero merge-base count, and compares both path lists lazily', () => {
+    const merge = sharedEdits();
+    const real = createMergeCheckGitRunner(merge.cwd);
+    for (const [version, expected] of [
+      ['git version 2.38.4', { result: 'decline', context: 'named-risk: git version 2.38.4 (needs Git 2.39+)' }],
+      ['git version 2.39.0', { ...failed('patch-id-before exit 129'), stderr_file: 'patch-id-before.err' }],
+      ['bad version', failed('git-version unparsable')],
+    ] as const) {
+      const { dir, args } = attempt(merge);
+      expect(run(merge, args, (argv, opts) => {
+        if (argv[0] === 'patch-id') return gitOutput('', 129, 'unknown option\n');
+        if (argv[0] === '--version') return gitOutput(version + '\n');
+        return real(argv, opts);
+      })).toMatchObject(expected);
+      expect(readFileSync(join(dir, 'git-version.out'), 'utf8')).toBe(version + '\n');
+      expect(readFileSync(join(dir, 'patch-id-before.err'), 'utf8')).toBe('unknown option\n');
+      expect(existsSync(join(dir, 'patch-id-after.out'))).toBe(false);
+    }
+
+    const zero = attempt(merge);
+    expect(run(merge, zero.args, (args, opts) => args[0] === 'merge-base' && args.at(-1)?.endsWith('^2')
+      ? gitOutput('', 1) : real(args, opts))).toMatchObject({
+      result: 'decline', context: 'named-risk: merge-bases=0', detail: 'merge-base',
+    });
+    expect(existsSync(join(zero.dir, 'before.diff.out'))).toBe(false);
+
+    const paths = attempt(merge);
+    expect(run(merge, paths.args, (args, opts) => args.includes('--name-only') && args.at(-1) === merge.merge
+      ? gitOutput('different-path\0') : real(args, opts))).toMatchObject({ ...changed, detail: 'paths' });
+  });
+
+  test.each([
+    ['enoent', null],
+    ['eacces', 'exit 0'],
+    ['timeout', 'exec /bin/sleep 2'],
+    ['overflow', 'while :; do printf "%01024d" 0; done'],
+    ['signal SIGKILL', 'kill -KILL $$'],
+  ] as const)('captures a real Git runner spawn failure (%s)', (cause, script) => {
+    const merge = sharedEdits();
+    const fakeBin = newDir();
+    if (script !== null) {
+      let interpreter = '/bin/sh';
+      if (cause === 'eacces') {
+        // Bun skips non-executable PATH entries. Let the OS refuse the script's interpreter.
+        interpreter = join(fakeBin, 'non-executable-interpreter');
+        writeFileSync(interpreter, '#!/bin/sh\nexit 0\n', { mode: 0o644 });
+      }
+      writeFileSync(join(fakeBin, 'git'), `#!${interpreter}\n${script}\n`, { mode: 0o755 });
+    }
+    const { dir, args } = attempt(merge);
+    const runGit = createMergeCheckGitRunner(merge.cwd, { commandTimeoutMs: 100, overallTimeoutMs: 150, maxBuffer: 4096 });
+    expect(run(merge, args, runGit, { ...GIT_ENV, PATH: fakeBin }))
+      .toMatchObject({ ...failed(`parents spawn-failed ${cause}`), stderr_file: 'parents.err' });
+    expect(readFileSync(join(dir, 'parents.status'), 'utf8')).toContain(cause);
+    expect(readFileSync(join(dir, 'parents.err')).length).toBeGreaterThan(0);
+    expect(existsSync(join(dir, 'pr-merge-base.out'))).toBe(false);
+  });
+
+  test('fails closed on malformed or missing inputs and preserves exclusive evidence captures', () => {
+    const merge = sharedEdits();
+    const invalidCases = [
+      ['forward missing', 'forward.nul', (path: string) => unlinkSync(path), 'after-fix'],
+      ['reverse unreadable', 'reverse.nul', (path: string) => { unlinkSync(path); mkdirSync(path); }, 'after-fix'],
+      ...['shared.txt', '\0', 'shared.txt\0\0', 'a/../shared.txt\0'].map(value =>
+        ['forward malformed', 'forward.nul', (path: string) => writeFileSync(path, value), 'after-fix'] as const),
+      ['forward outside-list', 'forward.nul', (path: string) => writeFileSync(path, 'outside.txt\0'), 'never'],
+      ['reverse outside-list', 'reverse.nul', (path: string) => writeFileSync(path, 'outside.txt\0'), 'never'],
+    ] as const;
+    for (const [context, file, change, retry] of invalidCases) {
+      const { dir, args } = attempt(merge);
+      change(join(dir, file));
+      expect(run(merge, args)).toMatchObject(failed(context, retry));
+      expect(existsSync(join(dir, 'merge-base.out'))).toBe(false);
+    }
+
+    for (const [cause, prepare] of [
+      ['evidence missing', (dir: string) => rmSync(dir, { recursive: true })],
+      ['evidence inputs-missing', (dir: string) => unlinkSync(join(dir, 'inputs.txt'))],
+      ['evidence exists', (dir: string) => writeFileSync(join(dir, 'after.diff.err'), 'existing capture')],
+    ] as const) {
+      const { dir, args } = attempt(merge);
+      prepare(dir);
+      expect(run(merge, args)).toMatchObject(failed(cause, 'after-fix', 'none'));
+      expect(existsSync(join(dir, 'parents.out'))).toBe(false);
+      if (cause === 'evidence exists') expect(readFileSync(join(dir, 'after.diff.err'), 'utf8')).toBe('existing capture');
+    }
+
+    const contested = attempt(merge);
+    const real = createMergeCheckGitRunner(merge.cwd);
+    expect(run(merge, contested.args, (args, opts) => {
+      if (args[0] === 'rev-parse') writeFileSync(join(contested.dir, 'parents.out'), 'competing capture');
+      return real(args, opts);
+    })).toMatchObject(failed('parents write-failed', 'never', 'none'));
+    expect(readFileSync(join(contested.dir, 'parents.out'), 'utf8')).toBe('competing capture');
+
+    const cwd = fixture();
+    const noLeg = lateMerge(cwd, () => put(cwd, 'pr.txt', 'PR\n'), () => put(cwd, 'base.txt', 'base\n'));
+    expect(run(noLeg, attempt(noLeg).args)).toMatchObject(failed('guard no-failed-leg'));
+
+    const tree = git(cwd, ['rev-parse', 'HEAD^{tree}']);
+    const threeParents = git(cwd, ['commit-tree', tree, '-p', noLeg.merge, '-p', noLeg.head, '-p', noLeg.baseTip, '-m', 'octopus']);
+    const octopus = { ...noLeg, merge: threeParents };
+    expect(run(octopus, attempt(octopus).args)).toMatchObject(failed('parents count=3'));
+  });
+
+  test('keeps command errors on the CLI refusal channel and bounds caller-visible detail', () => {
+    const merge = sharedEdits();
+    const { args } = attempt(merge);
+    const wrongRepo = { ...merge, cwd: newDir() };
+    for (const [candidate, argv, context, retry, side_effects, stderr_file] of [
+      [merge, [...args.slice(0, 7), join(newDir(), 'missing'), '--no-product-spec'], 'evidence missing', 'after-fix', 'none', undefined],
+      [wrongRepo, attempt(wrongRepo).args, 'parents exit 128', 'never', 'partial', 'parents.err'],
+    ] as const) {
+      const outcome = cli(candidate, [...argv]);
+      expect(outcome.status).toBe(1);
+      expect(outcome.json).toMatchObject({ ...failed(context, retry, side_effects), merge: candidate.merge, head: candidate.head, baseTip: candidate.baseTip });
+      expect(outcome.json.stderr_file).toBe(stderr_file);
+      expect(outcome.stderr).toContain(`ERROR MERGE_CHECK_COMMAND_FAILED: merge-check ${context}\nFIX:`);
+      if (stderr_file) {
+        expect(outcome.stderr).toContain(stderr_file);
+        expect(outcome.stderr).toMatch(/working directory|unknown SHA|shallow history/);
+        expect(JSON.stringify(outcome.json)).not.toContain('fatal:');
+      }
+    }
+  });
+
+  test('envelopes usage and internal failures and documents the help contract', () => {
+    const merge = sharedEdits();
+    const { args } = attempt(merge);
+    for (const [argv, message] of [
+      [args.slice(0, -1), 'pass exactly one of --product-spec PATH or --no-product-spec'],
+      [[...args, '--product-spec', 'docs/product.md'], 'pass exactly one of --product-spec PATH or --no-product-spec'],
+      [[...args.slice(0, -1), '--product-spec', 'docs/\uFFFD.md'], '--product-spec'],
+      [['--merge', 'bad-sha', ...args.slice(2)], '--merge requires a full lowercase 40- or 64-hex SHA'],
+      [[...args, '--merge', merge.merge], '--merge'],
+      [[...args.slice(0, 7), 'relative', '--no-product-spec'], '--evidence'],
+    ] as const) {
+      const outcome = cli(merge, [...argv]);
+      expect(outcome.status).toBe(2);
+      expect(outcome.json).toMatchObject({ command: 'merge-check', status: 'usage', reason: 'usage', fix: mergeCheckUsageFix });
+      expect(outcome.json.detail.message).toContain(message);
+      expect(outcome.stderr).toContain(`ERROR USAGE: ${outcome.json.detail.message}\nFIX: ${mergeCheckUsageFix}`);
+    }
+
+    const modulePath = join(REPO_ROOT, 'src/review-state/merge-check.ts');
+    const cliPath = join(REPO_ROOT, 'src/review-state/cli.ts');
+    const internal = spawnWithFileOutput(process.execPath, ['--no-env-file', '--no-install', '--config=/dev/null', '-e', `
+      import { mock } from 'bun:test';
+      const path = ${JSON.stringify(modulePath)};
+      const real = await import(path);
+      mock.module(path, () => ({ ...real, runMergeCheck() { throw new Error('injected'); } }));
+      const { main } = await import(${JSON.stringify(cliPath)});
+      process.exit(main(${JSON.stringify(['merge-check', ...args])}, {
+        cwd: process.cwd(),
+        stdout: (text) => process.stdout.write(text),
+        stderr: (text) => process.stderr.write(text),
+      }));
+    `], { cwd: merge.cwd, env: GIT_ENV, encoding: 'utf8' });
+    expect(internal.status).toBe(5);
+    expect(JSON.parse(internal.stdout)).toMatchObject({
+      command: 'merge-check', status: 'error', reason: 'internal-error',
+      retry: 'never', side_effects: 'unknown', fix: mergeCheckInternalFix,
+    });
+    expect(internal.stderr).toContain('ERROR INTERNAL_ERROR:');
+
+    const help = spawnWithFileOutput(BIN_PATH, ['merge-check', '--help'], { env: GIT_ENV, encoding: 'utf8' });
+    expect(help.status).toBe(0);
+    expect(help.stdout.split('\n')[0]).toBe('named-risk check for a guard-failed late base merge (not the H-F verified base-merge check)');
+    for (const phrase of ['inputs.txt', 'forward.nul', 'reverse.nul', 'writes only capture files in --evidence, exclusively',
+      'Failure contexts:', 'Example:', '0 verdict', '1 command-failed', '2 usage', '5 internal error',
+      'Docs: docs/workflow-handoffs.md#doc-audit-named-risk']) expect(help.stdout).toContain(phrase);
+    const mainHelp = spawnWithFileOutput(BIN_PATH, ['--help'], { env: GIT_ENV, encoding: 'utf8' });
+    expect(mainHelp.stdout).toMatch(/Utilities \(not run-state calls\):[\s\S]*merge-check --merge SHA/);
   });
 });
