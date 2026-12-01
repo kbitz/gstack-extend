@@ -13,6 +13,7 @@ import {
   DEFAULT_ID_MAP_REL,
   ID_MAP_SCHEMA,
   isValidGitHubLogin,
+  MAX_GRAPHQL_INT32,
   planBackendForRepo,
   readIdMap,
   resolveStagingDir,
@@ -127,11 +128,11 @@ function parseCliArgs(argv: string[], cwd: string): ParseArgsResult {
       arg === '--from-snapshot'
     ) {
       const value = argv[i + 1];
-      if (value === undefined || value.startsWith('-')) {
+      if (value === undefined || value.trim() === '' || value.startsWith('-')) {
         return {
           ok: false,
           code: 'invalid_usage',
-          detail: `Flag ${arg} requires a value.`,
+          detail: `Flag ${arg} requires a non-empty value.`,
           fix: 'Run `roadmap-gh --help` to see flag usage.',
         };
       }
@@ -139,11 +140,11 @@ function parseCliArgs(argv: string[], cwd: string): ParseArgsResult {
       if (arg === '--repo') repoSlug = value;
       else if (arg === '--project') {
         const n = Number(value);
-        if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(n)) {
+        if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(n) || n > MAX_GRAPHQL_INT32) {
           return {
             ok: false,
             code: 'invalid_usage',
-            detail: `--project must be a positive integer, got "${value}".`,
+            detail: `--project must be a positive 32-bit integer, got "${value}".`,
             fix: 'Pass a positive integer Project number (e.g. --project 1).',
           };
         }
@@ -359,36 +360,95 @@ function loadSnapshotFromFile(
   if (typeof parsed.repo !== 'string' || parsed.repo.trim() === '') {
     return invalid('missing or invalid `repo` string.');
   }
-  if (parsed.project !== null && (!isRecord(parsed.project) || typeof parsed.project.id !== 'string' || typeof parsed.project.number !== 'number')) {
-    return invalid('invalid `project` metadata.');
+  if (parsed.project !== null) {
+    if (
+      !isRecord(parsed.project) ||
+      typeof parsed.project.id !== 'string' ||
+      typeof parsed.project.number !== 'number' ||
+      !Number.isInteger(parsed.project.number) ||
+      typeof parsed.project.title !== 'string' ||
+      typeof parsed.project.url !== 'string' ||
+      !Array.isArray(parsed.project.dueDateFieldsUntouched) ||
+      !parsed.project.dueDateFieldsUntouched.every((f) => typeof f === 'string')
+    ) {
+      return invalid('invalid `project` metadata.');
+    }
   }
-  if (!Array.isArray(parsed.trustedLogins) || !parsed.trustedLogins.every((l) => typeof l === 'string')) {
-    return invalid('missing or invalid `trustedLogins` array.');
+  if (
+    !Array.isArray(parsed.trustedLogins) ||
+    parsed.trustedLogins.length === 0 ||
+    !parsed.trustedLogins.every((l) => typeof l === 'string' && isValidGitHubLogin(l))
+  ) {
+    return invalid('missing, empty, or invalid `trustedLogins` array.');
   }
-  if (!Array.isArray(parsed.groupOptions)) {
+  const trustedSet = new Set(parsed.trustedLogins.map((l) => l.trim().toLowerCase()));
+
+  if (
+    !Array.isArray(parsed.groupOptions) ||
+    !parsed.groupOptions.every((o) => isRecord(o) && typeof o.id === 'string' && typeof o.name === 'string')
+  ) {
     return invalid('missing or invalid `groupOptions` array.');
   }
   if (!Array.isArray(parsed.members)) {
     return invalid('missing or invalid `members` array.');
   }
+  for (let i = 0; i < parsed.members.length; i++) {
+    const m = parsed.members[i];
+    if (
+      !isRecord(m) ||
+      typeof m.workItemId !== 'string' ||
+      typeof m.issueNumber !== 'number' ||
+      !Number.isInteger(m.issueNumber) ||
+      typeof m.issueNodeId !== 'string' ||
+      typeof m.title !== 'string' ||
+      typeof m.state !== 'string' ||
+      typeof m.authorLogin !== 'string' ||
+      typeof m.inProject !== 'boolean' ||
+      typeof m.markerValid !== 'boolean' ||
+      !Array.isArray(m.blockedByWorkItemIds) ||
+      !m.blockedByWorkItemIds.every((id) => typeof id === 'string') ||
+      !Array.isArray(m.blockedByIssueNumbers) ||
+      !m.blockedByIssueNumbers.every((n) => typeof n === 'number')
+    ) {
+      return invalid(`invalid member entry at index ${i}.`);
+    }
+    if (!trustedSet.has(m.authorLogin.trim().toLowerCase())) {
+      return invalid(`member ${m.workItemId} (#${m.issueNumber}) author "${m.authorLogin}" is not in snapshot trustedLogins.`);
+    }
+  }
   if (
     !isRecord(parsed.excluded) ||
     !Array.isArray(parsed.excluded.unmapped) ||
+    !parsed.excluded.unmapped.every((e) => isRecord(e) && typeof e.issueNumber === 'number') ||
     !Array.isArray(parsed.excluded.untrustedAuthor) ||
-    !Array.isArray(parsed.excluded.missingFromGitHub)
+    !parsed.excluded.untrustedAuthor.every((e) => isRecord(e) && typeof e.workItemId === 'string' && typeof e.issueNumber === 'number') ||
+    !Array.isArray(parsed.excluded.missingFromGitHub) ||
+    !parsed.excluded.missingFromGitHub.every((e) => isRecord(e) && typeof e.workItemId === 'string' && typeof e.issueNumber === 'number') ||
+    (parsed.excluded.nodeIdMismatch !== undefined &&
+      (!Array.isArray(parsed.excluded.nodeIdMismatch) ||
+        !parsed.excluded.nodeIdMismatch.every(
+          (e) => isRecord(e) && typeof e.workItemId === 'string' && typeof e.issueNumber === 'number',
+        )))
   ) {
     return invalid('missing or invalid `excluded` summary.');
   }
-  if (!Array.isArray(parsed.markerMismatches)) {
+  if (
+    !Array.isArray(parsed.markerMismatches) ||
+    !parsed.markerMismatches.every((e) => isRecord(e) && typeof e.workItemId === 'string' && typeof e.issueNumber === 'number')
+  ) {
     return invalid('missing or invalid `markerMismatches` array.');
   }
   if (typeof parsed.fingerprint !== 'string' || !/^[0-9a-f]{64}$/.test(parsed.fingerprint)) {
     return invalid('missing or invalid SHA-256 `fingerprint`.');
   }
 
-  const snapshot = parsed as unknown as RemotePlanSnapshot;
-  const { fingerprint: recordedFingerprint, ...payloadWithoutFingerprint } = snapshot;
-  const expectedFingerprint = computeSnapshotFingerprint(payloadWithoutFingerprint);
+  // Strip optional top-level `staging` wrapper if user piped `pull --json` directly.
+  const { fingerprint: recordedFingerprint, staging: _staging, ...payloadWithoutFingerprint } = parsed as Record<string, unknown>;
+  const snapshot = {
+    ...(payloadWithoutFingerprint as Omit<RemotePlanSnapshot, 'fingerprint'>),
+    fingerprint: recordedFingerprint as string,
+  } as RemotePlanSnapshot;
+  const expectedFingerprint = computeSnapshotFingerprint(payloadWithoutFingerprint as Omit<RemotePlanSnapshot, 'fingerprint'>);
   if (recordedFingerprint !== expectedFingerprint) {
     return invalid(`fingerprint mismatch (recorded ${recordedFingerprint}, computed ${expectedFingerprint}).`);
   }
@@ -466,6 +526,19 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
       return { ok: false, code: idMapRes.code, detail: idMapRes.detail, fix: idMapRes.fix };
     }
 
+    if (
+      args.repoSlug !== undefined &&
+      idMapRes.map.repo !== undefined &&
+      args.repoSlug.toLowerCase() !== idMapRes.map.repo.toLowerCase()
+    ) {
+      return {
+        ok: false,
+        code: 'repo_mismatch',
+        detail: `--repo "${args.repoSlug}" conflicts with ID map repo "${idMapRes.map.repo}".`,
+        fix: 'Use matching --repo and ID map repo values, or pass a repo-specific --map <path>.',
+      };
+    }
+
     const slugCandidate = args.repoSlug ?? idMapRes.map.repo;
     let repoRef = slugCandidate ? parseRepoSlug(slugCandidate) : null;
     if (slugCandidate && repoRef === null) {
@@ -496,6 +569,14 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
     }
 
     if (remoteRes.state.selectedProject === null) {
+      if (remoteRes.state.truncatedProjects === true) {
+        return {
+          ok: false,
+          code: 'incomplete_project_read',
+          detail: `Repository ${repoRef.slug} has more than ${remoteRes.state.projects.length} linked GitHub Projects (truncated); cannot auto-select uniquely.`,
+          fix: 'Pass --project <number> or set projectNumber in .gstack/roadmap-gh-map.json.',
+        };
+      }
       if (remoteRes.state.projects.length === 0) {
         return {
           ok: false,
@@ -512,6 +593,15 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
       };
     }
 
+    if (remoteRes.state.truncatedFields === true) {
+      return {
+        ok: false,
+        code: 'incomplete_project_read',
+        detail: `Project #${remoteRes.state.selectedProject.number} has more than 50 fields (truncated); cannot verify Group, Seq, and due-date fields safely.`,
+        fix: 'Reduce Project fields to <= 50 so all custom and due-date fields fit in the metadata read.',
+      };
+    }
+
     const missingFields: string[] = [];
     if (remoteRes.state.selectedProject.groupField === null) missingFields.push('Group (SINGLE_SELECT)');
     if (remoteRes.state.selectedProject.seqField === null) missingFields.push('Seq (NUMBER)');
@@ -524,15 +614,21 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
       };
     }
 
-    if (remoteRes.state.truncatedPagination || remoteRes.state.truncatedFieldValues) {
+    if (
+      remoteRes.state.truncatedPagination ||
+      remoteRes.state.truncatedFieldValues ||
+      remoteRes.state.truncatedBlockedBy
+    ) {
       const reason = remoteRes.state.truncatedPagination
         ? `Project #${remoteRes.state.selectedProject.number} items exceeded the 50-page read limit or returned an incomplete pagination cursor`
-        : `Project #${remoteRes.state.selectedProject.number} item fieldValues exceeded the per-item page limit without returning Group/Seq`;
+        : remoteRes.state.truncatedFieldValues
+          ? `Project #${remoteRes.state.selectedProject.number} item fieldValues exceeded the per-item page limit without returning Group/Seq`
+          : `Project #${remoteRes.state.selectedProject.number} issue blockedBy dependencies exceeded the 50-item page limit`;
       return {
         ok: false,
         code: 'incomplete_project_read',
         detail: `Incomplete GitHub Project read: ${reason}.`,
-        fix: 'Archive closed items or reduce Project field count so all active plan items and Group/Seq fields fit within pagination bounds.',
+        fix: 'Archive closed items or reduce Project field/blocker counts so all active plan items fit within pagination bounds.',
       };
     }
 
@@ -544,12 +640,12 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
   };
 
   if (args.subcommand === 'pull') {
-    const stagingRes = resolveStagingDir(args.repoRoot, {
+    const preStagingRes = resolveStagingDir(args.repoRoot, {
       stagingDir: args.stagingDir !== undefined ? resolve(cwd, args.stagingDir) : undefined,
       env,
     });
-    if (!stagingRes.ok) {
-      return { exitCode: 2, stdout: '', stderr: formatError(stagingRes.code, stagingRes.detail, stagingRes.fix) };
+    if (!preStagingRes.ok) {
+      return { exitCode: 2, stdout: '', stderr: formatError(preStagingRes.code, preStagingRes.detail, preStagingRes.fix) };
     }
 
     const snapRes = fetchSnapshotLive();
@@ -557,9 +653,30 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
       return { exitCode: 2, stdout: '', stderr: formatError(snapRes.code, snapRes.detail, snapRes.fix) };
     }
 
+    // Re-resolve staging directory using the canonical repo slug (owner-repo) and
+    // re-verify containment after the network fetch to prevent symlink-swap races.
+    const repoSlugKey = snapRes.snapshot.repo.replace('/', '-');
+    const resolveAndVerifyStaging = () =>
+      resolveStagingDir(args.repoRoot, {
+        stagingDir: args.stagingDir !== undefined ? resolve(cwd, args.stagingDir) : undefined,
+        slug: repoSlugKey,
+        env,
+      });
+    const stagingRes = resolveAndVerifyStaging();
+    if (!stagingRes.ok) {
+      return { exitCode: 2, stdout: '', stderr: formatError(stagingRes.code, stagingRes.detail, stagingRes.fix) };
+    }
+
     let written: ReturnType<typeof writeStagingFiles>;
     try {
-      written = writeStagingFiles(stagingRes.path, snapRes.snapshot);
+      written = writeStagingFiles(stagingRes.path, snapRes.snapshot, {
+        verifyContainment: () => {
+          const check = resolveAndVerifyStaging();
+          if (!check.ok) {
+            throw new Error(check.detail);
+          }
+        },
+      });
     } catch (error) {
       return {
         exitCode: 2,

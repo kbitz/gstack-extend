@@ -109,6 +109,9 @@ export type RemotePlanState = {
   pagesFetched: number;
   truncatedPagination: boolean;
   truncatedFieldValues: boolean;
+  truncatedProjects?: boolean;
+  truncatedFields?: boolean;
+  truncatedBlockedBy?: boolean;
 };
 
 export type FetchRemotePlanStateResult =
@@ -244,9 +247,16 @@ export function checkGhAuth(runner: GhRunner = defaultGhRunner): GhAuthResult {
   }
 
   const combined = `${res.stdout}\n${res.stderr}`;
-  const accountMatch = /Logged in to [^\s]+ account ([^\s(]+)/i.exec(combined)
-    ?? /Logged in to [^\s]+ as ([^\s(]+)/i.exec(combined);
-  const scopesMatch = /Token scopes:\s*(.+)/i.exec(combined);
+  // On multi-account gh installations (v2.40+), select the block with `Active account: true`.
+  const accountBlocks = combined.split(/(?=^[ \t✓✗*-]*Logged in to )/m).filter((b) => /Logged in to /i.test(b));
+  const activeBlock =
+    accountBlocks.find((b) => /Active account:\s*true\b/i.test(b)) ??
+    accountBlocks[0] ??
+    combined;
+
+  const accountMatch = /Logged in to [^\s]+ account ([^\s(]+)/i.exec(activeBlock)
+    ?? /Logged in to [^\s]+ as ([^\s(]+)/i.exec(activeBlock);
+  const scopesMatch = /Token scopes:\s*(.+)/i.exec(activeBlock);
   const scopes = scopesMatch
     ? scopesMatch[1]!
         .split(',')
@@ -292,9 +302,11 @@ export function parseRepoSlug(slug: string): RepoRef | null {
   return { owner, name, slug: trimmed };
 }
 
-/** Redact any embedded URL userinfo credentials before diagnostic output. */
+/** Redact any embedded URL userinfo credentials, query parameters, and fragments before diagnostic output. */
 function redactRemoteUrl(remoteUrl: string): string {
-  return remoteUrl.replace(/([a-z][a-z0-9+.-]*:\/\/)[^@/\s]+\x40/gi, '$1<redacted>@');
+  return remoteUrl
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s]+\x40/gi, '$1<redacted>@')
+    .replace(/[?#].*$/, '');
 }
 
 /** Detect the GitHub `owner/repo` from `git -C <repoRoot> remote get-url origin`. */
@@ -469,7 +481,7 @@ export function runGraphQLRead<T>(
     };
   }
 
-  const args: string[] = ['api', 'graphql', '-f', `query=${query}`];
+  const args: string[] = ['api', 'graphql', '--hostname', 'github.com', '-f', `query=${query}`];
   for (const [key, value] of Object.entries(variables)) {
     if (value === undefined || value === null) continue;
     if (RESERVED_GRAPHQL_FIELDS.has(key) || !VALID_GRAPHQL_VAR_RE.test(key)) {
@@ -487,6 +499,28 @@ export function runGraphQLRead<T>(
     }
   }
 
+  const isOnlyIssueNotFound = (envelope: {
+    data?: unknown;
+    errors?: Array<{ type?: string; message?: string; path?: unknown[] }>;
+  }): boolean => {
+    if (options?.allowNotFoundErrors !== true) return false;
+    if (envelope.data === undefined || envelope.data === null || typeof envelope.data !== 'object') return false;
+    const dataObj = envelope.data as Record<string, unknown>;
+    if ('repository' in dataObj && (dataObj.repository === null || dataObj.repository === undefined)) {
+      return false;
+    }
+    if (!Array.isArray(envelope.errors) || envelope.errors.length === 0) return false;
+    return envelope.errors.every((e) => {
+      if (Array.isArray(e?.path) && e.path.length === 1 && e.path[0] === 'repository') {
+        return false;
+      }
+      return (
+        e?.type === 'NOT_FOUND' ||
+        (typeof e?.message === 'string' && /could not resolve to an issue/i.test(e.message))
+      );
+    });
+  };
+
   const res = runner(args, options);
   if (!res.ok) {
     if (looksLikeMissingBinary(res)) {
@@ -496,6 +530,21 @@ export function runGraphQLRead<T>(
         detail: 'gh CLI is not installed or not on PATH.',
         fix: 'Install the GitHub CLI and authenticate with `gh auth login`.',
       };
+    }
+    // Real `gh api graphql` exits 1 whenever `errors` is non-empty, even on partial
+    // HTTP 200 responses where only individual aliased issues returned NOT_FOUND.
+    if (options?.allowNotFoundErrors === true && res.stdout.trim().startsWith('{')) {
+      try {
+        const partial = JSON.parse(res.stdout) as {
+          data?: T;
+          errors?: Array<{ type?: string; message?: string; path?: unknown[] }>;
+        };
+        if (partial && typeof partial === 'object' && !Array.isArray(partial) && isOnlyIssueNotFound(partial)) {
+          return { ok: true, data: partial.data as T };
+        }
+      } catch {
+        // Fall through to gh_failed below.
+      }
     }
     return {
       ok: false,
@@ -529,19 +578,10 @@ export function runGraphQLRead<T>(
 
   const envelope = parsed as {
     data?: T;
-    errors?: Array<{ type?: string; message?: string }>;
+    errors?: Array<{ type?: string; message?: string; path?: unknown[] }>;
   };
   if (Array.isArray(envelope.errors) && envelope.errors.length > 0) {
-    const onlyNotFound =
-      options?.allowNotFoundErrors === true &&
-      envelope.data !== undefined &&
-      envelope.data !== null &&
-      envelope.errors.every(
-        (e) =>
-          e?.type === 'NOT_FOUND' ||
-          (typeof e?.message === 'string' && /could not resolve to an issue/i.test(e.message)),
-      );
-    if (!onlyNotFound) {
+    if (!isOnlyIssueNotFound(envelope)) {
       const messages = envelope.errors
         .map((e) => (typeof e?.message === 'string' ? e.message : JSON.stringify(e)))
         .join('; ');
@@ -573,6 +613,9 @@ const PROJECT_METADATA_FIELDS = `
   url
   closed
   fields(first: 50) {
+    pageInfo {
+      hasNextPage
+    }
     nodes {
       ... on ProjectV2Field {
         id
@@ -601,6 +644,9 @@ const QUERY_REPO_PROJECTS = `query RoadmapGhRepoProjects($owner: String!, $name:
   viewer { login }
   repository(owner: $owner, name: $name) {
     projectsV2(first: 20) {
+      pageInfo {
+        hasNextPage
+      }
       nodes {
         ${PROJECT_METADATA_FIELDS}
       }
@@ -657,6 +703,9 @@ const QUERY_PROJECT_ITEMS_PAGE = `query RoadmapGhProjectItems($projectId: ID!, $
               repository { nameWithOwner }
               author { login }
               blockedBy(first: 50) {
+                pageInfo {
+                  hasNextPage
+                }
                 nodes {
                   id
                   number
@@ -679,6 +728,7 @@ type RawProjectNode = {
   url?: string;
   closed?: boolean;
   fields?: {
+    pageInfo?: { hasNextPage?: boolean };
     nodes?: Array<{
       id?: string;
       name?: string;
@@ -699,6 +749,7 @@ type RawIssueNode = {
   repository?: { nameWithOwner?: string | null } | null;
   author?: { login?: string | null } | null;
   blockedBy?: {
+    pageInfo?: { hasNextPage?: boolean };
     nodes?: Array<{
       id?: string;
       number?: number;
@@ -779,7 +830,7 @@ function normalizeIssue(
   for (const b of raw.blockedBy?.nodes ?? []) {
     if (!b || typeof b.number !== 'number' || typeof b.id !== 'string') continue;
     const bRepo = b.repository?.nameWithOwner;
-    if (typeof bRepo === 'string' && bRepo.trim() !== '' && bRepo.toLowerCase() !== targetSlug) {
+    if (typeof bRepo !== 'string' || bRepo.trim() === '' || bRepo.toLowerCase() !== targetSlug) {
       continue;
     }
     blockedBy.push({
@@ -823,6 +874,9 @@ function buildMappedIssuesQuery(issueNumbers: number[]): string {
       repository { nameWithOwner }
       author { login }
       blockedBy(first: 50) {
+        pageInfo {
+          hasNextPage
+        }
         nodes {
           id
           number
@@ -860,6 +914,8 @@ export function fetchRemotePlanState(
 
   let viewerLogin: string | null = null;
   let projects: RemoteProjectSummary[] = [];
+  let truncatedProjects = false;
+  const truncatedFieldsByProjectId = new Set<string>();
 
   if (params.projectNumber !== undefined) {
     type ProjectByNumData = {
@@ -883,11 +939,19 @@ export function fetchRemotePlanState(
         fix: 'Verify the --project number and ensure the Project is linked to the repository.',
       };
     }
+    if (rawProject.fields?.pageInfo?.hasNextPage === true) {
+      truncatedFieldsByProjectId.add(rawProject.id);
+    }
     projects = [normalizeProject(rawProject)];
   } else {
     type ProjectsData = {
       viewer?: { login?: string | null } | null;
-      repository?: { projectsV2?: { nodes?: Array<RawProjectNode | null> } | null } | null;
+      repository?: {
+        projectsV2?: {
+          pageInfo?: { hasNextPage?: boolean };
+          nodes?: Array<RawProjectNode | null>;
+        } | null;
+      } | null;
     };
     const metaRes = runGraphQLRead<ProjectsData>(
       runner,
@@ -897,30 +961,48 @@ export function fetchRemotePlanState(
     );
     if (!metaRes.ok) return metaRes;
     viewerLogin = typeof metaRes.data.viewer?.login === 'string' ? metaRes.data.viewer.login : null;
+    truncatedProjects = metaRes.data.repository?.projectsV2?.pageInfo?.hasNextPage === true;
     const rawNodes = metaRes.data.repository?.projectsV2?.nodes ?? [];
     projects = rawNodes
       .filter((p): p is RawProjectNode => p !== null && typeof p?.id === 'string')
-      .map(normalizeProject);
+      .map((p) => {
+        if (p.fields?.pageInfo?.hasNextPage === true) {
+          truncatedFieldsByProjectId.add(p.id);
+        }
+        return normalizeProject(p);
+      });
   }
 
   const openProjects = projects.filter((p) => !p.closed);
   const selectedProject =
     params.projectNumber !== undefined
       ? projects[0] ?? null
-      : openProjects.length === 1
-        ? openProjects[0]!
-        : projects.length === 1
-          ? projects[0]!
-          : null;
+      : truncatedProjects
+        ? null
+        : openProjects.length === 1
+          ? openProjects[0]!
+          : projects.length === 1
+            ? projects[0]!
+            : null;
+
+  const truncatedFields =
+    selectedProject !== null && truncatedFieldsByProjectId.has(selectedProject.id);
 
   const issuesByNumber = new Map<number, RemoteIssue>();
   let pagesFetched = 0;
   let truncatedPagination = false;
   let truncatedFieldValues = false;
+  let truncatedBlockedBy = false;
   const includeItems = params.includeItems !== false;
   const targetRepoSlugLower = repo.slug.toLowerCase();
+  const mappedSet = new Set(params.mappedIssueNumbers ?? []);
+  const projectReadyForItems =
+    selectedProject !== null &&
+    selectedProject.groupField !== null &&
+    selectedProject.seqField !== null &&
+    !truncatedFields;
 
-  if (includeItems && selectedProject !== null) {
+  if (includeItems && projectReadyForItems) {
     type PageData = {
       node?: {
         items?: {
@@ -957,7 +1039,7 @@ export function fetchRemotePlanState(
         }
         const issueRaw = itemNode.content as RawIssueNode;
         const issueRepo = issueRaw.repository?.nameWithOwner;
-        if (typeof issueRepo === 'string' && issueRepo.trim() !== '' && issueRepo.toLowerCase() !== targetRepoSlugLower) {
+        if (typeof issueRepo !== 'string' || issueRepo.trim() === '' || issueRepo.toLowerCase() !== targetRepoSlugLower) {
           continue;
         }
 
@@ -989,8 +1071,12 @@ export function fetchRemotePlanState(
           }
         }
 
-        if (itemNode.fieldValues?.pageInfo?.hasNextPage === true && (groupOptionId === null || seq === null)) {
+        const isRelevantItem = mappedSet.size === 0 || mappedSet.has(issueRaw.number);
+        if (isRelevantItem && itemNode.fieldValues?.pageInfo?.hasNextPage === true && (groupOptionId === null || seq === null)) {
           truncatedFieldValues = true;
+        }
+        if (isRelevantItem && issueRaw.blockedBy?.pageInfo?.hasNextPage === true) {
+          truncatedBlockedBy = true;
         }
 
         const normalized = normalizeIssue(issueRaw, repo.slug, {
@@ -1016,11 +1102,12 @@ export function fetchRemotePlanState(
   }
 
   // Fetch any mapped issues not already returned via Project items, in chunks of 50 aliases.
-  const missingNumbers = includeItems
-    ? [...new Set(params.mappedIssueNumbers ?? [])]
-        .filter((n) => Number.isInteger(n) && n > 0 && !issuesByNumber.has(n))
-        .sort((a, b) => a - b)
-    : [];
+  const missingNumbers =
+    includeItems && projectReadyForItems
+      ? [...new Set(params.mappedIssueNumbers ?? [])]
+          .filter((n) => Number.isInteger(n) && n > 0 && !issuesByNumber.has(n))
+          .sort((a, b) => a - b)
+      : [];
 
   for (let offset = 0; offset < missingNumbers.length; offset += ISSUE_ALIAS_CHUNK_SIZE) {
     const chunk = missingNumbers.slice(offset, offset + ISSUE_ALIAS_CHUNK_SIZE);
@@ -1037,8 +1124,19 @@ export function fetchRemotePlanState(
     if (!chunkRes.ok) return chunkRes;
 
     const repoObj = chunkRes.data.repository ?? {};
-    for (const rawIssue of Object.values(repoObj)) {
+    for (let idx = 0; idx < chunk.length; idx++) {
+      const queriedNumber = chunk[idx]!;
+      const rawIssue = repoObj[`issue_${idx}`];
       if (!rawIssue || typeof rawIssue.number !== 'number') continue;
+      // Reject cross-repo transferred issues or number mismatches.
+      if (rawIssue.number !== queriedNumber) continue;
+      const issueRepo = rawIssue.repository?.nameWithOwner;
+      if (typeof issueRepo !== 'string' || issueRepo.trim() === '' || issueRepo.toLowerCase() !== targetRepoSlugLower) {
+        continue;
+      }
+      if (rawIssue.blockedBy?.pageInfo?.hasNextPage === true) {
+        truncatedBlockedBy = true;
+      }
       if (!issuesByNumber.has(rawIssue.number)) {
         issuesByNumber.set(rawIssue.number, normalizeIssue(rawIssue, repo.slug));
       }
@@ -1058,6 +1156,9 @@ export function fetchRemotePlanState(
       pagesFetched,
       truncatedPagination,
       truncatedFieldValues,
+      truncatedProjects,
+      truncatedFields,
+      truncatedBlockedBy,
     },
   };
 }

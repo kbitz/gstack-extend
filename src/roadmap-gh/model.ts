@@ -4,10 +4,21 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { findDoc } from '../audit/lib/planning-docs.ts';
-import { isValidWorkItemId } from '../audit/lib/work-item-id.ts';
+import { extractInlineBulletId, futureBulletParts, isValidWorkItemId } from '../audit/lib/work-item-id.ts';
 import {
   mergeFutureArchive,
   mergeShippedArchive,
@@ -67,6 +78,7 @@ export function extractWorkItemMarker(body: string): ExtractedMarker {
 
 export type PlanMember = {
   workItemId: string;
+  kind?: 'track' | 'future';
   issueNumber: number;
   issueNodeId: string;
   title: string;
@@ -100,6 +112,12 @@ export type ExcludedSummary = {
   unmapped: Array<{ issueNumber: number; title: string; authorLogin: string | null }>;
   untrustedAuthor: Array<{ workItemId: string; issueNumber: number; authorLogin: string | null }>;
   missingFromGitHub: Array<{ workItemId: string; issueNumber: number }>;
+  nodeIdMismatch?: Array<{
+    workItemId: string;
+    issueNumber: number;
+    expectedNodeId: string;
+    actualNodeId: string;
+  }>;
 };
 
 export type RemotePlanSnapshot = {
@@ -170,18 +188,23 @@ export function filterPlanMembers(
   }
   const trustedSet = new Set(normalizedLogins);
 
-  const issueToWorkItem = new Map<number, { workItemId: string; issueNodeId?: string }>();
+  const issueToWorkItem = new Map<number, { workItemId: string; issueNodeId?: string; kind: 'track' | 'future' }>();
   for (const [workItemId, entry] of Object.entries(idMap.items)) {
-    issueToWorkItem.set(entry.issueNumber, { workItemId, issueNodeId: entry.issueNodeId });
+    issueToWorkItem.set(entry.issueNumber, {
+      workItemId,
+      issueNodeId: entry.issueNodeId,
+      kind: entry.kind ?? 'track',
+    });
   }
 
   const excluded: ExcludedSummary = {
     unmapped: [],
     untrustedAuthor: [],
     missingFromGitHub: [],
+    nodeIdMismatch: [],
   };
   const markerMismatches: MarkerMismatch[] = [];
-  const admittedIssues: Array<{ workItemId: string; issue: RemoteIssue }> = [];
+  const admittedIssues: Array<{ workItemId: string; kind: 'track' | 'future'; issue: RemoteIssue }> = [];
   const seenIssueNumbers = new Set<number>();
 
   for (const issue of remote.issues) {
@@ -197,7 +220,14 @@ export function filterPlanMembers(
     }
 
     if (mapping.issueNodeId !== undefined && issue.id !== mapping.issueNodeId) {
-      // Node ID mismatch: do not admit a different issue sharing this number.
+      // Node ID mismatch: record explicit conflict so plan never proposes a duplicate issue create.
+      seenIssueNumbers.add(issue.number);
+      excluded.nodeIdMismatch!.push({
+        workItemId: mapping.workItemId,
+        issueNumber: issue.number,
+        expectedNodeId: mapping.issueNodeId,
+        actualNodeId: issue.id,
+      });
       continue;
     }
 
@@ -213,7 +243,7 @@ export function filterPlanMembers(
       continue;
     }
 
-    admittedIssues.push({ workItemId, issue });
+    admittedIssues.push({ workItemId, kind: mapping.kind, issue });
   }
 
   for (const [workItemId, entry] of Object.entries(idMap.items)) {
@@ -237,7 +267,7 @@ export function filterPlanMembers(
   const groupOrder = new Map<string, number>();
   groupOptions.forEach((opt, idx) => groupOrder.set(opt.name, idx));
 
-  const members: PlanMember[] = admittedIssues.map(({ workItemId, issue }) => {
+  const members: PlanMember[] = admittedIssues.map(({ workItemId, kind, issue }) => {
     const marker = extractWorkItemMarker(issue.body);
     const markerValid = marker.id === workItemId && !marker.duplicate && marker.malformed.length === 0;
     if (!markerValid) {
@@ -255,13 +285,14 @@ export function filterPlanMembers(
     const blockedByWorkItemIds = [
       ...new Set(
         issue.blockedBy
-          .map((b) => admittedByNodeId.get(b.id) ?? admittedByIssueNumber.get(b.number))
+          .map((b) => (b.id ? admittedByNodeId.get(b.id) : admittedByIssueNumber.get(b.number)))
           .filter((id): id is string => id !== undefined),
       ),
     ].sort();
 
     return {
       workItemId,
+      kind,
       issueNumber: issue.number,
       issueNodeId: issue.id,
       title: issue.title,
@@ -336,6 +367,7 @@ export type FilesPlanGroup = {
 
 export type FilesPlanItem = {
   workItemId: string;
+  kind?: 'track' | 'future';
   trackId: string;
   title: string;
   groupNum: string;
@@ -355,7 +387,15 @@ export type LoadFilesPlanResult =
   | { ok: true; plan: FilesPlan }
   | {
       ok: false;
-      code: 'missing_roadmap' | 'roadmap_read_error' | 'roadmap_parse_error' | 'missing_work_item_id' | 'duplicate_work_item_id';
+      code:
+        | 'missing_roadmap'
+        | 'roadmap_read_error'
+        | 'roadmap_parse_error'
+        | 'missing_work_item_id'
+        | 'invalid_work_item_id'
+        | 'duplicate_work_item_id'
+        | 'duplicate_track_heading'
+        | 'unresolved_blocker';
       detail: string;
       fix: string;
     };
@@ -381,7 +421,7 @@ export function loadFilesPlan(repoRoot: string): LoadFilesPlanResult {
     parsed = parseRoadmap(readFileSync(roadmapPath, 'utf8'));
     const shippedPath = findDoc(repoRoot, 'roadmap-shipped.md');
     if (shippedPath !== null) {
-      const shippedParsed = parseRoadmap(readFileSync(shippedPath, 'utf8'));
+      const shippedParsed = parseRoadmap(readFileSync(shippedPath, 'utf8'), { fromShippedArchive: true });
       parsed = mergeShippedArchive(parsed, shippedParsed);
     }
     const futurePath = findDoc(repoRoot, 'roadmap-future.md');
@@ -437,7 +477,40 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
   }
   for (const legacy of roadmap.legacyShippedTracks ?? []) {
     if (legacy.workItemId && isValidWorkItemId(legacy.workItemId)) {
-      trackLabelToWorkItemId.set(legacy.label.toUpperCase(), legacy.workItemId);
+      const key = legacy.label.toUpperCase();
+      if (!trackLabelToWorkItemId.has(key)) {
+        trackLabelToWorkItemId.set(key, legacy.workItemId);
+      }
+    }
+  }
+
+  // Reject parser-recorded duplicate/malformed _id: diagnostics and repeated active Track headings.
+  for (const t of roadmap.tracks) {
+    if (t.workItemIdError) {
+      return {
+        ok: false,
+        code: 'invalid_work_item_id',
+        detail: `Track ${t.id} has a ${t.workItemIdError} _id: line in ROADMAP.md.`,
+        fix: 'Keep exactly one valid _id: wi-<hex>_ line per Track in ROADMAP.md.',
+      };
+    }
+  }
+  for (const extra of roadmap.extraTrackWorkItems ?? []) {
+    if (!extra.shipped && !extra.fromShippedArchive) {
+      return {
+        ok: false,
+        code: 'duplicate_track_heading',
+        detail: `Duplicate active Track heading "Track ${extra.label}" detected in ROADMAP.md.`,
+        fix: 'Give every active Track a unique Track heading and _id: wi-<hex>_ line.',
+      };
+    }
+    if (extra.workItemIdError) {
+      return {
+        ok: false,
+        code: 'invalid_work_item_id',
+        detail: `Track ${extra.label} has a ${extra.workItemIdError} _id: line.`,
+        fix: 'Keep at most one valid _id: wi-<hex>_ line per Track.',
+      };
     }
   }
 
@@ -487,6 +560,7 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
     const blockedByResolved = new Set<string>();
     for (const rawRef of t.blockedBy) {
       const trimmed = rawRef.trim();
+      if (trimmed === '') continue;
       if (isValidWorkItemId(trimmed)) {
         blockedByResolved.add(trimmed);
         continue;
@@ -494,12 +568,24 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
       const trackMatch = /^(?:Track\s+)?([0-9]+[A-Z](?:\.[0-9]+)?)$/i.exec(trimmed);
       if (trackMatch) {
         const mapped = trackLabelToWorkItemId.get(trackMatch[1]!.toUpperCase());
-        if (mapped) blockedByResolved.add(mapped);
+        if (mapped) {
+          blockedByResolved.add(mapped);
+          continue;
+        }
+      }
+      if (isActive) {
+        return {
+          ok: false,
+          code: 'unresolved_blocker',
+          detail: `Track ${t.id} declares unresolved _blocked-by: reference "${trimmed}".`,
+          fix: 'Reference an existing Track label with a valid _id: or a canonical wi-<hex> ID in _blocked-by:.',
+        };
       }
     }
 
     items.push({
       workItemId: t.workItemId,
+      kind: 'track',
       trackId: t.id,
       title: `Track ${t.id}: ${t.title}`,
       groupNum: t.groupNum,
@@ -516,12 +602,50 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
     seenWorkItemIds.set(legacy.workItemId, legacy.label);
     items.push({
       workItemId: legacy.workItemId,
+      kind: 'track',
       trackId: legacy.label,
       title: `Track ${legacy.label}`,
       groupNum: '0',
       groupLabel: null,
       seq: null,
       state: 'CLOSED',
+      blockedBy: [],
+    });
+  }
+
+  // Project Future bullets that carry a valid canonical work-item ID.
+  for (const bullet of roadmap.futureBullets ?? []) {
+    const parsedId = extractInlineBulletId(bullet);
+    if (parsedId === null) continue;
+    if (parsedId.duplicate || parsedId.id === null || !isValidWorkItemId(parsedId.id)) {
+      return {
+        ok: false,
+        code: 'invalid_work_item_id',
+        detail: `Future bullet has a malformed or duplicate _id: in ROADMAP.md / roadmap-future.md.`,
+        fix: 'Keep at most one valid _id: wi-<hex>_ per Future bullet.',
+      };
+    }
+    const prevOwner = seenWorkItemIds.get(parsedId.id);
+    if (prevOwner !== undefined) {
+      return {
+        ok: false,
+        code: 'duplicate_work_item_id',
+        detail: `Duplicate work-item ID "${parsedId.id}" on ${prevOwner} and Future bullet.`,
+        fix: 'Ensure every Track and Future item has a unique _id: wi-<hex>_.',
+      };
+    }
+    seenWorkItemIds.set(parsedId.id, `Future(${parsedId.id})`);
+    const parts = futureBulletParts(bullet);
+    const title = parts.title.trim() || parsedId.id;
+    items.push({
+      workItemId: parsedId.id,
+      kind: 'future',
+      trackId: 'Future',
+      title,
+      groupNum: 'future',
+      groupLabel: null,
+      seq: null,
+      state: 'OPEN',
       blockedBy: [],
     });
   }
@@ -538,21 +662,20 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
 
 // ─── External staging writer ────────────────────────────────────────────
 
-function atomicWriteFile(destPath: string, content: string): void {
-  const suffix = randomBytes(6).toString('hex');
-  const tmpPath = `${destPath}.tmp.${suffix}`;
-  try {
-    writeFileSync(tmpPath, content, 'utf8');
-    renameSync(tmpPath, destPath);
-  } catch (error) {
-    rmSync(tmpPath, { force: true });
-    throw error;
-  }
+function sanitizeHeadingText(raw: string): string {
+  return raw.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function sanitizeOpenTrackTitle(raw: string): string {
+  const oneLine = sanitizeHeadingText(raw);
+  // Prevent an OPEN GitHub issue title ending in `✓ Shipped` from being parsed as shipped.
+  return oneLine.replace(/\s*✓\s*Shipped\s*$/i, ' (Shipped)');
 }
 
 function stripTrackHeadingPrefix(title: string): { trackId: string | null; cleanTitle: string } {
-  const m = /^Track\s+([0-9]+[A-Z](?:\.[0-9]+)?)\s*[:—–-]\s*(.+)$/i.exec(title.trim());
-  if (!m) return { trackId: null, cleanTitle: title.trim() };
+  const normalized = sanitizeHeadingText(title);
+  const m = /^Track\s+([0-9]+[A-Z](?:\.[0-9]+)?)\s*[:—–-]\s*(.+)$/i.exec(normalized);
+  if (!m) return { trackId: null, cleanTitle: normalized };
   return { trackId: m[1]!.toUpperCase(), cleanTitle: m[2]!.trim() };
 }
 
@@ -594,12 +717,13 @@ export function renderStagedRoadmap(snapshot: RemotePlanSnapshot): string {
     '',
   ];
 
-  const openMembers = snapshot.members.filter((m) => m.state !== 'CLOSED');
+  const openTrackMembers = snapshot.members.filter((m) => m.state !== 'CLOSED' && m.kind !== 'future');
+  const openFutureMembers = snapshot.members.filter((m) => m.state !== 'CLOSED' && m.kind === 'future');
   const closedMembers = snapshot.members.filter((m) => m.state === 'CLOSED');
 
   lines.push('## Current Plan', '');
 
-  // Group open members by Group option order, plus an Unassigned bucket if needed.
+  // Group open track members by Group option order, plus an Unassigned bucket if needed.
   const orderedGroups: Array<{ label: string; members: PlanMember[] }> = [];
   const byGroup = new Map<string, PlanMember[]>();
   for (const opt of snapshot.groupOptions) {
@@ -608,7 +732,7 @@ export function renderStagedRoadmap(snapshot: RemotePlanSnapshot): string {
     orderedGroups.push({ label: opt.name, members: bucket });
   }
   const unassigned: PlanMember[] = [];
-  for (const m of openMembers) {
+  for (const m of openTrackMembers) {
     if (m.groupOptionName && byGroup.has(m.groupOptionName)) {
       byGroup.get(m.groupOptionName)!.push(m);
     } else if (m.groupOptionName) {
@@ -632,14 +756,15 @@ export function renderStagedRoadmap(snapshot: RemotePlanSnapshot): string {
 
     let groupNum: string;
     let groupTitle: string;
-    const prefix = /^Group\s+(\d+)\s*[:—–-]\s*(.+)$/i.exec(group.label);
+    const cleanLabel = sanitizeHeadingText(group.label);
+    const prefix = /^Group\s+(\d+)\s*[:—–-]\s*(.+)$/i.exec(cleanLabel);
     if (prefix && !usedGroupNums.has(prefix[1]!)) {
       groupNum = prefix[1]!;
       groupTitle = prefix[2]!.trim();
     } else {
       while (usedGroupNums.has(String(fallbackGroupNum))) fallbackGroupNum++;
       groupNum = String(fallbackGroupNum++);
-      groupTitle = group.label;
+      groupTitle = cleanLabel;
     }
     usedGroupNums.add(groupNum);
 
@@ -655,14 +780,24 @@ export function renderStagedRoadmap(snapshot: RemotePlanSnapshot): string {
     sortedMembers.forEach((member, idx) => {
       const { trackId: parsedTrackId, cleanTitle } = stripTrackHeadingPrefix(member.title);
       const trackId = allocateTrackId(groupNum, parsedTrackId, idx, usedTrackIds);
+      const safeTitle = sanitizeOpenTrackTitle(cleanTitle);
 
-      lines.push(`#### Track ${trackId}: ${cleanTitle}`);
+      lines.push(`#### Track ${trackId}: ${safeTitle}`);
       lines.push(`_id: ${member.workItemId}_`);
       if (member.blockedByWorkItemIds.length > 0) {
         lines.push(`_blocked-by: ${member.blockedByWorkItemIds.join(', ')}_`);
       }
       lines.push('');
     });
+  }
+
+  if (openFutureMembers.length > 0) {
+    lines.push('## Future', '');
+    for (const member of openFutureMembers) {
+      const safeTitle = sanitizeHeadingText(member.title);
+      lines.push(`- **${safeTitle}** — **ID:** ${member.workItemId}`);
+    }
+    lines.push('');
   }
 
   if (closedMembers.length > 0) {
@@ -673,7 +808,7 @@ export function renderStagedRoadmap(snapshot: RemotePlanSnapshot): string {
     closedMembers.forEach((member, idx) => {
       const { trackId: parsedTrackId, cleanTitle } = stripTrackHeadingPrefix(member.title);
       const trackId = allocateTrackId(String(shippedGroupNum), parsedTrackId, idx, usedTrackIds);
-      lines.push(`#### Track ${trackId}: ${cleanTitle} ✓ Shipped`);
+      lines.push(`#### Track ${trackId}: ${sanitizeHeadingText(cleanTitle)} ✓ Shipped`);
       lines.push(`_id: ${member.workItemId}_`);
       lines.push('');
     });
@@ -688,31 +823,84 @@ export type WriteStagingResult = {
   roadmapPath: string;
 };
 
-/** Atomically write `snapshot.json` and `ROADMAP.md` inside `stagingDir`. */
+function ensurePointerSymlink(linkPath: string, targetRel: string): void {
+  try {
+    const stat = lstatSync(linkPath);
+    if (stat.isSymbolicLink() && readlinkSync(linkPath) === targetRel) {
+      return;
+    }
+  } catch {
+    // Link does not exist yet.
+  }
+  const tmpLink = `${linkPath}.tmp.${randomBytes(6).toString('hex')}`;
+  try {
+    symlinkSync(targetRel, tmpLink);
+    renameSync(tmpLink, linkPath);
+  } catch (error) {
+    rmSync(tmpLink, { force: true });
+    throw error;
+  }
+}
+
+/**
+ * Atomically publish `snapshot.json` and `ROADMAP.md` as a single generation
+ * inside `stagingDir` with owner-only permissions (`0700` dirs, `0600` files).
+ */
 export function writeStagingFiles(
   stagingDir: string,
   snapshot: RemotePlanSnapshot,
+  options?: { verifyContainment?: () => void },
 ): WriteStagingResult {
   // Render both payloads completely before touching the filesystem.
   const snapshotContent = `${JSON.stringify(snapshot, null, 2)}\n`;
   const roadmapContent = renderStagedRoadmap(snapshot);
 
-  mkdirSync(stagingDir, { recursive: true });
+  mkdirSync(stagingDir, { recursive: true, mode: 0o700 });
+  if (options?.verifyContainment) {
+    options.verifyContainment();
+  }
+  const stagingLstat = lstatSync(stagingDir);
+  if (stagingLstat.isSymbolicLink() || !stagingLstat.isDirectory()) {
+    throw new Error(`Staging path "${stagingDir}" is not a regular directory.`);
+  }
+  chmodSync(stagingDir, 0o700);
+
+  const generationsDir = join(stagingDir, 'generations');
+  mkdirSync(generationsDir, { recursive: true, mode: 0o700 });
+  chmodSync(generationsDir, 0o700);
+
+  const suffix = randomBytes(6).toString('hex');
+  const genName = `gen-${Date.now()}-${suffix}`;
+  const genDir = join(generationsDir, genName);
+  const currentLink = join(stagingDir, 'current');
+  const tmpCurrentLink = join(stagingDir, `.current.tmp.${suffix}`);
   const snapshotPath = join(stagingDir, 'snapshot.json');
   const roadmapPath = join(stagingDir, 'ROADMAP.md');
-  const suffix = randomBytes(6).toString('hex');
-  const snapshotTmp = `${snapshotPath}.tmp.${suffix}`;
-  const roadmapTmp = `${roadmapPath}.tmp.${suffix}`;
 
   try {
-    writeFileSync(snapshotTmp, snapshotContent, 'utf8');
-    writeFileSync(roadmapTmp, roadmapContent, 'utf8');
-    renameSync(snapshotTmp, snapshotPath);
-    renameSync(roadmapTmp, roadmapPath);
+    mkdirSync(genDir, { mode: 0o700 });
+    writeFileSync(join(genDir, 'snapshot.json'), snapshotContent, { encoding: 'utf8', mode: 0o600 });
+    writeFileSync(join(genDir, 'ROADMAP.md'), roadmapContent, { encoding: 'utf8', mode: 0o600 });
+    // Single atomic swap publishes both snapshot.json and ROADMAP.md together.
+    symlinkSync(join('generations', genName), tmpCurrentLink);
+    renameSync(tmpCurrentLink, currentLink);
+    ensurePointerSymlink(snapshotPath, join('current', 'snapshot.json'));
+    ensurePointerSymlink(roadmapPath, join('current', 'ROADMAP.md'));
   } catch (error) {
-    rmSync(snapshotTmp, { force: true });
-    rmSync(roadmapTmp, { force: true });
+    rmSync(tmpCurrentLink, { force: true });
+    rmSync(genDir, { recursive: true, force: true });
     throw error;
+  }
+
+  // Best-effort cleanup of previous generations.
+  try {
+    for (const entry of readdirSync(generationsDir)) {
+      if (entry !== genName) {
+        rmSync(join(generationsDir, entry), { recursive: true, force: true });
+      }
+    }
+  } catch {
+    // Non-fatal cleanup error.
   }
 
   return { stagingDir, snapshotPath, roadmapPath };
@@ -898,9 +1086,10 @@ export function computePlanDiff(
   for (const m of snapshot.members) {
     memberById.set(m.workItemId, m);
   }
-  const excludedMappedIds = new Set<string>(
-    snapshot.excluded.untrustedAuthor.map((e) => e.workItemId),
-  );
+  const excludedMappedIds = new Set<string>([
+    ...snapshot.excluded.untrustedAuthor.map((e) => e.workItemId),
+    ...(snapshot.excluded.nodeIdMismatch ?? []).map((e) => e.workItemId),
+  ]);
 
   const issuesCreate: PlanDiff['operations']['issuesCreate'] = [];
   const issuesUpdate: PlanDiff['operations']['issuesUpdate'] = [];
@@ -938,10 +1127,11 @@ export function computePlanDiff(
       continue;
     }
 
-    // Active (OPEN) Track
+    // Active (OPEN) Track or Future item
+    const safeDesiredBlockers = item.blockedBy.filter((bId) => !excludedMappedIds.has(bId));
     if (!remote) {
       // Do not propose creating a duplicate issue if this workItemId is already
-      // mapped to an existing issue that was excluded by trust policy.
+      // mapped to an existing issue that was excluded by trust or node-ID policy.
       if (excludedMappedIds.has(item.workItemId)) {
         continue;
       }
@@ -952,7 +1142,7 @@ export function computePlanDiff(
         bodyMarker: formatWorkItemMarker(item.workItemId),
         group: item.groupLabel,
         seq: item.seq,
-        blockedBy: item.blockedBy,
+        blockedBy: safeDesiredBlockers,
       });
       continue;
     }
@@ -979,31 +1169,33 @@ export function computePlanDiff(
       });
     }
 
-    if (!remote.inProject) {
-      projectItemsAdd.push({
-        workItemId: item.workItemId,
-        issueNumber: remote.issueNumber,
-      });
-    }
+    if (item.kind !== 'future') {
+      if (!remote.inProject) {
+        projectItemsAdd.push({
+          workItemId: item.workItemId,
+          issueNumber: remote.issueNumber,
+        });
+      }
 
-    const plannedGroupOptionId = item.groupLabel !== null ? plannedOptionIdByLabel.get(item.groupLabel) ?? null : null;
-    const groupChanged =
-      plannedGroupOptionId !== null && remote.groupOptionId !== null
-        ? remote.groupOptionId !== plannedGroupOptionId
-        : remote.groupOptionName !== item.groupLabel;
-    const seqChanged = remote.seq !== item.seq;
-    if (groupChanged || seqChanged) {
-      fieldUpdates.push({
-        workItemId: item.workItemId,
-        issueNumber: remote.issueNumber,
-        ...(groupChanged ? { group: { from: remote.groupOptionName, to: item.groupLabel } } : {}),
-        ...(seqChanged ? { seq: { from: remote.seq, to: item.seq } } : {}),
-      });
+      const plannedGroupOptionId = item.groupLabel !== null ? plannedOptionIdByLabel.get(item.groupLabel) ?? null : null;
+      const groupChanged =
+        plannedGroupOptionId !== null && remote.groupOptionId !== null
+          ? remote.groupOptionId !== plannedGroupOptionId
+          : remote.groupOptionName !== item.groupLabel;
+      const seqChanged = remote.seq !== item.seq;
+      if (groupChanged || seqChanged) {
+        fieldUpdates.push({
+          workItemId: item.workItemId,
+          issueNumber: remote.issueNumber,
+          ...(groupChanged ? { group: { from: remote.groupOptionName, to: item.groupLabel } } : {}),
+          ...(seqChanged ? { seq: { from: remote.seq, to: item.seq } } : {}),
+        });
+      }
     }
 
     const remoteBlockers = new Set(remote.blockedByWorkItemIds);
-    const desiredBlockers = new Set(item.blockedBy);
-    for (const blockerId of item.blockedBy) {
+    const desiredBlockers = new Set(safeDesiredBlockers);
+    for (const blockerId of safeDesiredBlockers) {
       if (!remoteBlockers.has(blockerId)) {
         blockedByAdd.push({
           workItemId: item.workItemId,

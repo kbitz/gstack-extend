@@ -6,9 +6,9 @@
  * reads credential or token files.
  */
 
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { findDoc } from '../audit/lib/planning-docs.ts';
 import { isValidWorkItemId } from '../audit/lib/work-item-id.ts';
 
@@ -18,6 +18,7 @@ export const DEFAULT_PLAN_BACKEND: PlanBackend = 'files';
 
 export const ID_MAP_SCHEMA = 'roadmap-gh-map/v1' as const;
 export const DEFAULT_ID_MAP_REL = '.gstack/roadmap-gh-map.json';
+export const MAX_GRAPHQL_INT32 = 2_147_483_647;
 
 const REPO_SLUG_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 const GITHUB_LOGIN_RE = /^[A-Za-z0-9][A-Za-z0-9_[\]-]*$/;
@@ -72,16 +73,18 @@ export function maskMarkdownCode(text: string): string[] {
 
   for (let i = 0; i < rawLines.length; i++) {
     const line = rawLines[i]!;
+    // Strip optional blockquote prefixes so blockquoted fenced examples are also masked.
+    const unquoted = line.replace(/^(?: {0,3}> ?)+/, '');
     if (fence) {
       fenced.add(i);
-      const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line);
+      const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(unquoted);
       if (close && close[1]!.charAt(0) === fence.char && close[1]!.length >= fence.len) {
         fence = undefined;
       }
       continue;
     }
     // CommonMark: backtick fence info strings cannot contain backticks.
-    const open = /^ {0,3}(?:(`{3,})([^`]*)|(~{3,})(.*))$/.exec(line);
+    const open = /^ {0,3}(?:(`{3,})([^`]*)|(~{3,})(.*))$/.exec(unquoted);
     if (open) {
       const marker = open[1] ?? open[3]!;
       fence = { char: marker.charAt(0), len: marker.length };
@@ -176,6 +179,11 @@ export function readPlanBackend(claudeMdContent: string): PlanBackendResult {
     const lineNo = i + 1;
     const rawLine = lines[i]!.replace(/\r$/, '');
     const masked = maskedLines[i]!;
+
+    // Ignore markers inside Markdown blockquotes (quoted documentation examples).
+    if (/^ {0,3}>/.test(rawLine)) {
+      continue;
+    }
 
     for (const match of masked.matchAll(PLAN_BACKEND_MARKER_RE)) {
       if (/^( {4}|\t)/.test(rawLine)) {
@@ -295,6 +303,42 @@ export function readIdMap(
     };
   }
 
+  if (!isExplicit) {
+    // Refuse symlinks or files resolving outside repoRoot for repo-discovered default ID maps.
+    try {
+      const lstat = lstatSync(resolvedPath);
+      if (lstat.isSymbolicLink() || !lstat.isFile()) {
+        return {
+          ok: false,
+          code: 'invalid_map',
+          path: resolvedPath,
+          detail: `Refusing non-regular or symlinked ID map at ${resolvedPath}.`,
+          fix: `Replace ${DEFAULT_ID_MAP_REL} with a regular file inside the repository, or pass an explicit --map <path>.`,
+        };
+      }
+      const canonicalRepo = canonicalizePath(repoRoot);
+      const realMapPath = realpathSync(resolvedPath);
+      if (!isInsideOrEqual(realMapPath, canonicalRepo)) {
+        return {
+          ok: false,
+          code: 'invalid_map',
+          path: resolvedPath,
+          detail: `Refusing ID map ${resolvedPath} because it resolves outside the repository (${realMapPath}).`,
+          fix: `Keep ${DEFAULT_ID_MAP_REL} inside the repository without symlinks, or pass an explicit --map <path>.`,
+        };
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return {
+        ok: false,
+        code: 'invalid_map',
+        path: resolvedPath,
+        detail: `Unable to stat ID map at ${resolvedPath}: ${message}`,
+        fix: 'Verify file permissions or pass a readable JSON file with --map <path>.',
+      };
+    }
+  }
+
   let rawText: string;
   try {
     rawText = readFileSync(resolvedPath, 'utf8');
@@ -352,8 +396,13 @@ export function readIdMap(
   }
 
   if (parsed.projectNumber !== undefined) {
-    if (typeof parsed.projectNumber !== 'number' || !Number.isInteger(parsed.projectNumber) || parsed.projectNumber <= 0) {
-      return fail(`projectNumber must be a positive integer, got ${JSON.stringify(parsed.projectNumber)}`);
+    if (
+      typeof parsed.projectNumber !== 'number' ||
+      !Number.isInteger(parsed.projectNumber) ||
+      parsed.projectNumber <= 0 ||
+      parsed.projectNumber > MAX_GRAPHQL_INT32
+    ) {
+      return fail(`projectNumber must be a positive 32-bit integer, got ${JSON.stringify(parsed.projectNumber)}`);
     }
     map.projectNumber = parsed.projectNumber;
   }
@@ -386,8 +435,13 @@ export function readIdMap(
     }
 
     const issueNumber = rawEntry.issueNumber;
-    if (typeof issueNumber !== 'number' || !Number.isInteger(issueNumber) || issueNumber <= 0) {
-      return fail(`items["${workItemId}"].issueNumber must be a positive integer`);
+    if (
+      typeof issueNumber !== 'number' ||
+      !Number.isInteger(issueNumber) ||
+      issueNumber <= 0 ||
+      issueNumber > MAX_GRAPHQL_INT32
+    ) {
+      return fail(`items["${workItemId}"].issueNumber must be a positive 32-bit integer`);
     }
 
     const existingOwner = seenIssueNumbers.get(issueNumber);
@@ -450,7 +504,7 @@ function canonicalizePath(targetPath: string): string {
 
 function isInsideOrEqual(candidate: string, root: string): boolean {
   const rel = relative(root, candidate);
-  return rel === '' || (rel !== '..' && !rel.startsWith('../') && !rel.startsWith('..\\') && !isAbsolute(rel));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
 
 function findGitWorktreeRoot(startDir: string): string | null {

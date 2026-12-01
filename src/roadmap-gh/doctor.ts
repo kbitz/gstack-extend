@@ -145,8 +145,20 @@ export function runDoctor(options: RunDoctorOptions): DoctorReport {
 
   // 5. repo
   let resolvedRepo: RepoRef | null = null;
-  const candidateSlug = options.repoSlug ?? (idMapRes.ok ? idMapRes.map.repo : undefined);
-  if (candidateSlug !== undefined) {
+  const mapRepo = idMapRes.ok ? idMapRes.map.repo : undefined;
+  const candidateSlug = options.repoSlug ?? mapRepo;
+  if (
+    options.repoSlug !== undefined &&
+    mapRepo !== undefined &&
+    options.repoSlug.toLowerCase() !== mapRepo.toLowerCase()
+  ) {
+    checks.push({
+      name: 'repo',
+      status: 'fail',
+      detail: `--repo "${options.repoSlug}" conflicts with ID map repo "${mapRepo}".`,
+      fix: 'Use matching --repo and ID map repo values, or pass a repo-specific --map <path>.',
+    });
+  } else if (candidateSlug !== undefined) {
     const parsed = parseRepoSlug(candidateSlug);
     if (parsed !== null) {
       resolvedRepo = parsed;
@@ -214,15 +226,17 @@ export function runDoctor(options: RunDoctorOptions): DoctorReport {
       const selected = remoteRes.state.selectedProject;
       if (selected === null) {
         const count = remoteRes.state.projects.length;
+        const truncated = remoteRes.state.truncatedProjects === true;
         checks.push({
           name: 'project',
           status: 'fail',
-          detail:
-            count === 0
+          detail: truncated
+            ? `Repository ${resolvedRepo.slug} has more than ${count} linked GitHub Projects (truncated); cannot confirm a unique Project automatically.`
+            : count === 0
               ? `No GitHub Project v2 linked to ${resolvedRepo.slug}.`
               : `Found ${count} GitHub Projects linked to ${resolvedRepo.slug}; expected exactly one selected Project per repository.`,
           fix:
-            count === 0
+            count === 0 && !truncated
               ? 'Link one GitHub Project v2 to the repository or pass --project <number>.'
               : 'Pass --project <number> or set projectNumber in .gstack/roadmap-gh-map.json to select one Project.',
         });
@@ -249,7 +263,14 @@ export function runDoctor(options: RunDoctorOptions): DoctorReport {
             ? `GitHub due-date field(s) [${selected.dueDateFields.map((f) => f.name).join(', ')}] left untouched`
             : 'GitHub due-date field left untouched';
 
-        if (missingFields.length > 0) {
+        if (remoteRes.state.truncatedFields === true) {
+          checks.push({
+            name: 'project-fields',
+            status: 'fail',
+            detail: `Project #${selected.number} has more than 50 fields (truncated); cannot verify Group, Seq, and due-date fields safely.`,
+            fix: 'Reduce Project fields to <= 50 so all custom and due-date fields fit in the metadata read.',
+          });
+        } else if (missingFields.length > 0) {
           checks.push({
             name: 'project-fields',
             status: 'fail',
