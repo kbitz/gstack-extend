@@ -495,15 +495,34 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
       };
     }
   }
+  const activeTrackLabels = new Set(
+    roadmap.tracks.filter((t) => t.state !== 'shipped').map((t) => t.id.toUpperCase()),
+  );
+  const shippedTrackLabels = new Set<string>();
+  for (const t of roadmap.tracks) {
+    if (t.state === 'shipped') shippedTrackLabels.add(t.id.toUpperCase());
+  }
+  for (const legacy of roadmap.legacyShippedTracks ?? []) {
+    shippedTrackLabels.add(legacy.label.toUpperCase());
+  }
+
   for (const extra of roadmap.extraTrackWorkItems ?? []) {
-    return {
-      ok: false,
-      code: extra.workItemIdError ? 'invalid_work_item_id' : 'duplicate_track_heading',
-      detail: extra.workItemIdError
-        ? `Track ${extra.label} has a ${extra.workItemIdError} _id: line.`
-        : `Duplicate Track heading "Track ${extra.label}" detected across ROADMAP.md / shipped archive.`,
-      fix: 'Give every Track (active and shipped) a unique Track heading and _id: wi-<hex>_ line.',
-    };
+    if (extra.workItemIdError) {
+      return {
+        ok: false,
+        code: 'invalid_work_item_id',
+        detail: `Track ${extra.label} has a ${extra.workItemIdError} _id: line.`,
+        fix: 'Keep exactly one valid _id: wi-<hex>_ line per Track.',
+      };
+    }
+    if (activeTrackLabels.has(extra.label.toUpperCase())) {
+      return {
+        ok: false,
+        code: 'duplicate_track_heading',
+        detail: `Duplicate Track heading "Track ${extra.label}" collides with an active Track.`,
+        fix: 'Give every active Track a unique Track heading and _id: wi-<hex>_ line.',
+      };
+    }
   }
   for (const legacy of roadmap.legacyShippedTracks ?? []) {
     if (legacy.workItemIdError) {
@@ -613,7 +632,8 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
       }
       const trackMatch = /^(?:Track\s+)?([0-9]+[A-Z](?:\.[0-9]+)?)$/i.exec(trimmed);
       if (trackMatch) {
-        const mapped = trackLabelToWorkItemId.get(trackMatch[1]!.toUpperCase());
+        const labelKey = trackMatch[1]!.toUpperCase();
+        const mapped = trackLabelToWorkItemId.get(labelKey);
         if (mapped) {
           if (isActive && mapped === t.workItemId) {
             return {
@@ -624,6 +644,10 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
             };
           }
           blockedByResolved.add(mapped);
+          continue;
+        }
+        // A shipped/archived Track that predates work-item IDs is already landed.
+        if (shippedTrackLabels.has(labelKey)) {
           continue;
         }
       }
@@ -742,7 +766,7 @@ function sanitizeOpenTrackTitle(raw: string): string {
 function sanitizeFutureBulletTitle(raw: string): string {
   return sanitizeHeadingText(raw)
     .replace(/\*\*/g, '')
-    .replace(/\bID:\s*wi-[0-9a-f]+\b/gi, '[id-removed]')
+    .replace(/(?<![A-Za-z0-9])[_*]*id[_*]*:\s*[*_]*wi-[A-Za-z0-9-]+[*_]*/gi, '[id-removed]')
     .trim();
 }
 
@@ -954,6 +978,10 @@ export function writeStagingFiles(
   }
   if (!existedBefore) {
     chmodSync(stagingDir, 0o700);
+  } else if ((stagingLstat.mode & 0o022) !== 0) {
+    throw new Error(
+      `Staging directory "${stagingDir}" is group- or world-writable; pass a private (0700) directory.`,
+    );
   }
 
   const snapshotPath = join(stagingDir, 'snapshot.json');
@@ -1081,21 +1109,21 @@ function computeGroupFieldOptionsDiff(
     }
   }
 
-  const planned: GroupOptionPlanEntry[] = [];
+  const desiredEntries: GroupOptionPlanEntry[] = [];
   const usedIds = new Set<string>();
 
   for (const g of desiredGroups) {
     const exact = byExactName.get(g.label);
     if (exact && !usedIds.has(exact.id)) {
       usedIds.add(exact.id);
-      planned.push({ id: exact.id, name: g.label, action: 'keep' });
+      desiredEntries.push({ id: exact.id, name: g.label, action: 'keep' });
       continue;
     }
     const prefixKey = groupPrefixKey(g.label);
     const byNum = prefixKey ? byPrefix.get(prefixKey) : undefined;
     if (byNum && !usedIds.has(byNum.id)) {
       usedIds.add(byNum.id);
-      planned.push({
+      desiredEntries.push({
         id: byNum.id,
         name: g.label,
         action: byNum.name === g.label ? 'keep' : 'rename',
@@ -1103,23 +1131,30 @@ function computeGroupFieldOptionsDiff(
       });
       continue;
     }
-    planned.push({ id: null, name: g.label, action: 'add' });
+    desiredEntries.push({ id: null, name: g.label, action: 'add' });
   }
 
-  // Preserve unmatched existing non-roadmap single-select options so downstream
-  // apply updates never delete unrelated board options.
+  // Slot matched roadmap entries (in desiredGroups order) into the existing roadmap-occupied
+  // slots so unrelated non-roadmap board options (e.g. "Triage") stay in their original positions.
+  const matchedDesired = desiredEntries.filter((e) => e.id !== null);
+  const addedDesired = desiredEntries.filter((e) => e.id === null);
+  const planned: GroupOptionPlanEntry[] = [];
+  let matchedCursor = 0;
   for (const opt of existingOptions) {
-    if (!usedIds.has(opt.id)) {
-      usedIds.add(opt.id);
+    if (usedIds.has(opt.id)) {
+      planned.push(matchedDesired[matchedCursor++]!);
+    } else {
       planned.push({ id: opt.id, name: opt.name, action: 'keep' });
     }
   }
+  for (const added of addedDesired) {
+    planned.push(added);
+  }
 
   // Check whether the ordered sequence of desired roadmap options changed.
-  const hasAddOrRename = planned.some((p) => p.action !== 'keep');
+  const hasAddOrRename = desiredEntries.some((p) => p.action !== 'keep');
   const existingOrder = existingOptions.map((o) => o.id);
-  const desiredCount = desiredGroups.length;
-  const matchedOrder = planned.slice(0, desiredCount).map((p) => p.id).filter((id): id is string => id !== null);
+  const matchedOrder = matchedDesired.map((p) => p.id!);
   let reordered = false;
   let lastIdx = -1;
   for (const id of matchedOrder) {

@@ -99,6 +99,12 @@ function advanceLine(line: number, raw: string): number {
  * Indented code blocks are returned with `indentedCode: true` so callers can
  * either ignore them or fail closed on ambiguous indented directives.
  */
+function stripHtmlElementTagsPreservingLines(raw: string): string {
+  // Replace HTML element start/end tags (including quoted attributes that may contain
+  // literal `<!-- ... -->` text) while preserving newlines so line numbers stay exact.
+  return raw.replace(/<\/?[A-Za-z](?:[^>"']|"[^"]*"|'[^']*')*>/g, (m) => m.replace(/[^\n]/g, ' '));
+}
+
 export function collectMarkdownHtmlTokens(content: string): ActiveHtmlToken[] {
   if (content === '') return [];
   const normalized = content
@@ -119,7 +125,10 @@ export function collectMarkdownHtmlTokens(content: string): ActiveHtmlToken[] {
       } else if (token.type === 'blockquote' || token.type === 'codespan' || token.type === 'space') {
         // Skip quoted examples and inline code spans.
       } else if (token.type === 'html') {
-        results.push({ line: line + 1, text: token.raw, indentedCode: false });
+        const commentOnly = stripHtmlElementTagsPreservingLines(token.raw);
+        if (commentOnly.includes('<!--')) {
+          results.push({ line: line + 1, text: commentOnly, indentedCode: false });
+        }
       } else if (token.type === 'list') {
         let itemLine = line;
         for (const item of (token as Tokens.List).items) {
@@ -131,9 +140,10 @@ export function collectMarkdownHtmlTokens(content: string): ActiveHtmlToken[] {
         for (const cell of tableToken.header) {
           if (Array.isArray(cell.tokens)) walk(cell.tokens, line);
         }
-        for (const row of tableToken.rows) {
+        for (let rowIdx = 0; rowIdx < tableToken.rows.length; rowIdx++) {
+          const row = tableToken.rows[rowIdx]!;
           for (const cell of row) {
-            if (Array.isArray(cell.tokens)) walk(cell.tokens, line);
+            if (Array.isArray(cell.tokens)) walk(cell.tokens, line + 2 + rowIdx);
           }
         }
       } else if ('tokens' in token && Array.isArray((token as { tokens?: Token[] }).tokens)) {

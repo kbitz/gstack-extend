@@ -317,7 +317,7 @@ export function parseRepoSlug(slug: string): RepoRef | null {
 function redactRemoteUrl(remoteUrl: string): string {
   return remoteUrl
     .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\r\n/]+\x40/gi, '$1<redacted>@')
-    .replace(/^([^\r\n/:@]+)\x40([^/\s:]+:)/, '<redacted>@$2')
+    .replace(/^([^\r\n/]+)\x40([^/\s:@]+:|\[[^/\s\]@]+\]:)/, '<redacted>@$2')
     .replace(/[?#][\s\S]*$/, '');
 }
 

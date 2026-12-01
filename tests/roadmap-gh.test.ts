@@ -1482,4 +1482,135 @@ describe('review regressions (safety, boundaries, and correctness)', () => {
       expect(scpDet.detail).not.toContain('secret_tok');
     }
   });
+
+  test('continuation Cycle 2 regressions: SCP colon/@ redaction, table/list/attr markers, Future _id_ stripping, recycled/legacy shipped tracks, private staging dir, Group rename order', () => {
+    // D1: SCP-style userinfo containing ':' or '@'
+    for (const rawRemote of [
+      'user:secret_pass\x40git.example.test:org/repo.git\n',
+      'user\x40domain\x40git.example.test:org/repo.git\n',
+    ]) {
+      const det = detectRepoFromGit('/tmp', () => ({ ok: true, exitCode: 0, stdout: rawRemote, stderr: '' }));
+      expect(det.ok).toBe(false);
+      if (!det.ok) {
+        expect(det.detail).not.toContain('secret_pass');
+        expect(det.detail).not.toContain('domain');
+        expect(det.detail).toContain('<redacted>\x40git.example.test:org/repo.git');
+      }
+    }
+
+    // D2 & D10: table body row line number, blank-first-line list item indentation, and HTML attribute non-match
+    const tableDoc = '| Col |\n| --- |\n| <!-- roadmap:plan_backend=mirror --> |\n';
+    const tableRes = readPlanBackend(tableDoc);
+    expect(tableRes).toEqual({ ok: true, backend: 'mirror', explicit: true, line: 3 });
+
+    const blankListDoc = '-\n    <!-- roadmap:plan_backend=github -->\n';
+    expect(readPlanBackend(blankListDoc).ok).toBe(false);
+
+    const attrDoc = '<span title="<!-- roadmap:plan_backend=github -->">example</span>\n';
+    expect(readPlanBackend(attrDoc)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+    expect(extractWorkItemMarker('<span title="<!-- roadmap-gh:id=wi-a1b2c3 -->">x</span>').id).toBeNull();
+
+    // D3: Future bullet title containing _id: wi-..._ or malformed ID: wi-zzzz round-trips cleanly
+    const futureSnap: RemotePlanSnapshot = {
+      schema: 'roadmap-gh-snapshot/v1',
+      repo: 'example-org/example-repo',
+      projectNumber: 1,
+      projectId: 'PVT_1',
+      groupFieldId: 'PVTF_g',
+      seqFieldId: 'PVTF_s',
+      groupOptions: [],
+      trustedLogins: ['example-maintainer'],
+      members: [
+        {
+          workItemId: 'wi-a1b2c3',
+          kind: 'future',
+          issueNumber: 10,
+          issueNodeId: 'I_10',
+          title: 'Plan _id: wi-deadbeef_ and *ID:* wi-zzzz',
+          state: 'OPEN',
+          authorLogin: 'example-maintainer',
+          updatedAt: '',
+          inProject: false,
+          projectItemId: null,
+          groupOptionId: null,
+          groupOptionName: null,
+          seq: null,
+          blockedByWorkItemIds: [],
+          blockedByIssueNumbers: [],
+          markerId: 'wi-a1b2c3',
+          markerValid: true,
+          groupFieldCreator: null,
+          seqFieldCreator: null,
+        },
+      ],
+      excluded: { unmapped: [], untrustedAuthor: [], missingFromGitHub: [], nodeIdMismatch: [] },
+      markerMismatches: [],
+      fingerprint: '0'.repeat(64),
+    };
+    const stagedFutureRepo = freshDir('d3-future-roundtrip');
+    writeFileSync(join(stagedFutureRepo, 'ROADMAP.md'), renderStagedRoadmap(futureSnap));
+    const roundTripped = loadFilesPlan(stagedFutureRepo);
+    expect(roundTripped.ok).toBe(true);
+    if (roundTripped.ok) {
+      expect(roundTripped.plan.items).toHaveLength(1);
+      expect(roundTripped.plan.items[0]!.workItemId).toBe('wi-a1b2c3');
+    }
+
+    // D6 & D7: recycled shipped Track labels with distinct IDs + active Track blocked by legacy shipped Track without ID
+    const shippedRepo = freshDir('d6-d7-shipped');
+    writeFileSync(
+      join(shippedRepo, 'ROADMAP.md'),
+      [
+        '# Roadmap',
+        '',
+        '## Current Plan',
+        '',
+        '### Group 1: Active',
+        '',
+        '#### Track 2A: Next',
+        '_id: wi-222222_',
+        '_blocked-by: Track 1A_',
+        '',
+        '## Shipped',
+        '',
+        '#### Track 1A: Legacy Shipped ✓ Shipped',
+        '',
+        '#### Track 1B: First Shipped ✓ Shipped',
+        '_id: wi-111111_',
+        '',
+        '#### Track 1B: Recycled Shipped ✓ Shipped',
+        '_id: wi-111112_',
+        '',
+      ].join('\n'),
+    );
+    const shippedPlan = loadFilesPlan(shippedRepo);
+    expect(shippedPlan.ok).toBe(true);
+
+    // D8: refuse existing group- or world-writable staging directory
+    const sharedDir = freshDir('d8-shared-staging');
+    chmodSync(sharedDir, 0o777);
+    expect(() => writeStagingFiles(sharedDir, futureSnap, '# Roadmap\n')).toThrow(/group- or world-writable/);
+    chmodSync(sharedDir, 0o700);
+
+    // D9: Group rename preserves unrelated non-roadmap option positions (e.g. Triage before Group 1)
+    const filesPlanForRename: FilesPlan = {
+      groups: [{ groupNum: '1', label: 'Group 1: Renamed' }],
+      items: [],
+    };
+    const renameSnap: RemotePlanSnapshot = {
+      ...futureSnap,
+      groupOptions: [
+        { id: 'opt_triage', name: 'Triage' },
+        { id: 'opt_g1', name: 'Group 1: Old' },
+      ],
+      members: [],
+    };
+    const renameDiff = computePlanDiff(filesPlanForRename, renameSnap);
+    expect(renameDiff.operations.groupFieldOptions.changed).toBe(true);
+    expect(renameDiff.operations.groupFieldOptions.reordered).toBe(false);
+    expect(renameDiff.operations.groupFieldOptions.options.map((o) => o.name)).toEqual([
+      'Triage',
+      'Group 1: Renamed',
+    ]);
+  });
 });
