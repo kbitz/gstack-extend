@@ -243,6 +243,7 @@
     "bin/review-state": [
       "tests/bun-prereq.test.ts",
       "tests/review-state.test.ts",
+      "tests/skill-protocols-review-and-prep.test.ts",
       "tests/telemetry.test.ts",
       "tests/workflow-metrics.test.ts"
     ],
@@ -414,6 +415,7 @@
     ],
     "docs/workflow-handoffs.md": [
       "tests/handoff-contract.test.ts",
+      "tests/review-state.test.ts",
       "tests/skill-protocols-plan-track.test.ts",
       "tests/skill-protocols-ship-and-land.test.ts"
     ],

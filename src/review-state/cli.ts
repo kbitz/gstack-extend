@@ -1,5 +1,6 @@
 import { isAbsolute, join } from 'node:path';
 import { buildHelp, executeBuild, type BuildOverride } from './build.ts';
+import { DOC_GUARD_USAGE, DocGuardUsageError, docGuardFailureFix, docGuardHelp, docGuardInternalFix, docGuardSourceHash, docGuardUsageFix, runDocGuard } from './doc-guard.ts';
 import { executeExport, EXPORT_SCHEMA } from './export.ts';
 import { FULL_REVIEW_RECORD_PREFIX, fullReviewRecordHelp, runFullReviewRecord } from './fence.ts';
 import { LANE_MAP_USAGE, laneMapHelp, laneMapSourceHash, parseLaneMapArgs, runLaneMap, type LaneMapArgumentError } from './lane-map.ts';
@@ -36,8 +37,10 @@ full-review-record prints one FULL_REVIEW_RECORD: line with its own exit codes (
 Utilities (not run-state calls):
   ${LANE_MAP_USAGE}
   ${MERGE_CHECK_USAGE}
+  ${DOC_GUARD_USAGE}
   lane-map has its own exit codes (lane-map --help).
   merge-check has its own exit codes (merge-check --help).
+  doc-guard has its own exit codes (doc-guard --help).
 
 Environment:
   GSTACK_EXTEND_REVIEW_STATE_LOCK_WAIT_MS  Lock wait in ms (integer 0..60000, default 5000)
@@ -163,9 +166,32 @@ function runMergeCheckCommand(argv: string[], io: CliIo, env: NodeJS.ProcessEnv)
   }
 }
 
+function runDocGuardCommand(argv: string[], io: CliIo, env: NodeJS.ProcessEnv): number {
+  const version = readHelperVersion(io.versionPath);
+  try {
+    io.stderr('doc-guard: source sha256 ' + docGuardSourceHash() + '; helper ' + (version ?? 'unknown') + '\n');
+    if (argv.length === 1 && (argv[0] === '--help' || argv[0] === '-h')) {
+      io.stdout(docGuardHelp());
+      return 0;
+    }
+    const result = runDocGuard(argv, { cwd: io.cwd, env });
+    io.stdout(JSON.stringify(result) + '\n');
+    if (result.result !== 'command-failed') return 0;
+    io.stderr('ERROR DOC_GUARD_COMMAND_FAILED: ' + result.context + '\nFIX: ' + docGuardFailureFix(result) + '\n');
+    return 1;
+  } catch (err) {
+    if (err instanceof DocGuardUsageError) {
+      return emitResult(makeEnvelope('doc-guard', 'usage', { message: err.message }, null, null, docGuardUsageFix, version), io);
+    }
+    const res = internalErrorResult('doc-guard', err, null, version);
+    return emitResult({ ...res, fix: docGuardInternalFix, retry: 'never', side_effects: 'unknown' }, io, err);
+  }
+}
+
 export function main(argv: string[], io: CliIo): number {
   const env = io.env ?? process.env;
   resetValidatedStateDir();
+  if (argv[0] === 'doc-guard') return runDocGuardCommand(argv.slice(1), io, env);
   if (argv[0] === 'merge-check') return runMergeCheckCommand(argv.slice(1), io, env);
   if (argv[0] === 'full-review-record') {
     const restArgs = argv.slice(1);

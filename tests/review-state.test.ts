@@ -7,6 +7,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { PART_KEYS, PARTS } from '../src/review-delegate/delegate.ts';
 import { ADVISORY_REFUSALS, BUILD_COMMANDS, buildHelp, buildRequest, checkAdvisoryOnlyWarnRecord, FLAG_TABLES, NARROWED_PREGATE_FIXES, parseDelegationLine, PASS_STATE_FLAGS, PASS_STATES, PREGATE_ADVISORY_PAIRS, rubricForPart, type AdvisoryRefusal } from '../src/review-state/build.ts';
 import { main } from '../src/review-state/cli.ts';
+import { docGuardCaptureNames, docGuardFailureContexts, docGuardHistoryNames, docGuardTermExclusions, runDocGuard } from '../src/review-state/doc-guard.ts';
 import { EXPORT_SCHEMA, NAMESPACE, projectState, uuidv5, type ReviewStateExport } from '../src/review-state/export.ts';
 import { allocateExclusiveFile, FIELD_FMT, isFreshForBinding, makeCtx, RENDER_EXAMPLES, RENDER_SCHEMA, RENDER_SHAPES, renderDelegationPolicyLine, tilde, unresolvedFindings, wirePart, type RenderCtx } from '../src/review-state/render.ts';
 import { isReadDecline, LANE_MAP_CAUSES, LANE_MAP_FLAGS, LANE_MAP_KEYS, LANE_MAP_USAGE, runLaneMap } from '../src/review-state/lane-map.ts';
@@ -10296,5 +10297,409 @@ describe('review-state merge-check', () => {
       'Docs: docs/workflow-handoffs.md#doc-audit-named-risk']) expect(help.stdout).toContain(phrase);
     const mainHelp = spawnWithFileOutput(BIN_PATH, ['--help'], { env: GIT_ENV, encoding: 'utf8' });
     expect(mainHelp.stdout).toMatch(/Utilities \(not run-state calls\):[\s\S]*merge-check --merge SHA/);
+  });
+});
+
+describe('review-state doc-guard', () => {
+  const auditId = 'docs-1';
+  const sha = (cwd: string, ref = 'HEAD') => git(cwd, ['rev-parse', ref]);
+  const put = (cwd: string, path: string, text: string) => {
+    mkdirSync(dirname(join(cwd, path)), { recursive: true });
+    writeFileSync(join(cwd, path), text);
+  };
+  function commit(cwd: string, label: string) {
+    git(cwd, ['add', '-A']);
+    git(cwd, ['commit', '-qm', label, '--allow-empty']);
+  }
+  function fixture(
+    prFiles: Record<string, string> = { 'src/pr.ts': 'pr change\n' },
+    baseFiles: Record<string, string> = { 'src/base.ts': 'base change\n' },
+    opts: { initial?: Record<string, string>; prEdit?: (cwd: string) => void } = {},
+  ) {
+    const cwd = makeEmptyRepo(baseTmp);
+    const addFiles = (files: Record<string, string>) => {
+      for (const [path, value] of Object.entries(files)) put(cwd, path, value);
+    };
+    addFiles(opts.initial ?? {});
+    commit(cwd, 'common');
+    git(cwd, ['checkout', '-qb', 'feature']);
+    addFiles(prFiles);
+    opts.prEdit?.(cwd);
+    commit(cwd, 'pull request');
+    const pr = sha(cwd);
+    git(cwd, ['checkout', '-q', 'main']);
+    addFiles(baseFiles);
+    commit(cwd, 'new base');
+    const baseTip = sha(cwd);
+    git(cwd, ['checkout', '-q', 'feature']);
+    git(cwd, ['merge', '-q', '--no-ff', '-m', 'merge main', 'main']);
+    return { cwd, merge: sha(cwd), head: sha(cwd), baseTip, pr };
+  }
+  type Merge = ReturnType<typeof fixture>;
+  function attempt(merge: Merge, opts: { contracts?: string; roots?: string; docs?: string[]; productSpec?: string } = {}) {
+    const dir = newDir();
+    const documents = opts.docs ?? [];
+    const input = newDir();
+    const roots = join(input, `doc-roots-${auditId}.txt`);
+    const snapshot = join(input, `${auditId}-post.json`);
+    const contracts = join(input, 'doc-guard-contracts.txt');
+    writeFileSync(roots, opts.roots ?? 'docs\n');
+    writeFileSync(snapshot, JSON.stringify({
+      schema_version: 1, audit_id: auditId, run_id: 'fixture-run', mode: 'read-only',
+      base: merge.baseTip, head: merge.pr, branch: 'feature', index: [],
+      committed: [], staged: [], unstaged: [], untracked: [], selected: [], docs: documents,
+      hashes: Object.fromEntries(documents.map(path => [path, sha256(path)])), edited: {},
+    }) + '\n');
+    writeFileSync(contracts, opts.contracts ?? 'src/pr.ts\t-\n');
+    const args = ['--merge', merge.merge, '--base-tip', merge.baseTip, '--head', merge.head, '--evidence', dir,
+      '--audit-id', auditId, '--doc-roots', roots, '--snapshot', snapshot, '--contracts', contracts,
+      ...(opts.productSpec === undefined ? ['--no-product-spec'] : ['--product-spec', opts.productSpec])];
+    return { dir, roots, snapshot, contracts, args };
+  }
+  const run = (cwd: string, args: string[], runGit?: GitRunner, env = GIT_ENV) => runDocGuard(args, { cwd, env, runGit });
+  const hits = (dir: string, leg: string) => readFileSync(join(dir, `${leg}.nul`));
+  const failed = (context: string, retry = 'never') => ({
+    result: 'command-failed', token: 'command-failed', context: `doc-guard ${context}`, retry,
+  });
+
+  test('passes a clean merge through the launcher and retains bound inputs and exclusive captures', () => {
+    const merge = fixture();
+    const evaluation = attempt(merge, { contracts: '\nsrc/pr.ts\t-\n\n', productSpec: 'product/guide' });
+    const fenceFiles = ['inputs.txt', 'doc-guard.out', 'doc-guard.err', 'doc-guard.status'];
+    for (const name of fenceFiles) put(evaluation.dir, name, name);
+    const result = spawnWithFileOutput(BIN_PATH, ['doc-guard', ...evaluation.args], { cwd: merge.cwd, env: GIT_ENV, encoding: 'utf8' });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      result: 'pass', merge: merge.merge, head: merge.head, baseTip: merge.baseTip, auditId,
+      productSpec: 'product/guide', retry: 'never', side_effects: 'evidence',
+      docRootsSha256: sha256(readFileSync(evaluation.roots)),
+      snapshotSha256: sha256(readFileSync(evaluation.snapshot)),
+      contractsSha256: sha256(readFileSync(evaluation.contracts)),
+      counts: { basePaths: 1, prPaths: 1, searched: { forward: 0, reverse: 0 }, terms: { forward: 1, reverse: 1 } },
+    });
+    expect(result.stderr).toBe(`doc-guard: source sha256 ${sha256(readFileSync(join(REPO_ROOT, 'src/review-state/doc-guard.ts')))}; helper ${readHelperVersion() ?? 'unknown'}\n`);
+    expect(readFileSync(join(evaluation.dir, 'contracts.txt'))).toEqual(readFileSync(evaluation.contracts));
+    for (const name of fenceFiles) expect(readFileSync(join(evaluation.dir, name), 'utf8')).toBe(name);
+    for (const capture of ['toplevel', 'side-merge-base', 'pr-merge-base', 'merge-in-head', 'side-in-base', 'base-paths', 'pr-paths', 'head-tree']) {
+      for (const suffix of ['out', 'err', 'status']) {
+        const path = join(evaluation.dir, `${capture}.${suffix}`);
+        expect(statSync(path).mode & 0o777).toBe(0o600);
+      }
+    }
+    for (const leg of ['forward', 'reverse']) {
+      expect(hits(evaluation.dir, leg)).toHaveLength(0);
+      expect(existsSync(join(evaluation.dir, `grep-${leg}.status`))).toBe(false);
+    }
+  });
+
+  test('reports ordered, deduplicated legs and leaves Overlap unfiltered', () => {
+    const lines = Array.from({ length: 20 }, (_, i) => `line ${i}\n`).join('');
+    const merge = fixture({
+      'VERSION': lines.replace('line 0', 'PR first line'),
+      'docs/pr.md': 'src/base.ts',
+      'src/pr.ts': 'code',
+    }, {
+      'VERSION': lines.replace('line 19', 'base final line'),
+      'docs/base.md': 'new --local switch',
+      'src/base.ts': 'base code',
+    }, { initial: { VERSION: lines } });
+    const { dir, args } = attempt(merge, { contracts: 'VERSION\t-\nsrc/pr.ts\t--local\nsrc/pr.ts\t--local\n' });
+    expect(run(merge.cwd, args)).toMatchObject({
+      result: 'fail', token: 'merge-guard-failed',
+      guard: ['overlap', 'forward', 'reverse'],
+      overlap: ['VERSION'], forward: ['docs/pr.md'], reverse: ['docs/base.md'],
+      context: 'overlap,forward,reverse VERSION,docs/pr.md,docs/base.md',
+    });
+    expect(hits(dir, 'forward').toString()).toBe('docs/pr.md\0');
+    expect(hits(dir, 'reverse').toString()).toBe('docs/base.md\0');
+    expect(readFileSync(join(dir, 'reverse-terms.txt'), 'utf8')).toBe('--local\ndocs/pr.md\npr.md\nsrc/pr.ts\n');
+  });
+
+  test('includes every protected-document path shape and recognizes Prepare roots and snapshot entries', () => {
+    const docs = [
+      'docs/extensionless', 'change.rst', 'elsewhere/reference.adoc', 'guide.markdown', 'src/details.mdx',
+      'README', 'pkg/ReAdMe.TXT', 'nested/AGENTS', 'nested/CLAUDE.txt', 'nested/SPec',
+      'policy/product', 'custom,more/one', 'custom/two', 'more/three', 'snapshot/retained', 'root-file',
+    ].sort();
+    const merge = fixture(Object.fromEntries(docs.map(path => [path, 'src/base.ts'])));
+    const { dir, args } = attempt(merge, {
+      roots: 'docs\n./custom,more/\nroot-file\n', docs: ['snapshot/retained'], productSpec: 'policy/product', contracts: '',
+    });
+    expect(run(merge.cwd, args)).toMatchObject({ result: 'fail', guard: ['forward'], forward: ['README', 'change.rst', '[unsafe path]'] });
+    expect(hits(dir, 'forward').toString()).toBe(docs.join('\0') + '\0');
+  });
+
+  test('excludes searched history without withholding live docs or full history paths as terms', () => {
+    const excluded = [
+      'CHANGELOG.md', 'CHANGES', 'docs/HISTORY.txt', 'docs/NEWS.adoc', 'docs/ROADMAP.md', 'docs/roadmap-future.md',
+      'roadmap-shipped.md', 'docs/TODO.rst', 'docs/TODOS.md', 'docs/backlog.md', 'docs/todos/wi-123abc.md', 'docs/archive/guide.md',
+    ];
+    const merge = fixture({
+      ...Object.fromEntries(excluded.map(path => [path, 'src/base.ts'])),
+      'docs/commands/history.md': 'src/base.ts',
+      'pkg/archive/guide.md': 'src/base.ts',
+      'pkg/CHANGES.md': 'src/base.ts',
+      'short-name.md': 'roadmap-future.md',
+      'full-name.md': 'docs/roadmap-future.md',
+    }, { 'src/base.ts': 'base code', 'docs/roadmap-future.md': 'plan' }, {
+      // Keep the changed base history path out of the PR path list.
+      initial: { 'docs/roadmap-future.md': 'src/base.ts' },
+    });
+    const { dir, args } = attempt(merge, { roots: 'docs\nCHANGES\n', contracts: '' });
+    expect(run(merge.cwd, args)).toMatchObject({ result: 'fail', guard: ['forward'] });
+    expect(hits(dir, 'forward').toString()).toBe('docs/commands/history.md\0full-name.md\0pkg/CHANGES.md\0pkg/archive/guide.md\0');
+    expect(readFileSync(join(dir, 'forward-terms.txt'), 'utf8')).toBe('docs/roadmap-future.md\nsrc/base.ts\n');
+  });
+
+  test('drops root release terms from paths, file names and contracts but retains nested full paths', () => {
+    const merge = fixture({
+      'src/pr.ts': 'pr change',
+      'CHANGELOG.md': 'pr history',
+      'packages/CHANGELOG.md': 'nested/pr release history',
+      'docs/pr.md': 'CHANGELOG.md\nVERSION',
+    }, {
+      'VERSION': 'base version',
+      'packages/VERSION': 'nested/base version',
+      'docs/base.md': 'VERSION',
+    });
+    const { dir, args } = attempt(merge, { roots: 'docs\npackages\n', contracts: 'src/pr.ts\tCHANGELOG.md\nsrc/pr.ts\tVERSION\n' });
+    expect(run(merge.cwd, args)).toMatchObject({ result: 'pass' });
+    expect(readFileSync(join(dir, 'forward-terms.txt'), 'utf8')).toBe('base.md\ndocs/base.md\npackages/VERSION\n');
+    expect(readFileSync(join(dir, 'reverse-terms.txt'), 'utf8')).toBe('docs/pr.md\npackages/CHANGELOG.md\npr.md\nsrc/pr.ts\n');
+  });
+
+  test('matches file-name-only terms and raw paths despite subdirectory and Git configuration interference', () => {
+    const rawPath = Buffer.concat([Buffer.from('docs/undecodable-'), Buffer.from([0xff]), Buffer.from('.md')]);
+    const merge = fixture({
+      'docs/good.md': 'See [guide](guide[.md)',
+      'docs/café.md': 'guide[.md',
+      'docs/a;bad.md': 'guide[.md',
+      'sub/docs/good.md': 'same name, no mention',
+    }, { 'manual/guide[.md': 'added guide' }, {
+      prEdit(cwd) {
+        const writeRaw = spawnSync('sh', ['-c', "printf 'guide[.md\\n' >\"$(printf 'docs/undecodable-\\377.md')\""], { cwd, env: GIT_ENV });
+        expect(writeRaw.status).toBe(0);
+      },
+    });
+    git(merge.cwd, ['config', 'grep.patternType', 'perl']);
+    // The tracked tree still names the guide even when the working copy no longer does.
+    put(merge.cwd, 'docs/good.md', 'working copy only');
+    const { dir, args } = attempt(merge, { contracts: '' });
+    expect(run(join(merge.cwd, 'sub'), args, undefined, { ...GIT_ENV, GIT_LITERAL_PATHSPECS: '1' })).toMatchObject({
+      result: 'fail', guard: ['forward'], forward: ['[unsafe path]', 'docs/café.md', 'docs/good.md'],
+    });
+    expect(hits(dir, 'forward')).toEqual(Buffer.concat([Buffer.from('docs/a;bad.md\0docs/café.md\0docs/good.md\0'), rawPath, Buffer.from([0])]));
+  });
+
+  test('treats filter, symlink and gitlink documents as hits without a literal match', () => {
+    const merge = fixture({
+      '.gitattributes': 'docs/filter.md filter=mock-lfs',
+      'docs/filter.md': 'pointer data only',
+    }, { 'src/base.ts': 'new base code' }, {
+      prEdit(cwd) {
+        symlinkSync('../elsewhere/no-mention.md', join(cwd, 'docs/link.md'));
+        mkdirSync(join(cwd, 'docs/gitlink'));
+        git(cwd, ['update-index', '--add', '--cacheinfo', `160000,${sha(cwd)},docs/gitlink`]);
+      },
+    });
+    const { dir, args } = attempt(merge, { contracts: '.gitattributes\t-\n' });
+    expect(run(merge.cwd, args)).toMatchObject({ result: 'fail', guard: ['forward'], forward: ['docs/filter.md', 'docs/gitlink', 'docs/link.md'] });
+    expect(hits(dir, 'forward').toString()).toBe('docs/filter.md\0docs/gitlink\0docs/link.md\0');
+  });
+
+  test('declines both kinds of non-unique merge base', () => {
+    const merge = fixture();
+    const tree = sha(merge.cwd, `${merge.merge}^{tree}`);
+    const merged = (first: string, second: string) => git(merge.cwd, ['commit-tree', tree, '-p', first, '-p', second, '-m', 'criss-cross']);
+    const right = merged(merge.baseTip, merge.pr);
+    const outer = merged(merge.merge, right);
+    for (const [candidate, context] of [
+      [{ ...merge, baseTip: right }, 'pr-merge-bases=2'],
+      [{ ...merge, merge: outer, head: outer, baseTip: right }, 'merge-bases=2'],
+    ] as const) {
+      const { args, dir } = attempt(candidate);
+      expect(run(candidate.cwd, args)).toMatchObject({ result: 'decline', token: 'merge-guard-failed', context, retry: 'never' });
+      expect(existsSync(join(dir, 'base-paths.out'))).toBe(false);
+    }
+  });
+
+  test('declines missing, unreadable, malformed and audit-mismatched documentation inputs', () => {
+    const merge = fixture();
+    for (const [input, cause, content] of [
+      ['roots', 'missing', null],
+      ['roots', 'unreadable', undefined],
+      ['roots', 'malformed', '../docs\n'],
+      ['roots', 'malformed', 'a//b'],
+      ['roots', 'malformed', 'docs\r\n'],
+      ['roots', 'malformed', Buffer.from([0xff])],
+      ['snapshot', 'missing', null],
+      ['snapshot', 'unreadable', undefined],
+      ['snapshot', 'malformed', 'null'],
+      ['snapshot', 'malformed', JSON.stringify({ audit_id: auditId, docs: ['ok', 3] })],
+      ['snapshot', 'malformed', JSON.stringify({ audit_id: auditId, docs: ['../bad'] })],
+      ['snapshot', 'malformed', JSON.stringify({ docs: [] })],
+      ['snapshot', 'audit-mismatch', JSON.stringify({ audit_id: 'different', docs: [] })],
+    ] as const) {
+      const evaluation = attempt(merge);
+      const path = evaluation[input];
+      if (content === null || content === undefined) unlinkSync(path);
+      if (content === undefined) mkdirSync(path);
+      else if (content !== null) writeFileSync(path, content);
+      expect(run(merge.cwd, evaluation.args)).toMatchObject({
+        result: 'decline', token: 'docs-roots-unreadable',
+        context: `${input === 'roots' ? 'doc-roots' : input} ${cause}`, retry: 'never',
+      });
+    }
+    const evaluation = attempt(merge);
+    const wrongName = join(dirname(evaluation.roots), 'doc-roots-different.txt');
+    copyFileSync(evaluation.roots, wrongName);
+    expect(run(merge.cwd, evaluation.args.map(arg => arg === evaluation.roots ? wrongName : arg))).toMatchObject({
+      result: 'decline', token: 'docs-roots-unreadable', context: 'doc-roots audit-mismatch',
+    });
+  });
+
+  test('refuses uncovered, unknown or malformed contract dispositions with actionable diagnostics', () => {
+    const merge = fixture();
+    for (const [contracts, context] of [
+      [null, 'missing'],
+      [undefined, 'unreadable'],
+      ['', 'uncovered src/pr.ts'],
+      ['src/wrong.ts\t-\n', 'unknown-path src/wrong.ts'],
+      ['\n \n', 'malformed line 2 whitespace'],
+      ['src/pr.ts\t term\n', 'malformed line 1 whitespace'],
+      ['src/pr.ts\tterm\r\n', 'malformed line 1 control'],
+      ['src/pr.ts\tterm\t123\n', 'malformed line 1 control'],
+      [Buffer.from([0xff]), 'malformed line 1 encoding'],
+    ] as const) {
+      const evaluation = attempt(merge);
+      if (contracts === null || contracts === undefined) unlinkSync(evaluation.contracts);
+      if (contracts === undefined) mkdirSync(evaluation.contracts);
+      else if (contracts !== null) writeFileSync(evaluation.contracts, contracts);
+      const outcome = runCli(['doc-guard', ...evaluation.args], { cwd: merge.cwd, env: GIT_ENV });
+      expect(outcome.code).toBe(1);
+      expect(outcome.json).toMatchObject(failed(`contracts ${context}`, 'after-fix'));
+      expect(outcome.err).toMatch(/ERROR DOC_GUARD_COMMAND_FAILED: doc-guard contracts .*\nFIX: .*contract.*\n$/i);
+      expect(outcome.err).toContain('fresh');
+    }
+  });
+
+  test('preserves prior captures and refuses missing and symlink evidence directories', () => {
+    const merge = fixture();
+    const existing = attempt(merge);
+    put(existing.dir, 'head-tree.err', 'precious prior capture');
+    expect(run(merge.cwd, existing.args)).toMatchObject({ ...failed('evidence exists', 'after-fix'), side_effects: 'none' });
+    expect(readFileSync(join(existing.dir, 'head-tree.err'), 'utf8')).toBe('precious prior capture');
+    expect(existsSync(join(existing.dir, 'toplevel.out'))).toBe(false);
+
+    const missing = attempt(merge);
+    rmSync(missing.dir, { recursive: true });
+    expect(run(merge.cwd, missing.args)).toMatchObject(failed('evidence missing', 'after-fix'));
+    symlinkSync(existing.dir, missing.dir);
+    expect(run(merge.cwd, missing.args)).toMatchObject(failed('evidence symlink', 'after-fix'));
+  });
+
+  test('fails closed on Git binding failures, capture write races and unsafe terms', () => {
+    const merge = fixture();
+    const wrongHead = { ...merge, head: merge.pr };
+    expect(run(merge.cwd, attempt(wrongHead).args)).toMatchObject(failed('binding merge-in-head'));
+    const wrongBase = { ...merge, baseTip: merge.pr };
+    expect(run(merge.cwd, attempt(wrongBase).args)).toMatchObject(failed('binding side-in-base'));
+    const contested = attempt(merge);
+    const real = createMergeCheckGitRunner(merge.cwd);
+    expect(run(merge.cwd, contested.args, (args, opts) => {
+      if (args.includes('--show-toplevel')) put(contested.dir, 'toplevel.out', 'competing capture');
+      return real(args, opts);
+    })).toMatchObject(failed('toplevel write-failed'));
+    expect(readFileSync(join(contested.dir, 'toplevel.out'), 'utf8')).toBe('competing capture');
+    const newline = fixture(undefined, { 'src/new\nline.ts': 'unsafe term' });
+    expect(run(newline.cwd, attempt(newline).args)).toMatchObject(failed('terms newline-path'));
+  });
+
+  test('captures Git failures and treats only exit 1 with empty streams as a clean grep', () => {
+    const merge = fixture({ 'docs/guide.md': 'A standalone guide.' });
+    const gitOutput = (stdout: string, status = 0, stderr = '') => ({
+      stdout: Buffer.from(stdout), stderr: Buffer.from(stderr), status, signal: null,
+    });
+    const real = createMergeCheckGitRunner(merge.cwd);
+    for (const [find, mocked, context, capture] of [
+      [(args: string[]) => args.includes('--show-toplevel'), gitOutput('', 128, 'fatal: not a repository\n'), 'toplevel exit 128', 'toplevel'],
+      [(args: string[]) => args.includes('--name-only'), gitOutput('no trailing nul'), 'base-paths unparsable', 'base-paths'],
+      [(args: string[]) => args.includes('grep'), { ...gitOutput('', 0), status: null, error: Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }) }, 'grep-forward spawn-failed timeout', 'grep-forward'],
+      [(args: string[]) => args.includes('grep'), gitOutput('', 1, 'warning\n'), 'grep-forward exit 1', 'grep-forward'],
+      [(args: string[]) => args.includes('grep'), gitOutput('wrong-prefix:docs/guide.md\0'), 'grep-forward unparsable', 'grep-forward'],
+    ] as const) {
+      const { dir, args } = attempt(merge, { contracts: '' });
+      const result = run(merge.cwd, args, (call, opts) => find(call) ? mocked : real(call, opts));
+      expect(result).toMatchObject({ ...failed(context), side_effects: 'partial' });
+      expect(readdirSync(dir)).toContain(`${capture}.status`);
+      expect(JSON.stringify(result)).not.toContain('fatal:');
+    }
+    const control = attempt(merge, { contracts: '' });
+    expect(run(merge.cwd, control.args)).toMatchObject({ result: 'pass' });
+    expect(readFileSync(join(control.dir, 'grep-forward.status'), 'utf8')).toBe('1\n');
+  });
+
+  test('keeps usage and internal failures outside the state fallback and documents the CLI contract', () => {
+    const merge = fixture();
+    const { args } = attempt(merge);
+    for (const argv of [
+      args.slice(0, -1), [...args, '--product-spec', 'docs/product.md'],
+      [...args.slice(0, -1), '--product-spec', 'docs/../product.md'],
+      ['--merge', 'bad-sha', ...args.slice(2)], [...args, '--merge', merge.merge],
+      ['--merge=' + merge.merge, ...args.slice(2)], [...args.slice(0, 7), 'relative', ...args.slice(8)],
+    ]) {
+      const outcome = runCli(['doc-guard', ...argv], { cwd: merge.cwd, env: GIT_ENV });
+      expect(outcome.code).toBe(2);
+      expect(outcome.json).toMatchObject({ command: 'doc-guard', status: 'usage', reason: 'usage' });
+      expect(outcome.json.fix).toMatch(/decline/i);
+      expect(outcome.json.fix).toMatch(/not a run-state failure/i);
+    }
+
+    const modulePath = join(REPO_ROOT, 'src/review-state/doc-guard.ts');
+    const cliPath = join(REPO_ROOT, 'src/review-state/cli.ts');
+    const internal = spawnWithFileOutput(process.execPath, ['--no-env-file', '--no-install', '--config=/dev/null', '-e', `
+      import { mock } from 'bun:test';
+      const path = ${JSON.stringify(modulePath)};
+      const real = await import(path);
+      mock.module(path, () => ({ ...real, runDocGuard() { throw new Error('injected'); } }));
+      const { main } = await import(${JSON.stringify(cliPath)});
+      process.exit(main(${JSON.stringify(['doc-guard', ...args])}, {
+        cwd: process.cwd(),
+        stdout: (text) => process.stdout.write(text),
+        stderr: (text) => process.stderr.write(text),
+      }));
+    `], { cwd: merge.cwd, env: GIT_ENV, encoding: 'utf8' });
+    expect(internal.status).toBe(5);
+    expect(JSON.parse(internal.stdout)).toMatchObject({
+      command: 'doc-guard', reason: 'internal-error', retry: 'never', side_effects: 'unknown',
+    });
+    expect(internal.stderr).toContain('ERROR INTERNAL_ERROR:');
+
+    for (const flag of ['--help', '-h']) {
+      const help = runCli(['doc-guard', flag]);
+      expect(help.code).toBe(0);
+      for (const phrase of [
+        ...docGuardCaptureNames, ...docGuardFailureContexts, ...docGuardHistoryNames, ...docGuardTermExclusions,
+        'Example:', '0 verdict', '1 command-failed', '2 usage', '5 internal error',
+        'contractsSha256', 'productSpec', 'docRootsSha256', 'snapshotSha256',
+        'basePaths', 'prPaths', 'searched', 'Relative links', 'URL-encoded', 'Substring',
+        'Docs: docs/workflow-handoffs.md#doc-audit-merge-guard',
+      ]) expect(help.out).toContain(phrase);
+    }
+    expect(runCli(['--help']).out).toContain('doc-guard has its own exit codes (doc-guard --help).');
+  });
+
+  test('runs the published guard smoke example from the checkout', () => {
+    const handoffs = readFileSync(join(REPO_ROOT, 'docs/workflow-handoffs.md'), 'utf8');
+    const guard = handoffs.slice(handoffs.indexOf('<a id="doc-audit-merge-guard">'), handoffs.indexOf('<a id="doc-audit-named-risk">'));
+    const smoke = /^\x60\x60\x60sh\n([\s\S]+?)^\x60\x60\x60$/m.exec(guard)?.[1];
+    expect(smoke).toBeDefined();
+    const result = spawnWithFileOutput('sh', ['-c', smoke!], { cwd: REPO_ROOT, env: GIT_ENV, encoding: 'utf8' });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe('result: pass\n');
+    expect(handoffs).toContain('"$extend_root/bin/review-state" doc-guard --help >/dev/null');
+    const calls = readFileSync(join(REPO_ROOT, 'docs/review-run-state-calls.md'), 'utf8');
+    expect(calls).toContain('Its failures decline the merge outside this path.');
+    expect(calls).toContain('workflow-handoffs.md#doc-audit-merge-guard');
   });
 });

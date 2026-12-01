@@ -569,8 +569,9 @@ Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-policy-valu
   **Inline outputs** section. This activation rule takes precedence over
   opt-in wording in an older readable calls document. `bin/review-state merge-check`
   is not a run-state call: its failures take the reuse reference's `command-failed`
-  decline and never the calls document's Degraded path. Read **Inline outputs**
-  by heading for the inline paths below, a stop with a changed policy, or an
+  decline and never the calls document's Degraded path. `doc-guard` is likewise
+  outside run state: its failures decline the merge under **Guard call and
+  outcome**, without taking the Degraded path. Read **Inline outputs** by heading for the inline paths below, a stop with a changed policy, or an
   inline Greptile-exit or configuration pause. When no `EXTEND_ROOT:` line
   was printed or
   `"<extend-root>/bin/review-state" --version` fails, record nothing, add
@@ -1421,11 +1422,11 @@ recovery.
 
 Carry the accepted audit unchanged when every change qualifies for `owner=not-needed`. Otherwise take the owner stop under blocked recovery, subject to the active `doc-audit-gap=auto` rules. Test-gate freshness still applies.
 
-Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-post-audit-classification --expect f3ee7ccde0d69f9c` before classifying an exhausted audit, recording why classification did not apply or evaluating active `doc-audit-gap=auto` reuse when the policy carries `post-audit=classify`.
+Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-post-audit-classification --expect 992dbbd63e4d4295` before classifying an exhausted audit, recording why classification did not apply or evaluating active `doc-audit-gap=auto` reuse when the policy carries `post-audit=classify`.
 
-Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-post-audit-reuse --expect 4e55ec186e480030` before Prepare, documentation cap check or reuse evaluation when `doc-audit-gap=auto` is active.
+Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-post-audit-reuse --expect f0c2000dd60e1911` before Prepare, documentation cap check or reuse evaluation when `doc-audit-gap=auto` is active.
 
-Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-post-audit-reaudit --expect bda92e28b7dc9165` before deciding documentation reuse, extra attempts or receipt status when `doc-audit-gap=auto` is active.
+Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-post-audit-reaudit --expect ecb3571f1e063195` before deciding documentation reuse, extra attempts or receipt status when `doc-audit-gap=auto` is active.
 
 ### Bound the documentation audit
 

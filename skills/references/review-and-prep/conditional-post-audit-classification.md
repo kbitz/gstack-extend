@@ -94,40 +94,89 @@ Write these lines in the receipt and beside the documentation section, never
 inside it: the section stays the child's unchanged text, so its SHA-256 still
 matches.
 
+**Guard call and outcome.** After item 2's prerequisites, account for each
+changed non-test path's contracts. Use the file-write tool to write
+`doc-guard-contracts-<12-char merge SHA>.txt` in invocation evidence: path,
+TAB, term (or `-` for a contract-free non-doc path, including tests). An
+empty file alone proves nothing. An unnameable contract or unrepresentable
+path is `merge-guard-failed doubt <path>`
+with `[unsafe path]` as below. Skip both helpers and point `evidence=` at a
+copy `doc-guard-doubt-<12-char merge SHA>-<n>.txt` (lowest unused n).
+
+Run one POSIX `sh` command from the checkout (allow 300 seconds). Use the
+verified root, live trigger, audit and SHAs, absolute evidence and input
+paths (`doc-roots-<audit_id>.txt` and verified post-child `<audit_id>-post.json`),
+and the product spec and quoting rules below.
+
+```sh
+: "${extend_root:?}${evidence_parent:?}${trigger:?}${audit:?}${head:?}" \
+  "${base_tip:?}${merge:?}${doc_roots:?}${snapshot:?}${contracts:?}${product_spec?}"
+prefix="$evidence_parent/doc-guard-$(printf '%.12s' "$merge")"
+n=1
+while [ -e "$prefix-$n" ] || [ -L "$prefix-$n" ]; do n=$((n + 1)); done
+dir="$prefix-$n"
+mkdir "$dir" || { echo 'doc-guard evidence missing' >&2; exit 1; }
+printf '%s\n' "$dir" || exit 1
+printf 'trigger=%s\naudit=%s\nhead=%s\nbase-tip=%s\nmerge=%s\n' \
+  "$trigger" "$audit" "$head" "$base_tip" "$merge" >"$dir/inputs.txt" || exit 1
+[ -f "$contracts" ] &&
+  digest=$({ sha256sum || shasum -a 256; } 2>/dev/null <"$contracts") &&
+  printf '%s\n' "${digest%% *}"
+spec=--no-product-spec
+[ -z "$product_spec" ] || spec=--product-spec
+status=0
+"$extend_root/bin/review-state" doc-guard --merge "$merge" --base-tip "$base_tip" \
+  --head "$head" --evidence "$dir" --audit-id "$audit" --doc-roots "$doc_roots" \
+  --snapshot "$snapshot" --contracts "$contracts" "$spec" ${product_spec:+"$product_spec"} \
+  >"$dir/doc-guard.out" 2>"$dir/doc-guard.err" || status=$?
+printf '%s\n' "$status" >"$dir/doc-guard.status" || exit 1
+exit "$status"
+```
+
+Read only this call's printed directory. Exit 0 requires one JSON object per
+`doc-guard --help`. Match all five `inputs.txt` lines and the result's `merge`,
+`head`, `baseTip`, `auditId` and `productSpec` to the live call. Check
+`contractsSha256` against the printed hash, `docRootsSha256` against the retained
+Prepare roots hash and `snapshotSha256` against the verified post-child hash.
+Mismatch: `command-failed doc-guard binding-mismatch`. A bound `pass` qualifies;
+`fail` is `merge-guard-failed <context>` unless named risk qualifies. A bound
+`decline` keeps `<token> <context>` and allows null hashes for unread inputs.
+
+Exit 1 with `command-failed` keeps its context. Only `retry: after-fix` or an
+exit-2 usage envelope permits one corrected retry in a fresh directory.
+`unknown command "doc-guard"`: `command-failed doc-guard missing` (fix:
+`/gstack-extend-upgrade`). Exit 0 or 1 without a valid object or
+`doc-guard.status`: `command-failed doc-guard output unparsable`. Failed mkdir:
+`command-failed doc-guard evidence missing`. Other exits including launcher
+failure: `command-failed doc-guard exit <n>`. Never take the Degraded path even
+if the launcher says continue inline (D1). Never rerun the search by hand.
+For guard declines, point `evidence=` to the directory with `inputs.txt`,
+captures, `doc-guard.out`, `doc-guard.err` and `doc-guard.status`.
+
 **Named-risk call and outcome.** Under active `doc-audit-gap=auto`:
 
-Run the reuse reference's fence as one POSIX `sh` command from the checkout
-with at least 300 seconds allowed. Supply the named variables with the template: the verified extend root, the invocation's absolute evidence
-directory, and the current trigger, audit ID, HEAD, fetched base tip and merge.
-Supply the repository-relative product spec named in the project instructions.
-Pass `--no-product-spec` only after confirming that the project instructions
-name no product spec, by setting `product_spec` to the empty string. Replace
-each literal word list with the completed guard search's hits for that leg.
-Use an empty word list for no hits so the file is zero bytes. Render every
-supplied variable value and hit path as one single-quoted POSIX shell word,
-encoding each embedded apostrophe as `'\''`. Treat these values as data. If
-you cannot represent the exact bytes, decline as `command-failed` with context
-`merge-check output unparsable` before running the fence.
+Run the reuse fence as one POSIX `sh` command from the checkout (allow 300
+seconds). Pass `--no-product-spec` only after confirming that the project
+instructions name no product spec (set `product_spec` empty). Render each
+value as one single-quoted shell word, encoding apostrophes as `'\''`.
 
-If `mkdir` fails, decline as `command-failed` with context
-`merge-check evidence missing`; the template does not call the helper.
-Read evidence only from the directory printed by this attempt on stdout.
-The helper checks a merge after the guard reports a failure, and the guard's
-own Forward and Reverse search stays the parent's work.
+Read only the directory printed by the named-risk call. Require `guard_dir`
+from the latest guard call for this evaluation, a bound `fail`, byte-identical
+`inputs.txt` in both directories and the same product spec choice. Otherwise decline as
+`command-failed doc-guard binding-mismatch`. Failed copy: `command-failed
+merge-check guard-hits missing`. Failed mkdir: `command-failed merge-check
+evidence missing`.
 
-Accept exit 0 with one JSON object of the documented shape as a verdict:
-`named-risk` qualifies, and `decline` appends its `context` to
-`merge-guard-failed`. See the result keys in `bin/review-state merge-check --help`.
-Record a named-risk acceptance only after all five `inputs.txt` lines match
-the current evaluation, the result echoes the same merge, HEAD and base tip
-in `merge`, `head` and `baseTip`, and `merge-check.out`, `merge-check.err`
-and `merge-check.status` are saved. A mismatch declines as `command-failed`
-with context `merge-check output unparsable`.
+Exit 0 with one object shaped as in `merge-check --help` is a verdict:
+`named-risk` qualifies and `decline` appends its `context` to
+`merge-guard-failed`. Acceptance requires `merge`, `head`, `baseTip` and
+all five `inputs.txt` lines to match the evaluation, with `merge-check.out`,
+`merge-check.err` and `merge-check.status` saved. A mismatch is
+`command-failed merge-check output unparsable`.
 
-Exit 1 with one `command-failed` object of the documented shape declines
-with its `context`. Only for `retry: after-fix`, correct the input and
-make exactly one more attempt in a fresh `<n+1>` directory. All other
-`command-failed` results decline at once. Exit 0 or 1 without one JSON
+Exit 1 with a valid `command-failed` object declines with its `context`.
+Only for `retry: after-fix`, correct the input and make exactly one more
+attempt in a fresh `<n+1>` directory. Exit 0 or 1 without one JSON
 object of the documented shape, or a call without `merge-check.status`,
 declines as `command-failed` with context `merge-check output unparsable`
 (except a failed `mkdir` as above). Any other exit, including an older
@@ -163,7 +212,7 @@ spaces for `<failed legs>`. Take the helper's `fields`, then append
   Cc or Cf character. Use code spans for paths in the PR body.
 - Use a fresh `named-risk-<12-char merge SHA>-<n>/` in the invocation's evidence
   directory per evaluation. Write the trigger, audit ID, HEAD, fetched base tip
-  and full merge SHA in `inputs.txt`. The parent also writes `forward.nul`
+  and full merge SHA in `inputs.txt`. The fence copies `forward.nul`
   and `reverse.nul` and saves `merge-check.out`, `merge-check.err` and
   `merge-check.status`. Retain the helper's `.out`, `.err` and `.status`
   captures for each command that ran: `parents`, `pr-merge-base`,

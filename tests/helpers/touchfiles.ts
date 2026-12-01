@@ -128,7 +128,7 @@ export const MANUAL_TOUCHFILES: Record<string, string[]> = {
   'tests/review-state.test.ts': [
     'bin/review-state', 'bin/lib/bun-prereq.sh', 'bin/gstack-extend-telemetry',
     'bin/lib/telemetry.py', 'bin/lib/workflow_metrics.py',
-    'docs/designs/review-run-state.md', 'docs/review-run-state-calls.md',
+    'docs/designs/review-run-state.md', 'docs/review-run-state-calls.md', 'docs/workflow-handoffs.md',
   ],
   // The runner reads the skill's delegate anchor paragraph at run time and its docs example is validated.
   'tests/review-delegate.test.ts': [
@@ -284,6 +284,7 @@ export const MANUAL_TOUCHFILES: Record<string, string[]> = {
     'scripts/init-templates/PROGRESS.md.tmpl',
   ],
   'tests/skill-protocols-review-and-prep.test.ts': [
+    'bin/review-state',
     skill('review-and-prep'),
     skillRefs('review-and-prep'),
     // Producer-side locks for the ship-and-land handoff read the consumer too.

@@ -69,7 +69,7 @@ export class MergeCheckUsageError extends Error {}
 const valueFlags = ['--merge', '--base-tip', '--head', '--evidence', '--product-spec'];
 const shaPattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
-function repoPath(path: string): boolean {
+export function repoPath(path: string): boolean {
   return path.split('/').every((segment) => segment !== '' && segment !== '.' && segment !== '..');
 }
 
@@ -163,7 +163,7 @@ function errno(err: unknown): string | undefined {
   return (err as NodeJS.ErrnoException | undefined)?.code;
 }
 
-function spawnCause(result: ReturnType<GitRunner>): string | undefined {
+export function spawnCause(result: ReturnType<GitRunner>): string | undefined {
   if (result.error) {
     switch (errno(result.error)) {
       case 'ENOENT': return 'enoent';
@@ -178,7 +178,7 @@ function spawnCause(result: ReturnType<GitRunner>): string | undefined {
   if (result.status === null) return 'error';
 }
 
-function nulPaths(bytes: Buffer): string[] | null {
+export function nulPaths(bytes: Buffer): string[] | null {
   if (bytes.length === 0) return [];
   if (bytes.at(-1) !== 0) return null;
   // Latin-1 maps each byte to a distinct code unit for lossless set operations.
@@ -186,7 +186,7 @@ function nulPaths(bytes: Buffer): string[] | null {
   return paths.every(repoPath) ? [...new Set(paths)] : null;
 }
 
-function displayPath(path: string): string {
+export function displayPath(path: string): string {
   const bytes = Buffer.from(path, 'latin1');
   const decoded = bytes.toString('utf8');
   return !Buffer.from(decoded).equals(bytes) || /[;,=|\x60<>\p{Cc}\p{Cf}]/u.test(decoded) ? '[unsafe path]' : decoded;

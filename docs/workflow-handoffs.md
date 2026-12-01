@@ -1291,14 +1291,108 @@ doc-audit-gap: not applied — post-audit-absent post-audit=classify; evidence=i
 doc-audit-gap: active; reuse=not-applied git-too-old git version 2.35.1 (needs Git 2.36+); evidence=inv-1/remerge-diff.txt
 ```
 
+<a id="doc-audit-merge-guard"></a>
+
+**Documentation-audit merge guard.** With active `doc-audit-gap=auto`,
+`/review-and-prep` calls this utility after the two-parent, ancestry and empty
+`--remerge-diff` checks. It compares the sides' changed paths (Overlap), searches
+changed PR documentation for changed base-side paths (Forward), and searches
+changed base-side documentation for changed PR paths and contracts (Reverse).
+Both searches read the PR HEAD tree. A passing guard allows reuse to continue.
+A failed guard can qualify for the [mechanical merge named risk](#doc-audit-named-risk).
+
+```text
+bin/review-state doc-guard --merge SHA --base-tip SHA --head SHA --evidence DIR --audit-id ID --doc-roots FILE --snapshot FILE --contracts FILE (--product-spec PATH | --no-product-spec)
+```
+
+Pass full lowercase commit SHAs, absolute file and directory paths, and a
+repository-relative product spec path when one is selected. Use a fresh,
+existing evidence directory. Pass Prepare's `doc-roots-<audit_id>.txt` (one
+UTF-8 `--docs` argument per line) and the accepted post-audit snapshot JSON
+(with the same `audit_id` and a `docs` array of repository-relative paths).
+Write the contracts file in UTF-8 with one PR path, a TAB and a literal term
+per line. Use `-` as the term for a changed non-documentation path with no
+contract. Account for every changed non-documentation path. Empty lines are
+ignored. Edge whitespace, control characters other than the separator TAB,
+and invalid UTF-8 are refused.
+
+Stdout contains one JSON object. Each verdict binds `merge`, `baseTip`,
+`head`, `auditId`, `productSpec`, `docRootsSha256`, `snapshotSha256` and
+`contractsSha256` (an unread file's hash is `null`). Each verdict also gives
+`result`, `retry` and `side_effects`. `pass` and `fail` include `counts`
+with `basePaths`, `prPaths`, `searched` and `terms` (with `forward` and
+`reverse` totals in the last two). Every result except `pass` includes a
+`token` and `context`. `fail` also lists the `guard` legs and up to three
+display paths per `overlap`, `forward` and `reverse`. Full Forward and
+Reverse hit lists are saved as `forward.nul` and `reverse.nul`.
+`command-failed` may include `stderr_file`.
+
+Exit 0 reports a `pass`, `fail` or `decline` verdict. Exit 1 reports
+`command-failed`, exit 2 is a usage refusal, and exit 5 is an internal error.
+Correct an input with `retry: after-fix` and retry once in a fresh directory.
+Guard failures decline merge reuse outside the run-state Degraded path.
+See `doc-guard --help` for contexts, history exclusions and dropped terms.
+
+Forward has no contract terms. The searches can miss relative links to
+non-documentation files from nested documents, and URL-encoded links.
+Literal substring matching can over-match. Symlinks, gitlinks and filtered
+files in the searched documentation count as hits when the leg has terms.
+
+For a receipt with `command-failed doc-guard grep-reverse exit 128` and
+`evidence=inv-1/doc-guard-9f8e7d6c5b4a-1/`, start with that directory's
+`doc-guard.status` and `doc-guard.out`. Read `grep-reverse.status` and
+`grep-reverse.err` (the JSON's `stderr_file`) for the failed Git call. A
+missing `grep-<leg>` capture is expected when that leg had no terms or
+searched files.
+
+Smoke example. Run from the checkout after installing dependencies.
+
+```sh
+(
+  set -eu
+  helper="$(pwd -P)/bin/review-state"
+  scratch=$(mktemp -d)
+  trap 'rm -rf -- "$scratch"' 0
+  mkdir "$scratch/repo" "$scratch/evidence"
+  cd "$scratch/repo"
+  git init -q --initial-branch=main
+  git config user.name 'Guard smoke'
+  git config user.email 'guard-smoke@example.invalid'
+  git config commit.gpgsign false
+  git config core.hooksPath /dev/null
+  git commit -qm initial --allow-empty
+  git switch -qc feature
+  printf 'A standalone guide.\n' >guide.md
+  git add guide.md
+  git commit -qm guide
+  git switch -q main
+  printf 'base code\n' >settings.ts
+  git add settings.ts
+  git commit -qm settings
+  base_tip=$(git rev-parse HEAD)
+  git switch -q feature
+  git merge -q --no-ff -m 'Merge main' main
+  merge=$(git rev-parse HEAD)
+  head=$(git rev-parse HEAD)
+  printf 'docs\n' >"$scratch/doc-roots-smoke.txt"
+  printf '{"audit_id":"smoke","docs":["guide.md"]}\n' >"$scratch/smoke-post.json"
+  : >"$scratch/contracts.txt"
+  verdict=$("$helper" doc-guard --merge "$merge" --base-tip "$base_tip" --head "$head" \
+    --evidence "$scratch/evidence" --audit-id smoke --doc-roots "$scratch/doc-roots-smoke.txt" \
+    --snapshot "$scratch/smoke-post.json" --contracts "$scratch/contracts.txt" --no-product-spec)
+  printf '%s\n' "$verdict" | bun -e 'const {result} = JSON.parse(await Bun.stdin.text()); console.log("result: " + result); if (result !== "pass") process.exit(1)'
+)
+```
+
 <a id="doc-audit-named-risk"></a>
 
 **Mechanical merge named risk.** With active `doc-audit-gap=auto`, a merge
 can carry the accepted audit when only the two-way merge guard fails. It must
 have two parents, a second parent reachable from the fetched base tip, and an
 empty `--remerge-diff`. The parents must share exactly one merge base. The
-fetched base tip and PR HEAD must also share exactly one merge base. A different
-count for that pair returns `command-failed` with `merge-check pr-merge-base count=<n>`.
+fetched base tip and PR HEAD must also share exactly one merge base. A direct
+`merge-check` call with a different count for that pair returns
+`command-failed` with `merge-check pr-merge-base count=<n>`.
 On Git 2.39+, `bin/review-state merge-check`
 compares the PR delta from the parents' merge base to the first parent with
 the delta from the second parent to the merge. Both diffs must be nonempty
@@ -1306,7 +1400,9 @@ and match after normalization. Their single-line `git patch-id --verbatim`
 outputs and NUL-delimited changed-path lists must also match byte for byte.
 A SPEC path on the base side, the PR side against the fetched base tip, or in
 the merge-local PR delta bars reuse. The whole walk must still qualify.
-The policy accepts the risk without asking the owner.
+The policy accepts the risk without asking the owner. Its Forward and Reverse
+hit lists come directly from the same
+[documentation-audit merge guard](#doc-audit-merge-guard) evaluation.
 
 With an Overlap failure, the audit carries without re-reading a merged file
 both sides changed. With a Forward or Reverse failure, it carries without
@@ -1336,7 +1432,7 @@ by the skill's start command and `skill_dir` to the installed `review-and-prep`
 skill directory. See the [installation paths](installation.md#installation).
 
 ```sh
-ref="$extend_root/skills/references/review-and-prep/conditional-post-audit-reuse.md"; digest=$({ if command -v sha256sum >/dev/null 2>&1; then sha256sum <"$ref"; else shasum -a 256 <"$ref"; fi; } | cut -c1-16); printf '%s\n' "$digest" | grep -Eq '^[[:xdigit:]]{16}$' && grep -Eq -- "--ref conditional-post-audit-reuse --expect $digest"'([[:space:]`]|$)' "$skill_dir/SKILL.md" && "$extend_root/bin/review-state" merge-check --help >/dev/null && printf 'supported\n'
+ref="$extend_root/skills/references/review-and-prep/conditional-post-audit-reuse.md"; digest=$({ if command -v sha256sum >/dev/null 2>&1; then sha256sum <"$ref"; else shasum -a 256 <"$ref"; fi; } | cut -c1-16); printf '%s\n' "$digest" | grep -Eq '^[[:xdigit:]]{16}$' && grep -Eq -- "--ref conditional-post-audit-reuse --expect $digest"'([[:space:]`]|$)' "$skill_dir/SKILL.md" && "$extend_root/bin/review-state" merge-check --help >/dev/null && "$extend_root/bin/review-state" doc-guard --help >/dev/null && printf 'supported\n'
 ```
 
 The core skill's `--expect` digest binds the loaded skill to its checkout's
@@ -1358,6 +1454,9 @@ Try the helper from a checkout.
    `named-risk check for a guard-failed late base merge`.
 3. Run `bun test --timeout 30000 tests/review-state.test.ts -t merge-check`.
    The tests should pass.
+4. Run `bin/review-state doc-guard --help`, then
+   `bun test --timeout 30000 tests/review-state.test.ts -t doc-guard` to
+   exercise the guard and its checkout smoke example.
 
 The help text goes to stdout. The source SHA-256 and helper version go to
 stderr, so the installation probe can display that line before `supported`.
@@ -1376,10 +1475,10 @@ Try the merge cases with
 | `dirty-tree` | `doc-audit-gap: active; reuse=not-applied dirty-tree <context>; evidence=<evidence locator>` | `git status --porcelain=v1 -z --untracked-files=all --ignore-submodules=none` found pending changes at the trigger | Resolve pending changes before the freshness check. Preserve any partial edits from a stopped child for recovery |
 | `base-fetch-failed` | `doc-audit-gap: active; reuse=not-applied base-fetch-failed <context>; evidence=<evidence locator>` | Fetching the verified base remote's tip failed at the trigger (also prevents the extra audit) | Restore remote access or repository fetch state and rerun |
 | `merge-unqualified` | `doc-audit-gap: active; reuse=not-applied merge-unqualified <context>; evidence=<evidence locator>` | A merge on `S..HEAD` is not a two-parent commit whose second parent is an ancestor of the fetched base tip with an empty `--remerge-diff` | Avoid edits inside merge commits, or let the extra audit or owner stop review the merge |
-| `merge-guard-failed` | `doc-audit-gap: active; reuse=not-applied merge-guard-failed <context>; evidence=<evidence locator>` | The sides share a changed path, a changed PR doc names a changed base-side path, or a changed base-side doc names a changed PR path or one of its contracts (up to three paths named), unless the mechanical merge named risk applies | Let the extra audit or owner stop verify the interacting documentation, or upgrade Git to 2.39+ when the context names it |
+| `merge-guard-failed` | `doc-audit-gap: active; reuse=not-applied merge-guard-failed <context>; evidence=<evidence locator>` | The sides share a changed path, a changed PR doc names a changed base-side path, or a changed base-side doc names a changed PR path or one of its contracts (up to three paths named), unless the mechanical merge named risk applies. `doubt <path>` means the caller could not account for a changed path's contracts. `merge-bases=<n>` or `pr-merge-bases=<n>` means the guard could not establish a unique merge base. | Let the extra audit or owner stop verify the interacting documentation, or upgrade Git to 2.39+ when the context names it |
 | `git-too-old` | `doc-audit-gap: active; reuse=not-applied git-too-old <context>; evidence=<evidence locator>` | `git log --remerge-diff` failed because Git is older than 2.36 (context names `git --version` and `needs Git 2.36+`) | Upgrade Git on the worker machine to 2.36 or later |
-| `docs-roots-unreadable` | `doc-audit-gap: active; reuse=not-applied docs-roots-unreadable <context>; evidence=<evidence locator>` | `doc-roots-<audit_id>.txt` or the accepted audit's snapshot `docs` list is missing or unreadable | Let Prepare record the roots in a fresh audit or let the extra audit or owner stop handle the gap |
-| `command-failed` | `doc-audit-gap: active; reuse=not-applied command-failed <context>; evidence=<evidence locator>` | A Git command, the NUL-split script or the named-risk helper failed. Helper contexts include `merge-check <step> <cause>`, `merge-check exit <n>` and `merge-check output unparsable`. Context omits stderr text and remote URLs. | Inspect the saved evidence. When the helper reports `retry: after-fix`, correct the input and retry once in a fresh evidence directory. Otherwise, decline reuse and let the remaining re-audit, eligible extra audit or owner stop handle the gap. |
+| `docs-roots-unreadable` | `doc-audit-gap: active; reuse=not-applied docs-roots-unreadable <context>; evidence=<evidence locator>` | `doc-roots-<audit_id>.txt` or the accepted audit's snapshot `docs` list is missing or unreadable. The merge guard declines with this token when roots or the snapshot are missing, unreadable, malformed or bound to another audit. | Let Prepare record the roots in a fresh audit or let the extra audit or owner stop handle the gap |
+| `command-failed` | `doc-audit-gap: active; reuse=not-applied command-failed <context>; evidence=<evidence locator>` | A Git command, the NUL-split script, the merge guard or the named-risk helper failed. Helper contexts include `merge-check <step> <cause>`, `merge-check exit <n>` and `merge-check output unparsable`, plus `doc-guard <step> <cause>`, `doc-guard exit <n>` and `doc-guard output unparsable`. Context omits stderr text and remote URLs. | Inspect the saved evidence. When the helper reports `retry: after-fix`, correct the input and retry once in a fresh evidence directory. Otherwise, decline reuse and let the remaining re-audit, eligible extra audit or owner stop handle the gap. |
 | `classify-not-applied` | `doc-audit-gap: active; reuse=not-applied classify-not-applied <context>; evidence=<evidence locator>` | Classify did not continue on a carried audit. Context gives its reason, such as a failed precondition, a non-waivable re-audit failure, no earlier accepted audit, or an `owner=needed` change. | Address the stated reason or let the remaining re-audit, eligible extra audit, or owner stop handle the gap |
 
 <a id="doc-audit-gap-classification"></a>

@@ -57,11 +57,8 @@
      error from `--remerge-diff` on Git older than 2.36 is `git-too-old` (naming
      the `git --version` output and `needs Git 2.36+`); any listed path is
      `merge-unqualified`, so `class=base-merge` is the only merge outcome.
-   - Its two-way merge guard holds across the base side's changed paths
-     (`git diff --no-renames --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --name-only -z <merge>^1...<merge>^2`)
-     and the pull request's own changed paths
-     (`git diff --no-renames --no-ext-diff --no-textconv --ignore-submodules=none --no-relative --name-only -z <fetched base tip>...HEAD`);
-     any failure is `merge-guard-failed` unless **Mechanical merge named risk** applies:
+   - Its two-way merge guard holds. Run `bin/review-state doc-guard` through
+     **Guard call and outcome** in the classification reference:
      (1) **Overlap:** the base side's changed paths share none with the pull
      request's own changed paths;
      (2) **Forward:** no documentation file among the pull request's own changed
@@ -69,13 +66,14 @@
      (3) **Reverse:** no documentation file among the base side's changed paths
      names one of the pull request's own changed paths or a contract the parent
      names for them.
-     A documentation file is a 1(a) protected path. Both searches use **Bound
-     the documentation audit** item 3's literal search under its history rule:
-     changelogs, roadmaps, backlogs
-     and archived plans are never searched files by a mention alone, and
-     `CHANGELOG.md` and `VERSION` are never search terms. The guard alone judges
-     base-side paths; item 4's broad fallback, classify's not-applied checks and
-     1(a)–1(c) apply only to the first-parent changes' own contributions.
+     Both searches use 1(a) documentation files and literal changed paths.
+     Include changed documentation file names as terms except for history
+     files. Changelogs, roadmaps, backlogs and archived plans are never searched
+     files by a mention alone, and `CHANGELOG.md` and `VERSION` are never
+     search terms. See `bin/review-state doc-guard --help` for the exact lists.
+     The guard alone judges base-side paths; item 4's broad fallback,
+     classify's not-applied checks and 1(a)–1(c) apply only to the
+     first-parent changes' own contributions.
 3. **One extra audit attempt.** When upstream's attempt budget (initial plus one
    re-audit) is exhausted and classify, with these additions, left any
    change `owner=needed` or reuse was not applied (never while upstream's

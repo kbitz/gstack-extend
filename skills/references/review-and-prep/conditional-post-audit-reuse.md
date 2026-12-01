@@ -140,7 +140,7 @@ guard legs. If only the guard fails, follow
 
 ```sh
 : "${extend_root:?}${evidence_parent:?}${trigger:?}${audit:?}" \
-  "${head:?}${base_tip:?}${merge:?}${product_spec?}"
+  "${head:?}${base_tip:?}${merge:?}${product_spec?}${guard_dir:?}"
 prefix="$evidence_parent/named-risk-$(printf '%.12s' "$merge")"
 n=1
 while [ -e "$prefix-$n" ] || [ -L "$prefix-$n" ]; do n=$((n + 1)); done
@@ -149,8 +149,7 @@ mkdir "$dir" || { echo 'merge-check evidence missing' >&2; exit 1; }
 printf '%s\n' "$dir" || exit 1
 printf 'trigger=%s\naudit=%s\nhead=%s\nbase-tip=%s\nmerge=%s\n' \
   "$trigger" "$audit" "$head" "$base_tip" "$merge" >"$dir/inputs.txt" || exit 1
-for p in 'docs/a.md' 'docs/b.md'; do printf '%s\0' "$p"; done >"$dir/forward.nul" || exit 1
-for p in; do printf '%s\0' "$p"; done >"$dir/reverse.nul" || exit 1
+cp "$guard_dir/forward.nul" "$guard_dir/reverse.nul" "$dir/" || { echo 'merge-check guard-hits missing' >&2; exit 1; }
 spec=--no-product-spec
 [ -z "$product_spec" ] || spec=--product-spec
 status=0
