@@ -44,7 +44,7 @@ _Depends on: Group 115_
 **This group delivers:** The read-only CLI for the plan backend.
 
 ##### Track 116A: Add the read-only plan backend CLI
-_2 tasks . ~300 LOC incl. tests . medium risk_
+_1 task . ~300 LOC incl. tests . medium risk_
 _id: wi-c91ee1_
 _touches: bin/roadmap-gh (new), src/roadmap-gh/, tests/helpers/touchfiles.ts, .gstack/pregate.json_
 _blocked-by: wi-3316d3_

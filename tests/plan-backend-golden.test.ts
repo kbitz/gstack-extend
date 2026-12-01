@@ -88,9 +88,11 @@ function checkGolden(path: string, label: string, result: RunBinResult, repo: st
   }
   const expected = readFileSync(path);
   if (!expected.equals(Buffer.from(stdout))) {
+    const expectedText = expected.toString('utf8');
+    assertScrubbed(expectedText, label);
     throw new Error(
       `[${label}] golden drift (run with UPDATE_SNAPSHOTS=1 to accept):\n` +
-      `--- expected\n${JSON.stringify(expected.toString('utf8'))}\n--- actual\n${JSON.stringify(stdout)}`,
+      `--- expected\n${JSON.stringify(expectedText)}\n--- actual\n${JSON.stringify(stdout)}`,
     );
   }
 }
@@ -163,6 +165,15 @@ describe('files-mode planning goldens', () => {
     expect(readFileSync(path, 'utf8')).toBe('<TMPDIR>\r\n<TMPDIR>\n\n');
     expect(() => checkGolden(path, 'test', { ...result, stdout: result.stdout.slice(0, -1) }, repo, false))
       .toThrow('golden drift');
+  });
+
+  test('snapshot drift reports the identifier class without echoing unsanitized expected output', () => {
+    const path = join(baseTmp, 'unscrubbed.expected.txt');
+    writeFileSync(path, 'author@fixture.invalid\n');
+    const result = { stdout: 'scrubbed\n', stderr: '', exitCode: 0 };
+
+    expect(() => checkGolden(path, 'test', result, baseTmp, false))
+      .toThrow(new Error('[test] forbidden identifier classes: email'));
   });
 });
 
