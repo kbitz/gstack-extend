@@ -7,7 +7,6 @@
  *   2 — usage, config, auth, or GitHub API refusal (`ERROR <code>:` + `FIX:` on stderr)
  */
 
-import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   DEFAULT_ID_MAP_REL,
@@ -30,7 +29,6 @@ import {
 } from './gh.ts';
 import {
   computePlanDiff,
-  computeSnapshotFingerprint,
   filterPlanMembers,
   loadFilesPlan,
   PLAN_SCHEMA,
@@ -58,12 +56,11 @@ Subcommands:
             required Group/Seq fields, ID map, and trusted logins.
 
 Options:
-  --repo <owner/repo>         Override GitHub repository slug (default: ID map or git origin)
+  --repo <owner/repo>         GitHub repository slug (must match ID map repo if set; default: ID map or git origin)
   --project <number>          Select GitHub Project v2 number (default: ID map or unique linked Project)
   --map <path>                Path to sync ID map (default: ${DEFAULT_ID_MAP_REL})
   --trusted-login <login>     Trusted GitHub author login (repeatable; default: ID map or gh viewer)
   --staging-dir <path>        External staging directory for \`pull\` (refuses paths inside repo)
-  --from-snapshot <path>      Replay \`plan\` against a saved ${SNAPSHOT_SCHEMA} JSON file (no gh call)
   --json                      Emit machine-readable JSON output
   -h, --help                  Print this help text and exit 0
 
@@ -88,7 +85,6 @@ type ParsedArgs = {
   mapPath?: string;
   trustedLogins: string[];
   stagingDir?: string;
-  fromSnapshot?: string;
   json: boolean;
   repoRoot: string;
 };
@@ -105,7 +101,6 @@ function parseCliArgs(argv: string[], cwd: string): ParseArgsResult {
   let mapPath: string | undefined;
   const trustedLogins: string[] = [];
   let stagingDir: string | undefined;
-  let fromSnapshot: string | undefined;
   let json = false;
   const positionals: string[] = [];
 
@@ -124,8 +119,7 @@ function parseCliArgs(argv: string[], cwd: string): ParseArgsResult {
       arg === '--project' ||
       arg === '--map' ||
       arg === '--trusted-login' ||
-      arg === '--staging-dir' ||
-      arg === '--from-snapshot'
+      arg === '--staging-dir'
     ) {
       const value = argv[i + 1];
       if (value === undefined || value.trim() === '' || value.startsWith('-')) {
@@ -161,7 +155,6 @@ function parseCliArgs(argv: string[], cwd: string): ParseArgsResult {
         }
         trustedLogins.push(value);
       } else if (arg === '--staging-dir') stagingDir = value;
-      else if (arg === '--from-snapshot') fromSnapshot = value;
       continue;
     }
     if (arg.startsWith('-')) {
@@ -219,30 +212,12 @@ function parseCliArgs(argv: string[], cwd: string): ParseArgsResult {
     };
   }
 
-  if (fromSnapshot !== undefined && subcommand !== 'plan') {
-    return {
-      ok: false,
-      code: 'invalid_usage',
-      detail: `Flag --from-snapshot is only valid with the \`plan\` subcommand (not \`${subcommand}\`).`,
-      fix: 'Remove --from-snapshot or use `roadmap-gh plan --from-snapshot <path>`.',
-    };
-  }
-
   if (stagingDir !== undefined && subcommand !== 'pull') {
     return {
       ok: false,
       code: 'invalid_usage',
       detail: `Flag --staging-dir is only valid with the \`pull\` subcommand (not \`${subcommand}\`).`,
       fix: 'Remove --staging-dir or use `roadmap-gh pull --staging-dir <path>`.',
-    };
-  }
-
-  if (fromSnapshot !== undefined && mapPath !== undefined) {
-    return {
-      ok: false,
-      code: 'invalid_usage',
-      detail: 'Flag --map cannot be combined with --from-snapshot.',
-      fix: 'Omit --map when replaying a saved snapshot, or omit --from-snapshot to fetch live with --map.',
     };
   }
 
@@ -256,7 +231,6 @@ function parseCliArgs(argv: string[], cwd: string): ParseArgsResult {
       mapPath,
       trustedLogins,
       stagingDir,
-      fromSnapshot,
       json,
       repoRoot: positionals[0] ? resolve(cwd, positionals[0]!) : cwd,
     },
@@ -271,7 +245,7 @@ function formatPlanText(diff: PlanDiff): string {
   const lines: string[] = [
     `PLAN repo=${diff.repo}${diff.projectNumber !== null ? ` project=#${diff.projectNumber}` : ''} operations=${diff.totalOperations}`,
     `DUE_DATE_POLICY: untouched${diff.dueDateFieldsUntouched.length > 0 ? ` (${diff.dueDateFieldsUntouched.join(', ')})` : ''}`,
-    `EXCLUDED: unmapped=${diff.excludedSummary.unmapped} untrusted_author=${diff.excludedSummary.untrustedAuthor} missing_from_github=${diff.excludedSummary.missingFromGitHub}`,
+    `EXCLUDED: unmapped=${diff.excludedSummary.unmapped} untrusted_author=${diff.excludedSummary.untrustedAuthor} missing_from_github=${diff.excludedSummary.missingFromGitHub} node_id_mismatch=${diff.excludedSummary.nodeIdMismatch}`,
   ];
 
   if (diff.operations.groupFieldOptions.changed) {
@@ -314,160 +288,6 @@ function formatPlanText(diff: PlanDiff): string {
 
   lines.push(`STATUS: ${diff.status}`);
   return `${lines.join('\n')}\n`;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function loadSnapshotFromFile(
-  path: string,
-  expected?: { repoSlug?: string; projectNumber?: number; trustedLogins?: string[] },
-): { ok: true; snapshot: RemotePlanSnapshot } | { ok: false; code: string; detail: string; fix: string } {
-  let raw: string;
-  try {
-    raw = readFileSync(path, 'utf8');
-  } catch (error) {
-    return {
-      ok: false,
-      code: 'invalid_snapshot',
-      detail: `Unable to read snapshot file ${path}: ${error instanceof Error ? error.message : String(error)}`,
-      fix: 'Pass a readable JSON file written by `roadmap-gh pull` via --from-snapshot <path>.',
-    };
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (error) {
-    return {
-      ok: false,
-      code: 'invalid_snapshot',
-      detail: `Malformed JSON in snapshot file ${path}: ${error instanceof Error ? error.message : String(error)}`,
-      fix: 'Regenerate the snapshot with `roadmap-gh pull`.',
-    };
-  }
-
-  const invalid = (detail: string) => ({
-    ok: false as const,
-    code: 'invalid_snapshot',
-    detail: `Snapshot ${path}: ${detail}`,
-    fix: 'Regenerate the snapshot with `roadmap-gh pull`.',
-  });
-
-  if (!isRecord(parsed) || parsed.schema !== SNAPSHOT_SCHEMA) {
-    return invalid(`does not have schema "${SNAPSHOT_SCHEMA}".`);
-  }
-  if (typeof parsed.repo !== 'string' || parsed.repo.trim() === '') {
-    return invalid('missing or invalid `repo` string.');
-  }
-  if (parsed.project !== null) {
-    if (
-      !isRecord(parsed.project) ||
-      typeof parsed.project.id !== 'string' ||
-      typeof parsed.project.number !== 'number' ||
-      !Number.isInteger(parsed.project.number) ||
-      typeof parsed.project.title !== 'string' ||
-      typeof parsed.project.url !== 'string' ||
-      !Array.isArray(parsed.project.dueDateFieldsUntouched) ||
-      !parsed.project.dueDateFieldsUntouched.every((f) => typeof f === 'string')
-    ) {
-      return invalid('invalid `project` metadata.');
-    }
-  }
-  if (
-    !Array.isArray(parsed.trustedLogins) ||
-    parsed.trustedLogins.length === 0 ||
-    !parsed.trustedLogins.every((l) => typeof l === 'string' && isValidGitHubLogin(l))
-  ) {
-    return invalid('missing, empty, or invalid `trustedLogins` array.');
-  }
-  const trustedSet = new Set(parsed.trustedLogins.map((l) => l.trim().toLowerCase()));
-
-  if (
-    !Array.isArray(parsed.groupOptions) ||
-    !parsed.groupOptions.every((o) => isRecord(o) && typeof o.id === 'string' && typeof o.name === 'string')
-  ) {
-    return invalid('missing or invalid `groupOptions` array.');
-  }
-  if (!Array.isArray(parsed.members)) {
-    return invalid('missing or invalid `members` array.');
-  }
-  for (let i = 0; i < parsed.members.length; i++) {
-    const m = parsed.members[i];
-    if (
-      !isRecord(m) ||
-      typeof m.workItemId !== 'string' ||
-      typeof m.issueNumber !== 'number' ||
-      !Number.isInteger(m.issueNumber) ||
-      typeof m.issueNodeId !== 'string' ||
-      typeof m.title !== 'string' ||
-      typeof m.state !== 'string' ||
-      typeof m.authorLogin !== 'string' ||
-      typeof m.inProject !== 'boolean' ||
-      typeof m.markerValid !== 'boolean' ||
-      !Array.isArray(m.blockedByWorkItemIds) ||
-      !m.blockedByWorkItemIds.every((id) => typeof id === 'string') ||
-      !Array.isArray(m.blockedByIssueNumbers) ||
-      !m.blockedByIssueNumbers.every((n) => typeof n === 'number')
-    ) {
-      return invalid(`invalid member entry at index ${i}.`);
-    }
-    if (!trustedSet.has(m.authorLogin.trim().toLowerCase())) {
-      return invalid(`member ${m.workItemId} (#${m.issueNumber}) author "${m.authorLogin}" is not in snapshot trustedLogins.`);
-    }
-  }
-  if (
-    !isRecord(parsed.excluded) ||
-    !Array.isArray(parsed.excluded.unmapped) ||
-    !parsed.excluded.unmapped.every((e) => isRecord(e) && typeof e.issueNumber === 'number') ||
-    !Array.isArray(parsed.excluded.untrustedAuthor) ||
-    !parsed.excluded.untrustedAuthor.every((e) => isRecord(e) && typeof e.workItemId === 'string' && typeof e.issueNumber === 'number') ||
-    !Array.isArray(parsed.excluded.missingFromGitHub) ||
-    !parsed.excluded.missingFromGitHub.every((e) => isRecord(e) && typeof e.workItemId === 'string' && typeof e.issueNumber === 'number') ||
-    (parsed.excluded.nodeIdMismatch !== undefined &&
-      (!Array.isArray(parsed.excluded.nodeIdMismatch) ||
-        !parsed.excluded.nodeIdMismatch.every(
-          (e) => isRecord(e) && typeof e.workItemId === 'string' && typeof e.issueNumber === 'number',
-        )))
-  ) {
-    return invalid('missing or invalid `excluded` summary.');
-  }
-  if (
-    !Array.isArray(parsed.markerMismatches) ||
-    !parsed.markerMismatches.every((e) => isRecord(e) && typeof e.workItemId === 'string' && typeof e.issueNumber === 'number')
-  ) {
-    return invalid('missing or invalid `markerMismatches` array.');
-  }
-  if (typeof parsed.fingerprint !== 'string' || !/^[0-9a-f]{64}$/.test(parsed.fingerprint)) {
-    return invalid('missing or invalid SHA-256 `fingerprint`.');
-  }
-
-  // Strip optional top-level `staging` wrapper if user piped `pull --json` directly.
-  const { fingerprint: recordedFingerprint, staging: _staging, ...payloadWithoutFingerprint } = parsed as Record<string, unknown>;
-  const snapshot = {
-    ...(payloadWithoutFingerprint as Omit<RemotePlanSnapshot, 'fingerprint'>),
-    fingerprint: recordedFingerprint as string,
-  } as RemotePlanSnapshot;
-  const expectedFingerprint = computeSnapshotFingerprint(payloadWithoutFingerprint as Omit<RemotePlanSnapshot, 'fingerprint'>);
-  if (recordedFingerprint !== expectedFingerprint) {
-    return invalid(`fingerprint mismatch (recorded ${recordedFingerprint}, computed ${expectedFingerprint}).`);
-  }
-
-  if (expected?.repoSlug && snapshot.repo.toLowerCase() !== expected.repoSlug.toLowerCase()) {
-    return invalid(`snapshot repo "${snapshot.repo}" does not match requested --repo "${expected.repoSlug}".`);
-  }
-  if (expected?.projectNumber !== undefined && snapshot.project?.number !== expected.projectNumber) {
-    return invalid(`snapshot project #${snapshot.project?.number ?? 'none'} does not match requested --project ${expected.projectNumber}.`);
-  }
-  if (expected?.trustedLogins && expected.trustedLogins.length > 0) {
-    const reqSorted = [...new Set(expected.trustedLogins.map((l) => l.trim().toLowerCase()))].sort();
-    const snapSorted = [...new Set(snapshot.trustedLogins.map((l) => l.trim().toLowerCase()))].sort();
-    if (reqSorted.length !== snapSorted.length || reqSorted.some((l, i) => l !== snapSorted[i])) {
-      return invalid(`snapshot trustedLogins [${snapSorted.join(', ')}] do not match requested --trusted-login [${reqSorted.join(', ')}].`);
-    }
-  }
-
-  return { ok: true, snapshot };
 }
 
 export type CliDeps = {
@@ -698,7 +518,7 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
 
     const lines = [
       `PULL repo=${snapRes.snapshot.repo}${snapRes.snapshot.project ? ` project=#${snapRes.snapshot.project.number}` : ''} members=${snapRes.snapshot.members.length}`,
-      `EXCLUDED: unmapped=${snapRes.snapshot.excluded.unmapped.length} untrusted_author=${snapRes.snapshot.excluded.untrustedAuthor.length} missing_from_github=${snapRes.snapshot.excluded.missingFromGitHub.length}`,
+      `EXCLUDED: unmapped=${snapRes.snapshot.excluded.unmapped.length} untrusted_author=${snapRes.snapshot.excluded.untrustedAuthor.length} missing_from_github=${snapRes.snapshot.excluded.missingFromGitHub.length} node_id_mismatch=${(snapRes.snapshot.excluded.nodeIdMismatch ?? []).length}`,
       `MARKER_MISMATCHES: ${snapRes.snapshot.markerMismatches.length}`,
       `STAGING_SNAPSHOT: ${written.snapshotPath}`,
       `STAGING_ROADMAP: ${written.roadmapPath}`,
@@ -714,13 +534,7 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
     return { exitCode: 2, stdout: '', stderr: formatError(filesPlanRes.code, filesPlanRes.detail, filesPlanRes.fix) };
   }
 
-  const snapRes = args.fromSnapshot
-    ? loadSnapshotFromFile(resolve(cwd, args.fromSnapshot), {
-        repoSlug: args.repoSlug,
-        projectNumber: args.projectNumber,
-        trustedLogins: args.trustedLogins,
-      })
-    : fetchSnapshotLive();
+  const snapRes = fetchSnapshotLive();
   if (!snapRes.ok) {
     return { exitCode: 2, stdout: '', stderr: formatError(snapRes.code, snapRes.detail, snapRes.fix) };
   }

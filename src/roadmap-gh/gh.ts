@@ -156,10 +156,21 @@ function buildCleanGitEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.Proc
   return env;
 }
 
+function buildCleanGhEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
+    ...baseEnv,
+    GH_PROMPT_DISABLED: '1',
+    NO_COLOR: '1',
+  };
+  delete env['GH_FORCE_TTY'];
+  delete env['CLICOLOR_FORCE'];
+  return env;
+}
+
 export const defaultGhRunner: GhRunner = (args, options) => {
   const result = spawnSync('gh', args, {
     encoding: 'utf8',
-    env: options?.env ?? process.env,
+    env: buildCleanGhEnv(options?.env),
     cwd: options?.cwd,
     timeout: 30_000,
     maxBuffer: 32 * 1024 * 1024,
@@ -504,20 +515,26 @@ export function runGraphQLRead<T>(
     errors?: Array<{ type?: string; message?: string; path?: unknown[] }>;
   }): boolean => {
     if (options?.allowNotFoundErrors !== true) return false;
-    if (envelope.data === undefined || envelope.data === null || typeof envelope.data !== 'object') return false;
-    const dataObj = envelope.data as Record<string, unknown>;
-    if ('repository' in dataObj && (dataObj.repository === null || dataObj.repository === undefined)) {
+    if (envelope.data === undefined || envelope.data === null || typeof envelope.data !== 'object' || Array.isArray(envelope.data)) {
       return false;
     }
+    const dataObj = envelope.data as Record<string, unknown>;
+    const repoField = dataObj.repository;
+    if (repoField === null || repoField === undefined || typeof repoField !== 'object' || Array.isArray(repoField)) {
+      return false;
+    }
+    const repoMap = repoField as Record<string, unknown>;
     if (!Array.isArray(envelope.errors) || envelope.errors.length === 0) return false;
     return envelope.errors.every((e) => {
-      if (Array.isArray(e?.path) && e.path.length === 1 && e.path[0] === 'repository') {
+      const isNotFound =
+        e?.type === 'NOT_FOUND' ||
+        (typeof e?.message === 'string' && /could not resolve to an issue/i.test(e.message));
+      if (!isNotFound) return false;
+      if (!Array.isArray(e?.path) || e.path.length !== 2 || e.path[0] !== 'repository') {
         return false;
       }
-      return (
-        e?.type === 'NOT_FOUND' ||
-        (typeof e?.message === 'string' && /could not resolve to an issue/i.test(e.message))
-      );
+      const alias = e.path[1];
+      return typeof alias === 'string' && /^issue_\d+$/.test(alias) && repoMap[alias] === null;
     });
   };
 
@@ -643,6 +660,8 @@ const PROJECT_METADATA_FIELDS = `
 const QUERY_REPO_PROJECTS = `query RoadmapGhRepoProjects($owner: String!, $name: String!) {
   viewer { login }
   repository(owner: $owner, name: $name) {
+    id
+    nameWithOwner
     projectsV2(first: 20) {
       pageInfo {
         hasNextPage
@@ -657,6 +676,8 @@ const QUERY_REPO_PROJECTS = `query RoadmapGhRepoProjects($owner: String!, $name:
 const QUERY_REPO_PROJECT_BY_NUMBER = `query RoadmapGhRepoProjectByNumber($owner: String!, $name: String!, $projectNumber: Int!) {
   viewer { login }
   repository(owner: $owner, name: $name) {
+    id
+    nameWithOwner
     projectV2(number: $projectNumber) {
       ${PROJECT_METADATA_FIELDS}
     }
@@ -700,7 +721,7 @@ const QUERY_PROJECT_ITEMS_PAGE = `query RoadmapGhProjectItems($projectId: ID!, $
               state
               url
               updatedAt
-              repository { nameWithOwner }
+              repository { id nameWithOwner }
               author { login }
               blockedBy(first: 50) {
                 pageInfo {
@@ -710,7 +731,7 @@ const QUERY_PROJECT_ITEMS_PAGE = `query RoadmapGhProjectItems($projectId: ID!, $
                   id
                   number
                   state
-                  repository { nameWithOwner }
+                  repository { id nameWithOwner }
                 }
               }
             }
@@ -746,7 +767,7 @@ type RawIssueNode = {
   state: string;
   url?: string;
   updatedAt?: string;
-  repository?: { nameWithOwner?: string | null } | null;
+  repository?: { id?: string | null; nameWithOwner?: string | null } | null;
   author?: { login?: string | null } | null;
   blockedBy?: {
     pageInfo?: { hasNextPage?: boolean };
@@ -754,7 +775,7 @@ type RawIssueNode = {
       id?: string;
       number?: number;
       state?: string;
-      repository?: { nameWithOwner?: string | null } | null;
+      repository?: { id?: string | null; nameWithOwner?: string | null } | null;
     } | null>;
   } | null;
 };
@@ -813,9 +834,23 @@ function normalizeProject(raw: RawProjectNode): RemoteProjectSummary {
   };
 }
 
+function matchesTargetRepository(
+  candidate: { id?: string | null; nameWithOwner?: string | null } | null | undefined,
+  canonicalRepoId: string | null,
+  canonicalRepoSlugLower: string,
+): boolean {
+  if (!candidate) return false;
+  if (canonicalRepoId !== null && typeof candidate.id === 'string' && candidate.id.trim() !== '') {
+    return candidate.id === canonicalRepoId;
+  }
+  const nwo = candidate.nameWithOwner;
+  return typeof nwo === 'string' && nwo.trim() !== '' && nwo.toLowerCase() === canonicalRepoSlugLower;
+}
+
 function normalizeIssue(
   raw: RawIssueNode,
-  repoSlug: string,
+  canonicalRepoId: string | null,
+  canonicalRepoSlugLower: string,
   projectMeta?: {
     projectItemId: string;
     groupOptionId: string | null;
@@ -825,12 +860,10 @@ function normalizeIssue(
     seqFieldCreator: string | null;
   },
 ): RemoteIssue {
-  const targetSlug = repoSlug.toLowerCase();
   const blockedBy: RemoteBlockedByRef[] = [];
   for (const b of raw.blockedBy?.nodes ?? []) {
     if (!b || typeof b.number !== 'number' || typeof b.id !== 'string') continue;
-    const bRepo = b.repository?.nameWithOwner;
-    if (typeof bRepo !== 'string' || bRepo.trim() === '' || bRepo.toLowerCase() !== targetSlug) {
+    if (!matchesTargetRepository(b.repository, canonicalRepoId, canonicalRepoSlugLower)) {
       continue;
     }
     blockedBy.push({
@@ -871,7 +904,7 @@ function buildMappedIssuesQuery(issueNumbers: number[]): string {
       state
       url
       updatedAt
-      repository { nameWithOwner }
+      repository { id nameWithOwner }
       author { login }
       blockedBy(first: 50) {
         pageInfo {
@@ -881,7 +914,7 @@ function buildMappedIssuesQuery(issueNumbers: number[]): string {
           id
           number
           state
-          repository { nameWithOwner }
+          repository { id nameWithOwner }
         }
       }
     }`,
@@ -915,12 +948,14 @@ export function fetchRemotePlanState(
   let viewerLogin: string | null = null;
   let projects: RemoteProjectSummary[] = [];
   let truncatedProjects = false;
+  let canonicalRepoId: string | null = null;
+  let canonicalRepoSlug: string = repo.slug;
   const truncatedFieldsByProjectId = new Set<string>();
 
   if (params.projectNumber !== undefined) {
     type ProjectByNumData = {
       viewer?: { login?: string | null } | null;
-      repository?: { projectV2?: RawProjectNode | null } | null;
+      repository?: { id?: string | null; nameWithOwner?: string | null; projectV2?: RawProjectNode | null } | null;
     };
     const metaRes = runGraphQLRead<ProjectByNumData>(
       runner,
@@ -930,6 +965,12 @@ export function fetchRemotePlanState(
     );
     if (!metaRes.ok) return metaRes;
     viewerLogin = typeof metaRes.data.viewer?.login === 'string' ? metaRes.data.viewer.login : null;
+    if (typeof metaRes.data.repository?.id === 'string' && metaRes.data.repository.id.trim() !== '') {
+      canonicalRepoId = metaRes.data.repository.id;
+    }
+    if (typeof metaRes.data.repository?.nameWithOwner === 'string' && metaRes.data.repository.nameWithOwner.trim() !== '') {
+      canonicalRepoSlug = metaRes.data.repository.nameWithOwner;
+    }
     const rawProject = metaRes.data.repository?.projectV2;
     if (!rawProject) {
       return {
@@ -947,6 +988,8 @@ export function fetchRemotePlanState(
     type ProjectsData = {
       viewer?: { login?: string | null } | null;
       repository?: {
+        id?: string | null;
+        nameWithOwner?: string | null;
         projectsV2?: {
           pageInfo?: { hasNextPage?: boolean };
           nodes?: Array<RawProjectNode | null>;
@@ -961,6 +1004,12 @@ export function fetchRemotePlanState(
     );
     if (!metaRes.ok) return metaRes;
     viewerLogin = typeof metaRes.data.viewer?.login === 'string' ? metaRes.data.viewer.login : null;
+    if (typeof metaRes.data.repository?.id === 'string' && metaRes.data.repository.id.trim() !== '') {
+      canonicalRepoId = metaRes.data.repository.id;
+    }
+    if (typeof metaRes.data.repository?.nameWithOwner === 'string' && metaRes.data.repository.nameWithOwner.trim() !== '') {
+      canonicalRepoSlug = metaRes.data.repository.nameWithOwner;
+    }
     truncatedProjects = metaRes.data.repository?.projectsV2?.pageInfo?.hasNextPage === true;
     const rawNodes = metaRes.data.repository?.projectsV2?.nodes ?? [];
     projects = rawNodes
@@ -994,7 +1043,7 @@ export function fetchRemotePlanState(
   let truncatedFieldValues = false;
   let truncatedBlockedBy = false;
   const includeItems = params.includeItems !== false;
-  const targetRepoSlugLower = repo.slug.toLowerCase();
+  const canonicalRepoSlugLower = canonicalRepoSlug.toLowerCase();
   const mappedSet = new Set(params.mappedIssueNumbers ?? []);
   const projectReadyForItems =
     selectedProject !== null &&
@@ -1038,8 +1087,7 @@ export function fetchRemotePlanState(
           continue;
         }
         const issueRaw = itemNode.content as RawIssueNode;
-        const issueRepo = issueRaw.repository?.nameWithOwner;
-        if (typeof issueRepo !== 'string' || issueRepo.trim() === '' || issueRepo.toLowerCase() !== targetRepoSlugLower) {
+        if (!matchesTargetRepository(issueRaw.repository, canonicalRepoId, canonicalRepoSlugLower)) {
           continue;
         }
 
@@ -1071,7 +1119,7 @@ export function fetchRemotePlanState(
           }
         }
 
-        const isRelevantItem = mappedSet.size === 0 || mappedSet.has(issueRaw.number);
+        const isRelevantItem = mappedSet.has(issueRaw.number);
         if (isRelevantItem && itemNode.fieldValues?.pageInfo?.hasNextPage === true && (groupOptionId === null || seq === null)) {
           truncatedFieldValues = true;
         }
@@ -1079,7 +1127,7 @@ export function fetchRemotePlanState(
           truncatedBlockedBy = true;
         }
 
-        const normalized = normalizeIssue(issueRaw, repo.slug, {
+        const normalized = normalizeIssue(issueRaw, canonicalRepoId, canonicalRepoSlugLower, {
           projectItemId: itemNode.id,
           groupOptionId,
           groupOptionName,
@@ -1130,15 +1178,14 @@ export function fetchRemotePlanState(
       if (!rawIssue || typeof rawIssue.number !== 'number') continue;
       // Reject cross-repo transferred issues or number mismatches.
       if (rawIssue.number !== queriedNumber) continue;
-      const issueRepo = rawIssue.repository?.nameWithOwner;
-      if (typeof issueRepo !== 'string' || issueRepo.trim() === '' || issueRepo.toLowerCase() !== targetRepoSlugLower) {
+      if (!matchesTargetRepository(rawIssue.repository, canonicalRepoId, canonicalRepoSlugLower)) {
         continue;
       }
       if (rawIssue.blockedBy?.pageInfo?.hasNextPage === true) {
         truncatedBlockedBy = true;
       }
       if (!issuesByNumber.has(rawIssue.number)) {
-        issuesByNumber.set(rawIssue.number, normalizeIssue(rawIssue, repo.slug));
+        issuesByNumber.set(rawIssue.number, normalizeIssue(rawIssue, canonicalRepoId, canonicalRepoSlugLower));
       }
     }
   }

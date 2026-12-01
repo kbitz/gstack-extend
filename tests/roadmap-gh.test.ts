@@ -39,7 +39,6 @@ import {
 } from '../src/roadmap-gh/gh.ts';
 import {
   computePlanDiff,
-  computeSnapshotFingerprint,
   extractWorkItemMarker,
   filterPlanMembers,
   formatWorkItemMarker,
@@ -479,13 +478,10 @@ describe('pull and plan', () => {
     const pullRes = runCli(['pull', '--staging-dir', staging, repo], { ghRunner: makeFixtureGhRunner() });
     expect(pullRes.exitCode, pullRes.stderr).toBe(0);
 
-    // Replay --from-snapshot with zero gh calls -> in-sync!
-    const noGh: GhRunner = () => {
-      throw new Error('gh must not be called with --from-snapshot');
-    };
+    // Live plan against mock gh runner -> in-sync!
     const inSyncRes = runCli(
-      ['plan', '--from-snapshot', join(staging, 'snapshot.json'), '--json', repo],
-      { ghRunner: noGh },
+      ['plan', '--json', repo],
+      { ghRunner: makeFixtureGhRunner() },
     );
     expect(inSyncRes.exitCode, inSyncRes.stderr).toBe(0);
     const inSyncPlan = JSON.parse(inSyncRes.stdout);
@@ -526,8 +522,8 @@ describe('pull and plan', () => {
     writeFileSync(join(repo, 'docs', 'ROADMAP.md'), changedRoadmap);
 
     const diffRes = runCli(
-      ['plan', '--from-snapshot', join(staging, 'snapshot.json'), '--json', repo],
-      { ghRunner: noGh },
+      ['plan', '--json', repo],
+      { ghRunner: makeFixtureGhRunner() },
     );
     expect(diffRes.exitCode, diffRes.stderr).toBe(0);
     const diff = JSON.parse(diffRes.stdout);
@@ -940,7 +936,7 @@ describe('review regressions (safety, boundaries, and correctness)', () => {
     const singleLine = '```<!-- roadmap:plan_backend=files -->```\n<!-- roadmap:plan_backend=mirror -->\n';
     expect(readPlanBackend(singleLine)).toEqual({ ok: true, backend: 'mirror', explicit: true, line: 2 });
 
-    const multiLine = 'Example: `start\n<!-- roadmap:plan_backend=github -->\nend`\n';
+    const multiLine = 'Example: `start\nexample <!-- roadmap:plan_backend=github -->\nend`\n';
     expect(readPlanBackend(multiLine)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
   });
 
@@ -1003,7 +999,7 @@ describe('review regressions (safety, boundaries, and correctness)', () => {
           exitCode: 0,
           stdout: JSON.stringify({
             data: { repository: { issue_0: null } },
-            errors: [{ type: 'NOT_FOUND', message: 'Could not resolve to an Issue with the number of 999.' }],
+            errors: [{ type: 'NOT_FOUND', path: ['repository', 'issue_0'], message: 'Could not resolve to an Issue with the number of 999.' }],
           }),
           stderr: '',
         };
@@ -1020,7 +1016,7 @@ describe('review regressions (safety, boundaries, and correctness)', () => {
     expect(res.state.issues.every((i) => i.title !== 'Foreign spoofed issue')).toBe(true);
   });
 
-  test('plan rejects malformed/tampered snapshots, inapplicable flags, duplicate IDs, and avoids duplicate creates or redundant rename updates', () => {
+  test('plan rejects unknown/inapplicable flags, duplicate IDs, and avoids duplicate creates or redundant rename updates', () => {
     const repo = freshDir('plan-reg');
     writeFileSync(
       join(repo, 'ROADMAP.md'),
@@ -1037,15 +1033,13 @@ describe('review regressions (safety, boundaries, and correctness)', () => {
       ].join('\n'),
     );
 
-    // Malformed snapshot -> exit 2 (never uncaught exception)
-    const badSnap = join(freshDir('bad-snap'), 'bad.json');
-    writeFileSync(badSnap, JSON.stringify({ schema: SNAPSHOT_SCHEMA }));
-    const badRes = runCli(['plan', '--from-snapshot', badSnap, repo], { ghRunner: makeFixtureGhRunner() });
-    expect(badRes.exitCode).toBe(2);
-    expect(badRes.stderr).toContain('ERROR invalid_snapshot:');
+    // Removed --from-snapshot flag is rejected with invalid_usage (exit 2)
+    const removedFlag = runCli(['plan', '--from-snapshot', 'snap.json', repo], { ghRunner: makeFixtureGhRunner() });
+    expect(removedFlag.exitCode).toBe(2);
+    expect(removedFlag.stderr).toContain('ERROR invalid_usage:');
 
-    // Inapplicable flag --from-snapshot on pull -> exit 2
-    const badFlag = runCli(['pull', '--from-snapshot', badSnap, repo], { ghRunner: makeFixtureGhRunner() });
+    // Inapplicable flag --staging-dir on plan -> exit 2
+    const badFlag = runCli(['plan', '--staging-dir', '/tmp/x', repo], { ghRunner: makeFixtureGhRunner() });
     expect(badFlag.exitCode).toBe(2);
     expect(badFlag.stderr).toContain('ERROR invalid_usage:');
 
@@ -1262,21 +1256,32 @@ describe('review regressions (safety, boundaries, and correctness)', () => {
     expect(diff.operations.issuesCreate).toEqual([]);
     expect(diff.operations.blockedByAdd).toEqual([]);
 
-    // Staging uses 0700 dir / 0600 files and atomic current symlink
+    // Staging writes plain 0600 files inside 0700 dir (no symlinks, no generations dir)
     const staging = freshDir('c2-staging');
     const written = writeStagingFiles(staging, filtered.snapshot);
-    expect(lstatSync(join(staging, 'current')).isSymbolicLink()).toBe(true);
+    expect(lstatSync(written.snapshotPath).isFile()).toBe(true);
+    expect(lstatSync(written.snapshotPath).isSymbolicLink()).toBe(false);
+    expect(lstatSync(written.roadmapPath).isFile()).toBe(true);
+    expect(lstatSync(written.roadmapPath).isSymbolicLink()).toBe(false);
+    expect(existsSync(join(staging, 'generations'))).toBe(false);
+    expect(existsSync(join(staging, 'current'))).toBe(false);
     expect(statSync(staging).mode & 0o777).toBe(0o700);
     expect(statSync(written.snapshotPath).mode & 0o777).toBe(0o600);
+    expect(diff.excludedSummary.nodeIdMismatch).toBe(1);
 
-    // renderStagedRoadmap sanitizes newlines and prevents open issues ending in ✓ Shipped from parsing as shipped
+    // Refuses a symlinked target file in stagingDir
+    const symlinkStaging = freshDir('c2-sym-staging');
+    symlinkSync(join(staging, 'snapshot.json'), join(symlinkStaging, 'snapshot.json'));
+    expect(() => writeStagingFiles(symlinkStaging, filtered.snapshot)).toThrow(/symlinked staging target/i);
+
+    // renderStagedRoadmap sanitizes newlines and prevents open issues ending in ✓ Shipped / ✓ Complete (v2) from parsing as shipped
     const nastySnap: RemotePlanSnapshot = {
       ...filtered.snapshot,
       members: [
         {
           ...filtered.snapshot.members[0]!,
           workItemId: 'wi-d4e5f6',
-          title: 'Track 1B: Migration\n## Shipped\n✓ Shipped',
+          title: 'Track 1B: Migration\n## Shipped\n✓ Complete (v2)',
           state: 'OPEN',
         },
       ],
@@ -1288,7 +1293,7 @@ describe('review regressions (safety, boundaries, and correctness)', () => {
     expect(parsedMd.value.tracks[0]!.state).not.toBe('shipped');
   });
 
-  test('Cycle 2 regressions: shipped archive flag, duplicate _id, unresolved blocker, Future items, empty CLI flags, and pull --json replay', () => {
+  test('Cycle 2/3 regressions: shipped archive flag, malformed/unresolved blockers, dangling map symlink, repo rename, and marked lexer masking', () => {
     // Legacy shipped archive parsed with fromShippedArchive: true + Future bullet preserved
     const repo = freshDir('c2-files');
     writeFileSync(
@@ -1325,7 +1330,7 @@ describe('review regressions (safety, boundaries, and correctness)', () => {
     expect(planRes.plan.items.some((i) => i.workItemId === 'wi-0a0a0a' && i.state === 'CLOSED')).toBe(true);
     expect(planRes.plan.items.some((i) => i.workItemId === 'wi-f00123' && i.kind === 'future')).toBe(true);
 
-    // Unresolved _blocked-by: fails closed
+    // Unresolved and malformed _blocked-by: fail closed
     const badBlockerRepo = freshDir('c2-bad-blocker');
     writeFileSync(
       join(badBlockerRepo, 'ROADMAP.md'),
@@ -1344,10 +1349,34 @@ describe('review regressions (safety, boundaries, and correctness)', () => {
     );
     expect(loadFilesPlan(badBlockerRepo)).toMatchObject({ ok: false, code: 'unresolved_blocker' });
 
-    // Empty-string CLI flags fail closed instead of falling back to live network
-    const emptySnapFlag = runCli(['plan', '--from-snapshot', '', repo], { ghRunner: makeFixtureGhRunner() });
-    expect(emptySnapFlag.exitCode).toBe(2);
-    expect(emptySnapFlag.stderr).toContain('ERROR invalid_usage:');
+    const malformedBlockerRepo = freshDir('c3-malformed-blocker');
+    writeFileSync(
+      join(malformedBlockerRepo, 'ROADMAP.md'),
+      [
+        '# Roadmap',
+        '',
+        '## Current Plan',
+        '',
+        '### Group 1: Active',
+        '',
+        '#### Track 1A: Active work',
+        '_id: wi-a1b2c3_',
+        '_blocked-by: wi-ZZZZ_',
+        '',
+      ].join('\n'),
+    );
+    expect(loadFilesPlan(malformedBlockerRepo)).toMatchObject({ ok: false, code: 'unresolved_blocker' });
+
+    // Empty-string CLI flags fail closed
+    const emptyRepoFlag = runCli(['plan', '--repo', '', repo], { ghRunner: makeFixtureGhRunner() });
+    expect(emptyRepoFlag.exitCode).toBe(2);
+    expect(emptyRepoFlag.stderr).toContain('ERROR invalid_usage:');
+
+    // Dangling symlink at default .gstack/roadmap-gh-map.json fails closed with invalid_map (not empty map)
+    const danglingRepo = freshDir('c3-dangling-map');
+    mkdirSync(join(danglingRepo, '.gstack'), { recursive: true });
+    symlinkSync(join(danglingRepo, 'does-not-exist.json'), join(danglingRepo, '.gstack', 'roadmap-gh-map.json'));
+    expect(readIdMap(danglingRepo)).toMatchObject({ ok: false, code: 'invalid_map' });
 
     // --repo conflicting with idMap.repo fails closed
     mkdirSync(join(repo, '.gstack'), { recursive: true });
@@ -1361,30 +1390,35 @@ describe('review regressions (safety, boundaries, and correctness)', () => {
     expect(conflictRes.exitCode).toBe(2);
     expect(conflictRes.stderr).toContain('ERROR repo_mismatch:');
 
-    // pull --json output can be saved and replayed via plan --from-snapshot
-    const staging = freshDir('c2-pull-json');
-    const pullJson = runCli(['pull', '--staging-dir', staging, '--json', repo], {
-      ghRunner: makeFixtureGhRunner(),
+    // marked lexer handles escaped backticks before inline code span without activating example marker
+    const escapedBacktickMd = 'Use \\` to escape `<!-- roadmap:plan_backend=github -->` in docs.\n';
+    expect(readPlanBackend(escapedBacktickMd)).toEqual({
+      ok: true,
+      backend: 'files',
+      explicit: false,
+      line: null,
     });
-    expect(pullJson.exitCode).toBe(0);
-    const savedPullJson = join(staging, 'pull-stdout.json');
-    writeFileSync(savedPullJson, pullJson.stdout);
-    const replay = runCli(['plan', '--from-snapshot', savedPullJson, '--json', repo], {
-      ghRunner: makeFixtureGhRunner(),
-    });
-    expect(replay.exitCode).toBe(0);
 
-    // Re-hashed snapshot with empty trustedLogins fails closed
-    const parsedSnap = JSON.parse(readFileSync(join(staging, 'snapshot.json'), 'utf8')) as RemotePlanSnapshot;
-    const { fingerprint: _fp, ...rest } = parsedSnap;
-    const badTrustPayload = { ...rest, trustedLogins: [] };
-    const badTrustSnap = { ...badTrustPayload, fingerprint: computeSnapshotFingerprint(badTrustPayload) };
-    const badTrustPath = join(staging, 'bad-trust.json');
-    writeFileSync(badTrustPath, JSON.stringify(badTrustSnap));
-    const badTrustRes = runCli(['plan', '--from-snapshot', badTrustPath, repo], {
-      ghRunner: makeFixtureGhRunner(),
+    // Repository rename: issues returned under canonical repository.id / renamed nameWithOwner are admitted
+    const renamedRunner: GhRunner = (args) => {
+      const baseRes = makeFixtureGhRunner()(args);
+      if (!baseRes.ok) return baseRes;
+      const body = JSON.parse(baseRes.stdout);
+      if (body?.data?.repository) {
+        body.data.repository.id = 'R_kgDORenamed01';
+        body.data.repository.nameWithOwner = 'example-org/renamed-repo';
+      }
+      const str = JSON.stringify(body).replaceAll('"example-org/example-repo"', '"example-org/renamed-repo"');
+      return { ...baseRes, stdout: str };
+    };
+    const renamedRes = fetchRemotePlanState(renamedRunner, {
+      owner: 'example-org',
+      name: 'example-repo',
+      mappedIssueNumbers: [101, 102],
     });
-    expect(badTrustRes.exitCode).toBe(2);
-    expect(badTrustRes.stderr).toContain('ERROR invalid_snapshot:');
+    expect(renamedRes.ok).toBe(true);
+    if (renamedRes.ok) {
+      expect(renamedRes.state.issues.some((i) => i.number === 101)).toBe(true);
+    }
   });
 });

@@ -9,6 +9,7 @@
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { Lexer, Marked, Tokenizer, type Token, type Tokens } from 'marked';
 import { findDoc } from '../audit/lib/planning-docs.ts';
 import { isValidWorkItemId } from '../audit/lib/work-item-id.ts';
 
@@ -61,98 +62,79 @@ export type ResolveStagingDirResult =
   | { ok: true; path: string; explicit: boolean }
   | { ok: false; code: 'invalid_staging_dir'; detail: string; fix: string };
 
+// Match src/audit/lib/markdown.ts: CommonMark/GFM lexer with spaces/tabs allowed after closing fences.
+const originalFences = Lexer.rules.block.gfm.fences;
+const fences = new RegExp(
+  originalFences.source.replace(' *(?=\\n|$)', '[ \\t]*(?=\\n|$)'),
+  originalFences.flags,
+);
+const markdownLexer = new Marked({ gfm: true, pedantic: false });
+markdownLexer.use({
+  tokenizer: {
+    fences(src) {
+      const rules = this.rules;
+      this.rules = { ...rules, block: { ...rules.block, fences } };
+      try {
+        return Tokenizer.prototype.fences.call(this, src);
+      } finally {
+        this.rules = rules;
+      }
+    },
+  },
+});
+
+export type ActiveHtmlToken = {
+  line: number;
+  text: string;
+  indentedCode: boolean;
+};
+
+function advanceLine(line: number, raw: string): number {
+  return line + raw.split('\n').length - 1;
+}
+
 /**
- * Mask Markdown fenced code blocks (CommonMark backtick/tilde fences) and
- * inline code spans (including multiline code spans within a paragraph) with
- * spaces while preserving line count and character offsets.
+ * Walk a Markdown document with `marked`'s GFM lexer and return active HTML
+ * tokens outside fenced code blocks, inline code spans, and blockquotes.
+ * Indented code blocks are returned with `indentedCode: true` so callers can
+ * either ignore them or fail closed on ambiguous indented directives.
  */
-export function maskMarkdownCode(text: string): string[] {
-  const rawLines = text.split('\n').map((l) => l.replace(/\r$/, ''));
-  const fenced = new Set<number>();
-  let fence: { char: string; len: number } | undefined;
+export function collectMarkdownHtmlTokens(content: string): ActiveHtmlToken[] {
+  if (content === '') return [];
+  const normalized = content
+    .split('\n')
+    .map((l) => l.replace(/\r$/, '').replace(/\r/g, ' '))
+    .join('\n');
+  const tokens = markdownLexer.lexer(normalized);
+  const results: ActiveHtmlToken[] = [];
 
-  for (let i = 0; i < rawLines.length; i++) {
-    const line = rawLines[i]!;
-    // Strip optional blockquote prefixes so blockquoted fenced examples are also masked.
-    const unquoted = line.replace(/^(?: {0,3}> ?)+/, '');
-    if (fence) {
-      fenced.add(i);
-      const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(unquoted);
-      if (close && close[1]!.charAt(0) === fence.char && close[1]!.length >= fence.len) {
-        fence = undefined;
-      }
-      continue;
-    }
-    // CommonMark: backtick fence info strings cannot contain backticks.
-    const open = /^ {0,3}(?:(`{3,})([^`]*)|(~{3,})(.*))$/.exec(unquoted);
-    if (open) {
-      const marker = open[1] ?? open[3]!;
-      fence = { char: marker.charAt(0), len: marker.length };
-      fenced.add(i);
-    }
-  }
-
-  // Group contiguous non-fenced, non-blank lines into paragraphs and mask
-  // CommonMark inline code spans (including multiline spans) within each paragraph.
-  const out = rawLines.map((line, i) => (fenced.has(i) ? ' '.repeat(line.length) : line));
-  let pStart = 0;
-  while (pStart < rawLines.length) {
-    if (fenced.has(pStart) || rawLines[pStart]!.trim() === '') {
-      pStart++;
-      continue;
-    }
-    let pEnd = pStart;
-    while (pEnd < rawLines.length && !fenced.has(pEnd) && rawLines[pEnd]!.trim() !== '') {
-      pEnd++;
-    }
-
-    const joined = out.slice(pStart, pEnd).join('\n');
-    const chars = [...joined];
-    let pos = 0;
-    while (pos < chars.length) {
-      if (chars[pos] !== '`') {
-        pos++;
-        continue;
-      }
-      let runEnd = pos;
-      while (runEnd < chars.length && chars[runEnd] === '`') runEnd++;
-      const runLen = runEnd - pos;
-
-      // Search forward for an exact-length closing backtick run in this paragraph.
-      let closePos = -1;
-      let scan = runEnd;
-      while (scan < chars.length) {
-        if (chars[scan] !== '`') {
-          scan++;
-          continue;
+  const walk = (list: Token[], startLine: number): void => {
+    let line = startLine;
+    for (const token of list) {
+      if (token.type === 'code') {
+        const codeToken = token as Tokens.Code;
+        if (codeToken.codeBlockStyle === 'indented') {
+          results.push({ line: line + 1, text: codeToken.raw, indentedCode: true });
         }
-        let cEnd = scan;
-        while (cEnd < chars.length && chars[cEnd] === '`') cEnd++;
-        if (cEnd - scan === runLen) {
-          closePos = cEnd;
-          break;
+      } else if (token.type === 'blockquote' || token.type === 'codespan' || token.type === 'space') {
+        // Skip quoted examples and inline code spans.
+      } else if (token.type === 'html') {
+        results.push({ line: line + 1, text: token.raw, indentedCode: false });
+      } else if (token.type === 'list') {
+        let itemLine = line;
+        for (const item of (token as Tokens.List).items) {
+          walk(item.tokens, itemLine);
+          itemLine = advanceLine(itemLine, item.raw);
         }
-        scan = cEnd;
+      } else if ('tokens' in token && Array.isArray((token as { tokens?: Token[] }).tokens)) {
+        walk((token as { tokens: Token[] }).tokens, line);
       }
-
-      if (closePos !== -1) {
-        for (let k = pos; k < closePos; k++) {
-          if (chars[k] !== '\n') chars[k] = ' ';
-        }
-        pos = closePos;
-      } else {
-        pos = runEnd;
-      }
+      line = advanceLine(line, token.raw);
     }
+  };
 
-    const maskedParagraph = chars.join('').split('\n');
-    for (let j = 0; j < maskedParagraph.length; j++) {
-      out[pStart + j] = maskedParagraph[j]!;
-    }
-    pStart = pEnd;
-  }
-
-  return out;
+  walk(tokens, 0);
+  return results;
 }
 
 function isPlanBackend(value: string): value is PlanBackend {
@@ -162,7 +144,8 @@ function isPlanBackend(value: string): value is PlanBackend {
 /**
  * Parse `<!-- roadmap:plan_backend=files|mirror|github -->` from CLAUDE.md content.
  *
- * Ignores markers inside fenced code blocks and inline code spans (including multiline).
+ * Uses `marked`'s GFM lexer so markers inside fenced code blocks, inline code
+ * spans (including backslash-escaped backticks), and blockquotes are ignored.
  * Fails closed on indented ambiguous markers (4+ spaces or tab), empty/unknown
  * values, or conflicting duplicate markers.
  */
@@ -171,51 +154,47 @@ export function readPlanBackend(claudeMdContent: string): PlanBackendResult {
     return { ok: true, backend: DEFAULT_PLAN_BACKEND, explicit: false, line: null };
   }
 
-  const lines = claudeMdContent.split('\n');
-  const maskedLines = maskMarkdownCode(claudeMdContent);
   let found: { backend: PlanBackend; line: number } | null = null;
+  const htmlTokens = collectMarkdownHtmlTokens(claudeMdContent);
 
-  for (let i = 0; i < lines.length; i++) {
-    const lineNo = i + 1;
-    const rawLine = lines[i]!.replace(/\r$/, '');
-    const masked = maskedLines[i]!;
+  for (const tok of htmlTokens) {
+    const tokenLines = tok.text.split('\n');
+    for (let offset = 0; offset < tokenLines.length; offset++) {
+      const lineNo = tok.line + offset;
+      const lineText = tokenLines[offset]!;
 
-    // Ignore markers inside Markdown blockquotes (quoted documentation examples).
-    if (/^ {0,3}>/.test(rawLine)) {
-      continue;
-    }
+      for (const match of lineText.matchAll(PLAN_BACKEND_MARKER_RE)) {
+        if (tok.indentedCode || /^( {4}|\t)/.test(lineText)) {
+          return {
+            ok: false,
+            code: 'invalid_config',
+            detail: `CLAUDE.md:${lineNo}: ambiguous indented roadmap:plan_backend marker`,
+            fix: 'Place active <!-- roadmap:plan_backend=files|mirror|github --> markers at the top level (at most 3 leading spaces), or put examples inside fenced code blocks.',
+          };
+        }
 
-    for (const match of masked.matchAll(PLAN_BACKEND_MARKER_RE)) {
-      if (/^( {4}|\t)/.test(rawLine)) {
-        return {
-          ok: false,
-          code: 'invalid_config',
-          detail: `CLAUDE.md:${lineNo}: ambiguous indented roadmap:plan_backend marker`,
-          fix: 'Place active <!-- roadmap:plan_backend=files|mirror|github --> markers at the top level (at most 3 leading spaces), or put examples inside fenced code blocks.',
-        };
-      }
+        const rawValue = (match[1] ?? '').trim();
+        if (rawValue === '' || !isPlanBackend(rawValue)) {
+          return {
+            ok: false,
+            code: 'invalid_config',
+            detail: `CLAUDE.md:${lineNo}: invalid roadmap:plan_backend value "${rawValue}"`,
+            fix: `Use one of: ${PLAN_BACKENDS.join(', ')} (e.g. <!-- roadmap:plan_backend=files -->).`,
+          };
+        }
 
-      const rawValue = (match[1] ?? '').trim();
-      if (rawValue === '' || !isPlanBackend(rawValue)) {
-        return {
-          ok: false,
-          code: 'invalid_config',
-          detail: `CLAUDE.md:${lineNo}: invalid roadmap:plan_backend value "${rawValue}"`,
-          fix: `Use one of: ${PLAN_BACKENDS.join(', ')} (e.g. <!-- roadmap:plan_backend=files -->).`,
-        };
-      }
+        if (found !== null && found.backend !== rawValue) {
+          return {
+            ok: false,
+            code: 'invalid_config',
+            detail: `CLAUDE.md:${lineNo}: conflicting roadmap:plan_backend="${rawValue}" (earlier line ${found.line} set "${found.backend}")`,
+            fix: 'Keep at most one roadmap:plan_backend marker value in CLAUDE.md.',
+          };
+        }
 
-      if (found !== null && found.backend !== rawValue) {
-        return {
-          ok: false,
-          code: 'invalid_config',
-          detail: `CLAUDE.md:${lineNo}: conflicting roadmap:plan_backend="${rawValue}" (earlier line ${found.line} set "${found.backend}")`,
-          fix: 'Keep at most one roadmap:plan_backend marker value in CLAUDE.md.',
-        };
-      }
-
-      if (found === null) {
-        found = { backend: rawValue, line: lineNo };
+        if (found === null) {
+          found = { backend: rawValue, line: lineNo };
+        }
       }
     }
   }
@@ -285,37 +264,50 @@ export function readIdMap(
     ? resolve(options?.cwd ?? repoRoot, mapPath)
     : join(repoRoot, DEFAULT_ID_MAP_REL);
 
-  if (!existsSync(resolvedPath)) {
-    if (isExplicit) {
-      return {
-        ok: false,
-        code: 'invalid_map',
-        path: resolvedPath,
-        detail: `Explicit ID map path "${resolvedPath}" does not exist.`,
-        fix: `Pass an existing JSON file with --map <path>, or omit --map to use the default ${DEFAULT_ID_MAP_REL}.`,
-      };
-    }
-    return {
-      ok: true,
-      exists: false,
-      path: resolvedPath,
-      map: { schema: ID_MAP_SCHEMA, items: {} },
-    };
-  }
-
-  if (!isExplicit) {
-    // Refuse symlinks or files resolving outside repoRoot for repo-discovered default ID maps.
-    try {
-      const lstat = lstatSync(resolvedPath);
-      if (lstat.isSymbolicLink() || !lstat.isFile()) {
+  let lstat: ReturnType<typeof lstatSync> | null = null;
+  try {
+    lstat = lstatSync(resolvedPath);
+  } catch (error) {
+    const errCode = (error as NodeJS.ErrnoException | null)?.code;
+    if (errCode === 'ENOENT') {
+      if (isExplicit) {
         return {
           ok: false,
           code: 'invalid_map',
           path: resolvedPath,
-          detail: `Refusing non-regular or symlinked ID map at ${resolvedPath}.`,
-          fix: `Replace ${DEFAULT_ID_MAP_REL} with a regular file inside the repository, or pass an explicit --map <path>.`,
+          detail: `Explicit ID map path "${resolvedPath}" does not exist.`,
+          fix: `Pass an existing JSON file with --map <path>, or omit --map to use the default ${DEFAULT_ID_MAP_REL}.`,
         };
       }
+      return {
+        ok: true,
+        exists: false,
+        path: resolvedPath,
+        map: { schema: ID_MAP_SCHEMA, items: {} },
+      };
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      ok: false,
+      code: 'invalid_map',
+      path: resolvedPath,
+      detail: `Unable to stat ID map at ${resolvedPath}: ${message}`,
+      fix: 'Verify file permissions or pass a readable JSON file with --map <path>.',
+    };
+  }
+
+  if (!isExplicit) {
+    // Refuse symlinks (including dangling symlinks) or files resolving outside repoRoot for repo-discovered default ID maps.
+    if (lstat.isSymbolicLink() || !lstat.isFile()) {
+      return {
+        ok: false,
+        code: 'invalid_map',
+        path: resolvedPath,
+        detail: `Refusing non-regular or symlinked ID map at ${resolvedPath}.`,
+        fix: `Replace ${DEFAULT_ID_MAP_REL} with a regular file inside the repository, or pass an explicit --map <path>.`,
+      };
+    }
+    try {
       const canonicalRepo = canonicalizePath(repoRoot);
       const realMapPath = realpathSync(resolvedPath);
       if (!isInsideOrEqual(realMapPath, canonicalRepo)) {
@@ -333,7 +325,7 @@ export function readIdMap(
         ok: false,
         code: 'invalid_map',
         path: resolvedPath,
-        detail: `Unable to stat ID map at ${resolvedPath}: ${message}`,
+        detail: `Unable to resolve ID map at ${resolvedPath}: ${message}`,
         fix: 'Verify file permissions or pass a readable JSON file with --map <path>.',
       };
     }

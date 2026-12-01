@@ -87,7 +87,7 @@ Missing, duplicate, malformed, or mismatched markers on admitted issues are surf
   - Filters members strictly by ID map and trusted logins.
   - Atomically writes `snapshot.json` (`roadmap-gh-snapshot/v1`, with a deterministic SHA-256 `fingerprint`) and a parseable staged `ROADMAP.md` to an **external staging directory** outside the repository.
 - `bin/roadmap-gh plan [options] [repo-path]`
-  - Loads the local files plan (`ROADMAP.md` plus optional `docs/roadmap-shipped.md` and `docs/roadmap-future.md`) and computes the minimal diff (`roadmap-gh-plan/v1`) against the remote snapshot (or a saved snapshot via `--from-snapshot <path>` with zero `gh` calls).
+  - Loads the local files plan (`ROADMAP.md` plus optional `docs/roadmap-shipped.md` and `docs/roadmap-future.md`) and computes the minimal diff (`roadmap-gh-plan/v1`) against the live remote GitHub snapshot (using the repository's ID map).
   - Fails closed (`missing_work_item_id`) if any active Track lacks a valid `_id: wi-<hex>_` line.
   - Emits `STATUS: in-sync` (0 operations) when state matches, or `STATUS: changes` with only the minimal required operations (`groupFieldOptions`, `issuesCreate`, `issuesUpdate`, `issuesClose`, `issuesReopen`, `projectItemsAdd`, `fieldUpdates`, `blockedByAdd`, `blockedByRemove`).
 - `bin/roadmap-gh doctor [options] [repo-path]`
@@ -96,12 +96,11 @@ Missing, duplicate, malformed, or mismatched markers on admitted issues are surf
 
 ### Options
 
-- `--repo <owner/repo>` — override repository slug (default: ID map `repo`, else `git remote get-url origin`).
+- `--repo <owner/repo>` — GitHub repository slug (must match ID map `repo` if set; default: ID map `repo`, else `git remote get-url origin`).
 - `--project <number>` — select Project v2 number (default: ID map `projectNumber`, else unique linked Project).
 - `--map <path>` — path to the sync ID map (default `.gstack/roadmap-gh-map.json`).
 - `--trusted-login <login>` — trusted GitHub author login (repeatable).
 - `--staging-dir <path>` — external staging directory for `pull`. Any path resolving inside the repository work tree is refused (`invalid_staging_dir`).
-- `--from-snapshot <path>` — replay `plan` against a saved `roadmap-gh-snapshot/v1` file without calling `gh`.
 - `--json` — emit machine-readable JSON.
 - `-h`, `--help` — print usage contract and exit `0`.
 

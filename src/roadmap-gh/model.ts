@@ -8,12 +8,9 @@ import {
   chmodSync,
   lstatSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
-  readlinkSync,
   renameSync,
   rmSync,
-  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -25,7 +22,7 @@ import {
   parseRoadmap,
   type ParsedRoadmap,
 } from '../audit/parsers/roadmap.ts';
-import { maskMarkdownCode, type SyncIdMap } from './config.ts';
+import { collectMarkdownHtmlTokens, type SyncIdMap } from './config.ts';
 import type { ProjectSingleSelectOption, RemoteIssue, RemotePlanState } from './gh.ts';
 
 export const SNAPSHOT_SCHEMA = 'roadmap-gh-snapshot/v1' as const;
@@ -47,19 +44,22 @@ export function formatWorkItemMarker(id: string): string {
 
 /**
  * Extract and validate `<!-- roadmap-gh:id=wi-<hex> -->` markers from an issue body,
- * ignoring markers inside fenced code blocks and inline code spans.
+ * using the shared `marked` lexer to ignore markers inside fenced/indented code blocks,
+ * inline code spans, and blockquotes.
  */
 export function extractWorkItemMarker(body: string): ExtractedMarker {
   const valid: string[] = [];
   const malformed: string[] = [];
-  const maskedBody = maskMarkdownCode(body).join('\n');
 
-  for (const match of maskedBody.matchAll(HIDDEN_MARKER_RE)) {
-    const raw = (match[1] ?? '').trim();
-    if (isValidWorkItemId(raw)) {
-      valid.push(raw);
-    } else {
-      malformed.push(raw);
+  for (const tok of collectMarkdownHtmlTokens(body)) {
+    if (tok.indentedCode) continue;
+    for (const match of tok.text.matchAll(HIDDEN_MARKER_RE)) {
+      const raw = (match[1] ?? '').trim();
+      if (isValidWorkItemId(raw)) {
+        valid.push(raw);
+      } else {
+        malformed.push(raw);
+      }
     }
   }
 
@@ -557,11 +557,28 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
       groupLabel = groupByNum.get(t.groupNum)?.label ?? `Group ${t.groupNum}`;
     }
 
+    if (isActive && t.blockedByMalformed && t.blockedByMalformed.length > 0) {
+      return {
+        ok: false,
+        code: 'unresolved_blocker',
+        detail: `Track ${t.id} declares malformed _blocked-by: reference(s): ${t.blockedByMalformed.join(', ')}.`,
+        fix: 'Fix malformed _blocked-by: entries to reference valid Track labels or canonical wi-<hex> IDs.',
+      };
+    }
+
     const blockedByResolved = new Set<string>();
     for (const rawRef of t.blockedBy) {
       const trimmed = rawRef.trim();
       if (trimmed === '') continue;
       if (isValidWorkItemId(trimmed)) {
+        if (isActive && trimmed === t.workItemId) {
+          return {
+            ok: false,
+            code: 'unresolved_blocker',
+            detail: `Track ${t.id} declares self-referential _blocked-by: "${trimmed}".`,
+            fix: 'Remove the self-reference from _blocked-by:.',
+          };
+        }
         blockedByResolved.add(trimmed);
         continue;
       }
@@ -569,6 +586,14 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
       if (trackMatch) {
         const mapped = trackLabelToWorkItemId.get(trackMatch[1]!.toUpperCase());
         if (mapped) {
+          if (isActive && mapped === t.workItemId) {
+            return {
+              ok: false,
+              code: 'unresolved_blocker',
+              detail: `Track ${t.id} declares self-referential _blocked-by: "${trimmed}".`,
+              fix: 'Remove the self-reference from _blocked-by:.',
+            };
+          }
           blockedByResolved.add(mapped);
           continue;
         }
@@ -598,7 +623,15 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
 
   for (const legacy of roadmap.legacyShippedTracks ?? []) {
     if (!legacy.workItemId || !isValidWorkItemId(legacy.workItemId)) continue;
-    if (seenWorkItemIds.has(legacy.workItemId)) continue;
+    const prevOwner = seenWorkItemIds.get(legacy.workItemId);
+    if (prevOwner !== undefined) {
+      return {
+        ok: false,
+        code: 'duplicate_work_item_id',
+        detail: `Duplicate work-item ID "${legacy.workItemId}" on Track ${prevOwner} and legacy shipped Track ${legacy.label}.`,
+        fix: 'Ensure every Track in ROADMAP.md and shipped archives has a unique work-item ID.',
+      };
+    }
     seenWorkItemIds.set(legacy.workItemId, legacy.label);
     items.push({
       workItemId: legacy.workItemId,
@@ -668,8 +701,9 @@ function sanitizeHeadingText(raw: string): string {
 
 function sanitizeOpenTrackTitle(raw: string): string {
   const oneLine = sanitizeHeadingText(raw);
-  // Prevent an OPEN GitHub issue title ending in `✓ Shipped` from being parsed as shipped.
-  return oneLine.replace(/\s*✓\s*Shipped\s*$/i, ' (Shipped)');
+  // Prevent an OPEN GitHub issue title ending in any completion suffix recognized by parseRoadmap
+  // (e.g. `✓ Shipped`, `✓ Complete`, `✓ Shipped (v2)`) from being parsed as shipped.
+  return oneLine.replace(/\s*✓\s*(Complete|Shipped)(?:\s*\([^)]*\))?\s*$/i, ' ($1)');
 }
 
 function stripTrackHeadingPrefix(title: string): { trackId: string | null; cleanTitle: string } {
@@ -823,28 +857,24 @@ export type WriteStagingResult = {
   roadmapPath: string;
 };
 
-function ensurePointerSymlink(linkPath: string, targetRel: string): void {
+function assertSafeTargetFile(filePath: string): void {
   try {
-    const stat = lstatSync(linkPath);
-    if (stat.isSymbolicLink() && readlinkSync(linkPath) === targetRel) {
+    const st = lstatSync(filePath);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new Error(`Refusing non-regular or symlinked staging target "${filePath}".`);
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
       return;
     }
-  } catch {
-    // Link does not exist yet.
-  }
-  const tmpLink = `${linkPath}.tmp.${randomBytes(6).toString('hex')}`;
-  try {
-    symlinkSync(targetRel, tmpLink);
-    renameSync(tmpLink, linkPath);
-  } catch (error) {
-    rmSync(tmpLink, { force: true });
     throw error;
   }
 }
 
 /**
- * Atomically publish `snapshot.json` and `ROADMAP.md` as a single generation
- * inside `stagingDir` with owner-only permissions (`0700` dirs, `0600` files).
+ * Write `snapshot.json` and `ROADMAP.md` as plain files in `stagingDir` via
+ * temp-file write (mode `0600`) + rename, with owner-only directory permissions (`0700`).
+ * Uses no symlinks, no generations directory, and no recursive or directory-wide deletes.
  */
 export function writeStagingFiles(
   stagingDir: string,
@@ -865,42 +895,24 @@ export function writeStagingFiles(
   }
   chmodSync(stagingDir, 0o700);
 
-  const generationsDir = join(stagingDir, 'generations');
-  mkdirSync(generationsDir, { recursive: true, mode: 0o700 });
-  chmodSync(generationsDir, 0o700);
-
-  const suffix = randomBytes(6).toString('hex');
-  const genName = `gen-${Date.now()}-${suffix}`;
-  const genDir = join(generationsDir, genName);
-  const currentLink = join(stagingDir, 'current');
-  const tmpCurrentLink = join(stagingDir, `.current.tmp.${suffix}`);
   const snapshotPath = join(stagingDir, 'snapshot.json');
   const roadmapPath = join(stagingDir, 'ROADMAP.md');
+  assertSafeTargetFile(snapshotPath);
+  assertSafeTargetFile(roadmapPath);
+
+  const suffix = randomBytes(6).toString('hex');
+  const snapshotTmp = `${snapshotPath}.tmp.${suffix}`;
+  const roadmapTmp = `${roadmapPath}.tmp.${suffix}`;
 
   try {
-    mkdirSync(genDir, { mode: 0o700 });
-    writeFileSync(join(genDir, 'snapshot.json'), snapshotContent, { encoding: 'utf8', mode: 0o600 });
-    writeFileSync(join(genDir, 'ROADMAP.md'), roadmapContent, { encoding: 'utf8', mode: 0o600 });
-    // Single atomic swap publishes both snapshot.json and ROADMAP.md together.
-    symlinkSync(join('generations', genName), tmpCurrentLink);
-    renameSync(tmpCurrentLink, currentLink);
-    ensurePointerSymlink(snapshotPath, join('current', 'snapshot.json'));
-    ensurePointerSymlink(roadmapPath, join('current', 'ROADMAP.md'));
+    writeFileSync(snapshotTmp, snapshotContent, { encoding: 'utf8', mode: 0o600 });
+    writeFileSync(roadmapTmp, roadmapContent, { encoding: 'utf8', mode: 0o600 });
+    renameSync(snapshotTmp, snapshotPath);
+    renameSync(roadmapTmp, roadmapPath);
   } catch (error) {
-    rmSync(tmpCurrentLink, { force: true });
-    rmSync(genDir, { recursive: true, force: true });
+    rmSync(snapshotTmp, { force: true });
+    rmSync(roadmapTmp, { force: true });
     throw error;
-  }
-
-  // Best-effort cleanup of previous generations.
-  try {
-    for (const entry of readdirSync(generationsDir)) {
-      if (entry !== genName) {
-        rmSync(join(generationsDir, entry), { recursive: true, force: true });
-      }
-    }
-  } catch {
-    // Non-fatal cleanup error.
   }
 
   return { stagingDir, snapshotPath, roadmapPath };
@@ -932,6 +944,7 @@ export type PlanDiff = {
     unmapped: number;
     untrustedAuthor: number;
     missingFromGitHub: number;
+    nodeIdMismatch: number;
   };
   totalOperations: number;
   operations: {
@@ -1091,6 +1104,14 @@ export function computePlanDiff(
     ...(snapshot.excluded.nodeIdMismatch ?? []).map((e) => e.workItemId),
   ]);
 
+  // Precompute valid blocker targets: either an admitted remote member or an active item scheduled for creation.
+  const validBlockerTargets = new Set<string>(memberById.keys());
+  for (const item of filesPlan.items) {
+    if (item.state === 'OPEN' && !memberById.has(item.workItemId) && !excludedMappedIds.has(item.workItemId)) {
+      validBlockerTargets.add(item.workItemId);
+    }
+  }
+
   const issuesCreate: PlanDiff['operations']['issuesCreate'] = [];
   const issuesUpdate: PlanDiff['operations']['issuesUpdate'] = [];
   const issuesClose: PlanDiff['operations']['issuesClose'] = [];
@@ -1128,7 +1149,9 @@ export function computePlanDiff(
     }
 
     // Active (OPEN) Track or Future item
-    const safeDesiredBlockers = item.blockedBy.filter((bId) => !excludedMappedIds.has(bId));
+    const safeDesiredBlockers = item.blockedBy.filter(
+      (bId) => !excludedMappedIds.has(bId) && validBlockerTargets.has(bId),
+    );
     if (!remote) {
       // Do not propose creating a duplicate issue if this workItemId is already
       // mapped to an existing issue that was excluded by trust or node-ID policy.
@@ -1237,6 +1260,7 @@ export function computePlanDiff(
       unmapped: snapshot.excluded.unmapped.length,
       untrustedAuthor: snapshot.excluded.untrustedAuthor.length,
       missingFromGitHub: snapshot.excluded.missingFromGitHub.length,
+      nodeIdMismatch: (snapshot.excluded.nodeIdMismatch ?? []).length,
     },
     totalOperations,
     operations: {
