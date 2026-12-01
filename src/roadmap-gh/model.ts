@@ -13,8 +13,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
-import { Marked, type Tokens } from 'marked';
+import { join, resolve } from 'node:path';
 import { findDoc } from '../audit/lib/planning-docs.ts';
 import { extractInlineBulletId, futureBulletParts, isValidWorkItemId } from '../audit/lib/work-item-id.ts';
 import {
@@ -29,7 +28,7 @@ import type { ProjectSingleSelectOption, RemoteIssue, RemotePlanState } from './
 export const SNAPSHOT_SCHEMA = 'roadmap-gh-snapshot/v1' as const;
 export const PLAN_SCHEMA = 'roadmap-gh-plan/v1' as const;
 
-const HIDDEN_MARKER_RE = /<!--\s*roadmap-gh:id=([^\n]*?)\s*-->/g;
+const HIDDEN_MARKER_COMMENT_RE = /^[ \t]*roadmap-gh:id=([^\n]*?)[ \t]*$/;
 const GROUP_LABEL_PREFIX_RE = /^Group\s+(\d+)\b/i;
 
 export type ExtractedMarker = {
@@ -54,13 +53,13 @@ export function extractWorkItemMarker(body: string): ExtractedMarker {
 
   for (const tok of collectMarkdownHtmlTokens(body)) {
     if (tok.indentedCode) continue;
-    for (const match of tok.text.matchAll(HIDDEN_MARKER_RE)) {
-      const raw = (match[1] ?? '').trim();
-      if (isValidWorkItemId(raw)) {
-        valid.push(raw);
-      } else {
-        malformed.push(raw);
-      }
+    const match = HIDDEN_MARKER_COMMENT_RE.exec(tok.text);
+    if (!match) continue;
+    const raw = (match[1] ?? '').trim();
+    if (isValidWorkItemId(raw)) {
+      valid.push(raw);
+    } else {
+      malformed.push(raw);
     }
   }
 
@@ -418,17 +417,11 @@ export function loadFilesPlan(repoRoot: string): LoadFilesPlanResult {
   }
 
   let parsed: ReturnType<typeof parseRoadmap>;
-  let mainTracks: ParsedRoadmap['tracks'] = [];
-  let archiveTracks: ParsedRoadmap['tracks'] = [];
-  let roadmapRaw = '';
   try {
-    roadmapRaw = readFileSync(roadmapPath, 'utf8');
-    parsed = parseRoadmap(roadmapRaw);
-    mainTracks = parsed.value.tracks;
+    parsed = parseRoadmap(readFileSync(roadmapPath, 'utf8'));
     const shippedPath = findDoc(repoRoot, 'roadmap-shipped.md');
     if (shippedPath !== null) {
       const shippedParsed = parseRoadmap(readFileSync(shippedPath, 'utf8'), { fromShippedArchive: true });
-      archiveTracks = shippedParsed.value.tracks;
       parsed = mergeShippedArchive(parsed, shippedParsed);
     }
     const futurePath = findDoc(repoRoot, 'roadmap-future.md');
@@ -455,16 +448,10 @@ export function loadFilesPlan(repoRoot: string): LoadFilesPlanResult {
     };
   }
 
-  return projectFilesPlan(roadmapPath, parsed.value, roadmapRaw, mainTracks, archiveTracks);
+  return projectFilesPlan(roadmapPath, parsed.value);
 }
 
-function projectFilesPlan(
-  roadmapPath: string,
-  roadmap: ParsedRoadmap,
-  roadmapRaw = '',
-  mainTracks: ParsedRoadmap['tracks'] = roadmap.tracks,
-  archiveTracks: ParsedRoadmap['tracks'] = [],
-): LoadFilesPlanResult {
+function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFilesPlanResult {
   const groups: FilesPlanGroup[] = [];
   const groupByNum = new Map<string, FilesPlanGroup>();
 
@@ -510,37 +497,14 @@ function projectFilesPlan(
   }
   const activeTrackLabels = new Set<string>();
   const shippedTrackLabels = new Set<string>();
-  if (roadmapRaw) {
-    const lexer = new Marked({ gfm: true });
-    let inShippedSection = false;
-    for (const token of lexer.lexer(roadmapRaw)) {
-      if (token.type !== 'heading') continue;
-      const heading = token as Tokens.Heading;
-      const text = heading.text.trim();
-      if (heading.depth === 2) {
-        inShippedSection = /^Shipped\b/i.test(text);
-        continue;
-      }
-      if (heading.depth >= 3 && heading.depth <= 5) {
-        const m = /^Track\s+([0-9]+[A-Z](?:\.[0-9]+)?)\b/i.exec(text);
-        if (!m) continue;
-        const label = m[1]!.toUpperCase();
-        const isShipped = inShippedSection || /\s*✓\s*(?:Complete|Shipped)(?:\s*\([^)]*\))?\s*$/i.test(text);
-        if (isShipped) {
-          shippedTrackLabels.add(label);
-        } else {
-          activeTrackLabels.add(label);
-        }
-      }
-    }
-  } else {
-    for (const t of mainTracks) {
-      if (t.state !== 'shipped') activeTrackLabels.add(t.id.toUpperCase());
-      else shippedTrackLabels.add(t.id.toUpperCase());
+  for (const g of roadmap.groups) {
+    if (g.state === 'in-progress' || g.state === 'current-plan') {
+      for (const id of g.trackIds) activeTrackLabels.add(id.toUpperCase());
     }
   }
-  for (const t of archiveTracks) {
-    shippedTrackLabels.add(t.id.toUpperCase());
+  for (const t of roadmap.tracks) {
+    if (t.state !== 'shipped') activeTrackLabels.add(t.id.toUpperCase());
+    else shippedTrackLabels.add(t.id.toUpperCase());
   }
   for (const legacy of roadmap.legacyShippedTracks ?? []) {
     shippedTrackLabels.add(legacy.label.toUpperCase());
@@ -555,7 +519,12 @@ function projectFilesPlan(
         fix: 'Keep exactly one valid _id: wi-<hex>_ line per Track.',
       };
     }
-    if (activeTrackLabels.has(extra.label.toUpperCase())) {
+    const label = extra.label.toUpperCase();
+    const isExtraShipped = extra.fromShippedArchive === true || extra.shipped === true;
+    if (isExtraShipped) {
+      shippedTrackLabels.add(label);
+    }
+    if (activeTrackLabels.has(label) || !isExtraShipped) {
       return {
         ok: false,
         code: 'duplicate_track_heading',
@@ -922,11 +891,11 @@ export function renderStagedRoadmap(snapshot: RemotePlanSnapshot): string {
     const prefix = /^Group\s+(\d+)\s*[:—–-]\s*(.+)$/i.exec(cleanLabel);
     if (prefix && !usedGroupNums.has(prefix[1]!)) {
       groupNum = prefix[1]!;
-      groupTitle = prefix[2]!.trim();
+      groupTitle = sanitizeOpenTrackTitle(prefix[2]!.trim());
     } else {
       while (usedGroupNums.has(String(fallbackGroupNum))) fallbackGroupNum++;
       groupNum = String(fallbackGroupNum++);
-      groupTitle = cleanLabel;
+      groupTitle = sanitizeOpenTrackTitle(cleanLabel);
     }
     usedGroupNums.add(groupNum);
 
@@ -1009,7 +978,7 @@ export function writeStagingFiles(
   snapshot: RemotePlanSnapshot,
   options?: { verifyContainment?: () => void },
 ): WriteStagingResult {
-  stagingDir = stagingDir.replace(process.platform === 'win32' ? /[/\\]+$/ : /\/+$/, '') || stagingDir;
+  stagingDir = resolve(stagingDir);
   // Render both payloads completely before touching the filesystem.
   const snapshotContent = `${JSON.stringify(snapshot, null, 2)}\n`;
   const roadmapContent = renderStagedRoadmap(snapshot);

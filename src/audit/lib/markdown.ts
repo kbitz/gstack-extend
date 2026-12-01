@@ -22,8 +22,17 @@ planningMarked.use({
   },
 });
 
-function advanceLine(line: number, raw: string): number {
+export function advanceLine(line: number, raw: string): number {
   return line + raw.split('\n').length - 1;
+}
+
+/** Lex planning Markdown with the shared closing-fence-patched GFM lexer. */
+export function lexPlanningMarkdown(content: string): { rawLines: string[]; tokens: Token[] } {
+  if (content === '') return { rawLines: [], tokens: [] };
+  const rawLines = content.split('\n').map(line => line.replace(/\r$/, ''));
+  const lexSource = rawLines.map(line => line.replace(/\r/g, ' ')).join('\n');
+  // Finish lexing before returning, so walkers can be interleaved.
+  return { rawLines, tokens: planningMarked.lexer(lexSource) };
 }
 
 /** Yield planning text with its original, one-based file coordinates. */
@@ -33,10 +42,7 @@ export function* planningLines(
 ): Generator<readonly [lineNo: number, line: string]> {
   if (content === '') return;
 
-  const rawLines = content.split('\n').map(line => line.replace(/\r$/, ''));
-  const lexSource = rawLines.map(line => line.replace(/\r/g, ' ')).join('\n');
-  // Finish lexing before yielding, so walkers can be interleaved.
-  const tokens = planningMarked.lexer(lexSource);
+  const { rawLines, tokens } = lexPlanningMarkdown(content);
   let lastYieldedLine = -1;
 
   function* walk(blocks: Token[], startLine: number, topLevel = false): Generator<readonly [number, string]> {

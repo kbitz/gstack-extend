@@ -6,10 +6,11 @@
  * reads credential or token files.
  */
 
-import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { Lexer, Marked, Tokenizer, type Token, type Tokens } from 'marked';
+import type { Token, Tokens } from 'marked';
+import { advanceLine, lexPlanningMarkdown } from '../audit/lib/markdown.ts';
 import { findDoc } from '../audit/lib/planning-docs.ts';
 import { isValidWorkItemId } from '../audit/lib/work-item-id.ts';
 
@@ -23,7 +24,8 @@ export const MAX_GRAPHQL_INT32 = 2_147_483_647;
 
 const REPO_SLUG_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 const GITHUB_LOGIN_RE = /^[A-Za-z0-9][A-Za-z0-9_[\]-]*$/;
-const PLAN_BACKEND_MARKER_RE = /<!--\s*roadmap:plan_backend=([^\n]*?)\s*-->/g;
+const PLAN_BACKEND_COMMENT_RE = /^[ \t]*roadmap:plan_backend=([^\n]*?)[ \t]*$/;
+const INDENTED_PLAN_BACKEND_RE = /<!--\s*roadmap:plan_backend=[^\n]*?\s*-->/;
 
 export type PlanBackendResult =
   | { ok: true; backend: PlanBackend; explicit: boolean; line: number | null }
@@ -62,113 +64,71 @@ export type ResolveStagingDirResult =
   | { ok: true; path: string; explicit: boolean }
   | { ok: false; code: 'invalid_staging_dir'; detail: string; fix: string };
 
-// Match src/audit/lib/markdown.ts: CommonMark/GFM lexer with spaces/tabs allowed after closing fences.
-const originalFences = Lexer.rules.block.gfm.fences;
-const fences = new RegExp(
-  originalFences.source.replace(' *(?=\\n|$)', '[ \\t]*(?=\\n|$)'),
-  originalFences.flags,
-);
-const markdownLexer = new Marked({ gfm: true, pedantic: false });
-markdownLexer.use({
-  tokenizer: {
-    fences(src) {
-      const rules = this.rules;
-      this.rules = { ...rules, block: { ...rules.block, fences } };
-      try {
-        return Tokenizer.prototype.fences.call(this, src);
-      } finally {
-        this.rules = rules;
-      }
-    },
-  },
-});
-
 export type ActiveHtmlToken = {
   line: number;
   text: string;
   indentedCode: boolean;
 };
 
-function advanceLine(line: number, raw: string): number {
-  return line + raw.split('\n').length - 1;
-}
-
-/**
- * Walk a Markdown document with `marked`'s GFM lexer and return active HTML
- * tokens outside fenced code blocks, inline code spans, and blockquotes.
- * Indented code blocks are returned with `indentedCode: true` so callers can
- * either ignore them or fail closed on ambiguous indented directives.
- */
 const RAW_TEXT_HTML_TAGS = new Set(['script', 'style', 'textarea', 'pre']);
-const HTML_TAG_START_RE = /<(\/?)([A-Za-z][A-Za-z0-9:-]*)/y;
+const HTML_TAG_START_RE = /<(\/?)([A-Za-z][A-Za-z0-9:-]*)(?=[\s/>])/y;
+const MARKUP_DECL_RE = /<![A-Za-z][^>]*>/y;
+const BLANK_LIST_ITEM_PREFIX_RE = /^[ \t]*(?:[-+*]|\d+[.)])[ \t]*\n(?:[ \t]*\n)*/;
 
-function findRawTextCloseEnd(lowerRaw: string, tagName: string, fromIdx: number): number {
-  const closePrefix = `</${tagName}`;
-  let pos = fromIdx;
-  while (pos < lowerRaw.length) {
-    const idx = lowerRaw.indexOf(closePrefix, pos);
-    if (idx === -1) return -1;
-    let end = idx + closePrefix.length;
-    while (end < lowerRaw.length && (lowerRaw[end] === ' ' || lowerRaw[end] === '\t' || lowerRaw[end] === '\n')) {
-      end += 1;
-    }
-    if (lowerRaw[end] === '>') {
-      return end + 1;
-    }
-    pos = idx + closePrefix.length;
-  }
-  return -1;
-}
-
-function extractHtmlCommentsPreservingLines(
+function extractHtmlComments(
   raw: string,
+  startLine: number,
   state: { openRawTextTag: string | null },
-): string {
-  // Linear O(n) single-pass scanner: skips raw-text elements (<script>, <style>, <textarea>, <pre>)
-  // across sibling tokens via `state.openRawTextTag` and skips HTML element tags, preserving only
-  // real `<!-- ... -->` comment spans and replacing all other non-newline chars with spaces.
-  const out: string[] = [];
-  const maskToSpaces = (s: string): string => s.replace(/[^\n]/g, ' ');
-  // ASCII-only lowercasing preserves 1:1 UTF-16 code unit indices (avoids U+0130 'İ' length shift).
-  const lowerRaw = raw.replace(/[A-Z]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 32));
+  out: ActiveHtmlToken[],
+): void {
   let i = 0;
+  let line = startLine;
   const n = raw.length;
+  const step = (nextI: number): void => {
+    line = advanceLine(line, raw.slice(i, nextI));
+    i = nextI;
+  };
 
   while (i < n) {
     if (state.openRawTextTag !== null) {
-      const closeEnd = findRawTextCloseEnd(lowerRaw, state.openRawTextTag, i);
-      if (closeEnd === -1) {
-        out.push(maskToSpaces(raw.slice(i)));
-        break;
-      }
-      out.push(maskToSpaces(raw.slice(i, closeEnd)));
+      const closeRe = new RegExp(`</${state.openRawTextTag}(?=[\\s/>])[^>]*>`, 'ig');
+      closeRe.lastIndex = i;
+      const m = closeRe.exec(raw);
+      if (!m) break;
       state.openRawTextTag = null;
-      i = closeEnd;
+      step(m.index + m[0].length);
       continue;
     }
 
     if (raw.startsWith('<!--', i)) {
-      if (raw[i + 4] === '>') {
-        out.push('<!-->');
-        i += 5;
-        continue;
-      }
-      if (raw.startsWith('->', i + 4)) {
-        out.push('<!--->');
-        i += 6;
-        continue;
-      }
+      if (raw[i + 4] === '>') { step(i + 5); continue; }
+      if (raw.startsWith('->', i + 4)) { step(i + 6); continue; }
       const end = raw.indexOf('-->', i + 4);
-      if (end === -1) {
-        out.push(maskToSpaces(raw.slice(i)));
-        break;
-      }
-      out.push(raw.slice(i, end + 3));
-      i = end + 3;
+      if (end === -1) break;
+      out.push({ line, text: raw.slice(i + 4, end), indentedCode: false });
+      step(end + 3);
+      continue;
+    }
+
+    if (raw.startsWith('<![CDATA[', i)) {
+      const end = raw.indexOf(']]>', i + 9);
+      if (end === -1) break;
+      step(end + 3);
+      continue;
+    }
+
+    if (raw.startsWith('<?', i)) {
+      const end = raw.indexOf('?>', i + 2);
+      if (end === -1) break;
+      step(end + 2);
       continue;
     }
 
     if (raw[i] === '<') {
+      MARKUP_DECL_RE.lastIndex = i;
+      const decl = MARKUP_DECL_RE.exec(raw);
+      if (decl) { step(i + decl[0].length); continue; }
+
       HTML_TAG_START_RE.lastIndex = i;
       const tagMatch = HTML_TAG_START_RE.exec(raw);
       if (tagMatch) {
@@ -201,35 +161,31 @@ function extractHtmlCommentsPreservingLines(
           j += 1;
         }
         if (closed) {
-          const isSelfClosing = /\/\s*>$/.test(raw.slice(i, j));
-          out.push(maskToSpaces(raw.slice(i, j)));
-          i = j;
-          if (!isClosing && !isSelfClosing && RAW_TEXT_HTML_TAGS.has(tagName)) {
+          step(j);
+          if (!isClosing && RAW_TEXT_HTML_TAGS.has(tagName)) {
             state.openRawTextTag = tagName;
           }
         } else {
-          // Unclosed '<word' (e.g. prose 'x <n'): mask only '<' so following comments stay intact.
-          out.push(' ');
-          i += 1;
+          step(i + 1);
         }
         continue;
       }
     }
 
-    out.push(raw[i] === '\n' ? '\n' : ' ');
+    if (raw[i] === '\n') line += 1;
     i += 1;
   }
-
-  return out.join('');
 }
 
+/**
+ * Walk a Markdown document with the shared closing-fence-patched GFM lexer and
+ * return top-level HTML comment bodies outside fenced code blocks, inline code
+ * spans, and blockquotes. Indented code blocks are returned with
+ * `indentedCode: true` so callers can ignore them or fail closed.
+ */
 export function collectMarkdownHtmlTokens(content: string): ActiveHtmlToken[] {
   if (content === '') return [];
-  const normalized = content
-    .split('\n')
-    .map((l) => l.replace(/\r$/, '').replace(/\r/g, ' '))
-    .join('\n');
-  const tokens = markdownLexer.lexer(normalized);
+  const { tokens } = lexPlanningMarkdown(content);
   const results: ActiveHtmlToken[] = [];
 
   const walk = (
@@ -247,15 +203,14 @@ export function collectMarkdownHtmlTokens(content: string): ActiveHtmlToken[] {
       } else if (token.type === 'blockquote' || token.type === 'codespan' || token.type === 'space') {
         // Skip quoted examples and inline code spans.
       } else if (token.type === 'html') {
-        const state = inlineHtmlState ?? { openRawTextTag: null };
-        const commentOnly = extractHtmlCommentsPreservingLines(token.raw, state);
-        if (commentOnly.includes('<!--')) {
-          results.push({ line: line + 1, text: commentOnly, indentedCode: false });
-        }
+        extractHtmlComments(token.raw, line + 1, inlineHtmlState ?? { openRawTextTag: null }, results);
       } else if (token.type === 'list') {
         let itemLine = line;
         for (const item of (token as Tokens.List).items) {
-          walk(item.tokens, itemLine, null);
+          const blankLead =
+            item.tokens[0]?.type !== 'space' ? BLANK_LIST_ITEM_PREFIX_RE.exec(item.raw) : null;
+          const itemContentLine = blankLead ? advanceLine(itemLine, blankLead[0]) : itemLine;
+          walk(item.tokens, itemContentLine, null);
           itemLine = advanceLine(itemLine, item.raw);
         }
       } else if (token.type === 'table') {
@@ -288,7 +243,7 @@ function isPlanBackend(value: string): value is PlanBackend {
 /**
  * Parse `<!-- roadmap:plan_backend=files|mirror|github -->` from CLAUDE.md content.
  *
- * Uses `marked`'s GFM lexer so markers inside fenced code blocks, inline code
+ * Uses the shared GFM lexer so markers inside fenced code blocks, inline code
  * spans (including backslash-escaped backticks), and blockquotes are ignored.
  * Fails closed on indented ambiguous markers (4+ spaces or tab), empty/unknown
  * values, or conflicting duplicate markers.
@@ -303,45 +258,56 @@ export function readPlanBackend(claudeMdContent: string): PlanBackendResult {
   const htmlTokens = collectMarkdownHtmlTokens(claudeMdContent);
 
   for (const tok of htmlTokens) {
-    const tokenLines = tok.text.split('\n');
-    for (let offset = 0; offset < tokenLines.length; offset++) {
-      const lineNo = tok.line + offset;
-      const lineText = tokenLines[offset]!;
-      const rawLine = rawLines[lineNo - 1] ?? lineText;
-
-      for (const match of lineText.matchAll(PLAN_BACKEND_MARKER_RE)) {
-        if (tok.indentedCode || /^( {4}|\t)/.test(rawLine)) {
+    if (tok.indentedCode) {
+      const tokenLines = tok.text.split('\n');
+      for (let offset = 0; offset < tokenLines.length; offset++) {
+        if (INDENTED_PLAN_BACKEND_RE.test(tokenLines[offset]!)) {
           return {
             ok: false,
             code: 'invalid_config',
-            detail: `CLAUDE.md:${lineNo}: ambiguous indented roadmap:plan_backend marker`,
+            detail: `CLAUDE.md:${tok.line + offset}: ambiguous indented roadmap:plan_backend marker`,
             fix: 'Place active <!-- roadmap:plan_backend=files|mirror|github --> markers at the top level (at most 3 leading spaces), or put examples inside fenced code blocks.',
           };
         }
-
-        const rawValue = (match[1] ?? '').trim();
-        if (rawValue === '' || !isPlanBackend(rawValue)) {
-          return {
-            ok: false,
-            code: 'invalid_config',
-            detail: `CLAUDE.md:${lineNo}: invalid roadmap:plan_backend value "${rawValue}"`,
-            fix: `Use one of: ${PLAN_BACKENDS.join(', ')} (e.g. <!-- roadmap:plan_backend=files -->).`,
-          };
-        }
-
-        if (found !== null && found.backend !== rawValue) {
-          return {
-            ok: false,
-            code: 'invalid_config',
-            detail: `CLAUDE.md:${lineNo}: conflicting roadmap:plan_backend="${rawValue}" (earlier line ${found.line} set "${found.backend}")`,
-            fix: 'Keep at most one roadmap:plan_backend marker value in CLAUDE.md.',
-          };
-        }
-
-        if (found === null) {
-          found = { backend: rawValue, line: lineNo };
-        }
       }
+      continue;
+    }
+
+    const match = PLAN_BACKEND_COMMENT_RE.exec(tok.text);
+    if (!match) continue;
+
+    const lineNo = tok.line;
+    const rawLine = rawLines[lineNo - 1] ?? '';
+    if (/^( {4}|\t)/.test(rawLine)) {
+      return {
+        ok: false,
+        code: 'invalid_config',
+        detail: `CLAUDE.md:${lineNo}: ambiguous indented roadmap:plan_backend marker`,
+        fix: 'Place active <!-- roadmap:plan_backend=files|mirror|github --> markers at the top level (at most 3 leading spaces), or put examples inside fenced code blocks.',
+      };
+    }
+
+    const rawValue = (match[1] ?? '').trim();
+    if (rawValue === '' || !isPlanBackend(rawValue)) {
+      return {
+        ok: false,
+        code: 'invalid_config',
+        detail: `CLAUDE.md:${lineNo}: invalid roadmap:plan_backend value "${rawValue}"`,
+        fix: `Use one of: ${PLAN_BACKENDS.join(', ')} (e.g. <!-- roadmap:plan_backend=files -->).`,
+      };
+    }
+
+    if (found !== null && found.backend !== rawValue) {
+      return {
+        ok: false,
+        code: 'invalid_config',
+        detail: `CLAUDE.md:${lineNo}: conflicting roadmap:plan_backend="${rawValue}" (earlier line ${found.line} set "${found.backend}")`,
+        fix: 'Keep at most one roadmap:plan_backend marker value in CLAUDE.md.',
+      };
+    }
+
+    if (found === null) {
+      found = { backend: rawValue, line: lineNo };
     }
   }
 
@@ -387,7 +353,9 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 export function isValidRepoSlug(value: string): boolean {
-  return REPO_SLUG_RE.test(value);
+  if (!REPO_SLUG_RE.test(value)) return false;
+  const [owner, name] = value.split('/');
+  return owner !== '.' && owner !== '..' && name !== '.' && name !== '..';
 }
 
 export function isValidGitHubLogin(value: string): boolean {
@@ -418,7 +386,19 @@ export function readIdMap(
     const errCode = (error as NodeJS.ErrnoException | null)?.code;
     if (errCode === 'ENOENT' && !isExplicit) {
       // If invoked from a subdirectory (e.g. docs/), fall back to the enclosing Git worktree root's ID map.
-      const canonicalRepo = canonicalizePath(repoRoot);
+      let canonicalRepo: string;
+      try {
+        canonicalRepo = canonicalizePath(repoRoot);
+      } catch (canonErr) {
+        const message = canonErr instanceof Error ? canonErr.message : String(canonErr);
+        return {
+          ok: false,
+          code: 'invalid_map',
+          path: resolvedPath,
+          detail: `Unable to resolve repository path "${repoRoot}": ${message}`,
+          fix: 'Verify repository path symlinks or pass a readable JSON file with --map <path>.',
+        };
+      }
       const gitRoot = findGitWorktreeRoot(canonicalRepo);
       if (gitRoot !== null && gitRoot !== canonicalRepo) {
         const rootMapPath = join(gitRoot, DEFAULT_ID_MAP_REL);
@@ -642,23 +622,47 @@ export function readIdMap(
   return { ok: true, exists: true, path: resolvedPath, map };
 }
 
-/** Canonicalize a path even when leaf segments do not yet exist. */
-function canonicalizePath(targetPath: string): string {
+const MAX_SYMLINK_HOPS = 40;
+
+/** Canonicalize a path even when leaf segments or symlink targets do not yet exist. */
+function canonicalizePath(targetPath: string, depth = 0): string {
+  if (depth > MAX_SYMLINK_HOPS) {
+    const err = new Error(`Too many levels of symbolic links while resolving "${targetPath}"`) as NodeJS.ErrnoException;
+    err.code = 'ELOOP';
+    throw err;
+  }
   const abs = resolve(targetPath);
   const missingSegments: string[] = [];
   let cursor = abs;
 
-  while (!existsSync(cursor)) {
-    const parent = dirname(cursor);
-    if (parent === cursor) break;
-    missingSegments.unshift(basename(cursor));
-    cursor = parent;
+  while (true) {
+    try {
+      const st = lstatSync(cursor);
+      if (st.isSymbolicLink()) {
+        const linkTarget = readlinkSync(cursor);
+        const resolvedTarget = isAbsolute(linkTarget) ? linkTarget : resolve(dirname(cursor), linkTarget);
+        const nextTarget = missingSegments.length > 0 ? join(resolvedTarget, ...missingSegments) : resolvedTarget;
+        return canonicalizePath(nextTarget, depth + 1);
+      }
+      break;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        const parent = dirname(cursor);
+        if (parent === cursor) break;
+        missingSegments.unshift(basename(cursor));
+        cursor = parent;
+        continue;
+      }
+      throw error;
+    }
   }
 
   let base = cursor;
   try {
     base = realpathSync(cursor);
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === 'ELOOP') throw error;
     base = cursor;
   }
 
@@ -701,32 +705,56 @@ export function resolveStagingDir(
   repoRoot: string,
   opts: ResolveStagingDirOptions = {},
 ): ResolveStagingDirResult {
-  const canonicalRepo = canonicalizePath(repoRoot);
+  const failStaging = (detail: string, fix: string): ResolveStagingDirResult => ({
+    ok: false,
+    code: 'invalid_staging_dir',
+    detail,
+    fix,
+  });
+
+  let canonicalRepo: string;
+  try {
+    canonicalRepo = canonicalizePath(repoRoot);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return failStaging(
+      `Unable to resolve repository path "${repoRoot}": ${message}`,
+      'Verify repository path symlinks and permissions.',
+    );
+  }
   const gitRoot = findGitWorktreeRoot(canonicalRepo);
   const containmentRoot = gitRoot !== null && isInsideOrEqual(canonicalRepo, gitRoot) ? gitRoot : canonicalRepo;
   const env = opts.env ?? process.env;
-  const homeEnv = env['HOME'];
-  const home = homeEnv && homeEnv.trim() !== '' ? homeEnv : homedir();
+  const trimmedHome = env['HOME']?.trim() ?? '';
+  const home = trimmedHome !== '' && isAbsolute(trimmedHome) ? trimmedHome : homedir();
   const slug = (opts.slug && opts.slug.trim() !== '' ? opts.slug.trim() : basename(containmentRoot))
     .replace(/[^A-Za-z0-9._-]+/g, '-');
+  if (slug === '' || slug === '.' || slug === '..') {
+    return failStaging(
+      `Invalid staging slug "${slug}"`,
+      'Pass a non-empty slug that is not "." or "..", or pass an explicit --staging-dir outside the repository.',
+    );
+  }
 
   if (opts.stagingDir !== undefined) {
     if (opts.stagingDir.trim() === '') {
-      return {
-        ok: false,
-        code: 'invalid_staging_dir',
-        detail: '--staging-dir cannot be empty',
-        fix: 'Pass a directory path outside the repository work tree.',
-      };
+      return failStaging('--staging-dir cannot be empty', 'Pass a directory path outside the repository work tree.');
     }
-    const candidate = canonicalizePath(resolve(opts.stagingDir));
+    let candidate: string;
+    try {
+      candidate = canonicalizePath(resolve(opts.stagingDir));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return failStaging(
+        `Unable to resolve --staging-dir "${opts.stagingDir}": ${message}`,
+        'Pass a valid directory path outside the repository work tree without symlink loops.',
+      );
+    }
     if (isInsideOrEqual(candidate, canonicalRepo) || isInsideOrEqual(candidate, containmentRoot)) {
-      return {
-        ok: false,
-        code: 'invalid_staging_dir',
-        detail: `Refusing --staging-dir "${candidate}" because it lies inside the repository work tree "${containmentRoot}"`,
-        fix: 'Choose a staging directory outside the repository work tree (or omit --staging-dir to use the default external staging directory).',
-      };
+      return failStaging(
+        `Refusing --staging-dir "${candidate}" because it lies inside the repository work tree "${containmentRoot}"`,
+        'Choose a staging directory outside the repository work tree (or omit --staging-dir to use the default external staging directory).',
+      );
     }
     return { ok: true, path: candidate, explicit: true };
   }
@@ -747,23 +775,28 @@ export function resolveStagingDir(
     } catch {
       isDir = false;
     }
-    if (isDir) {
-      defaultPath = join(projectDir, 'roadmap-gh', 'staging');
-    } else {
-      defaultPath = join(home, 'scratch', 'gstack-roadmap-gh', slug, 'staging');
-    }
+    defaultPath = isDir
+      ? join(projectDir, 'roadmap-gh', 'staging')
+      : join(home, 'scratch', 'gstack-roadmap-gh', slug, 'staging');
   } else {
     defaultPath = join(home, 'scratch', 'gstack-roadmap-gh', slug, 'staging');
   }
 
-  const canonicalDefault = canonicalizePath(defaultPath);
+  let canonicalDefault: string;
+  try {
+    canonicalDefault = canonicalizePath(defaultPath);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return failStaging(
+      `Unable to resolve default staging directory "${defaultPath}": ${message}`,
+      'Pass --staging-dir <path> pointing to a directory outside the repository work tree.',
+    );
+  }
   if (isInsideOrEqual(canonicalDefault, canonicalRepo) || isInsideOrEqual(canonicalDefault, containmentRoot)) {
-    return {
-      ok: false,
-      code: 'invalid_staging_dir',
-      detail: `Default staging directory "${canonicalDefault}" resolves inside the repository work tree "${containmentRoot}"`,
-      fix: 'Pass --staging-dir <path> pointing to a directory outside the repository work tree.',
-    };
+    return failStaging(
+      `Default staging directory "${canonicalDefault}" resolves inside the repository work tree "${containmentRoot}"`,
+      'Pass --staging-dir <path> pointing to a directory outside the repository work tree.',
+    );
   }
 
   return { ok: true, path: canonicalDefault, explicit: false };
