@@ -95,6 +95,7 @@
       "tests/layout-scaffold.test.ts",
       "tests/merge-gate.test.ts",
       "tests/outside-review.test.ts",
+      "tests/plan-backend-golden.test.ts",
       "tests/pregate-deps.test.ts",
       "tests/quota.test.ts",
       "tests/review-delegate.test.ts",
@@ -255,6 +256,7 @@
       "tests/init-distribution.test.ts",
       "tests/init-templates.test.ts",
       "tests/layout-scaffold.test.ts",
+      "tests/plan-backend-golden.test.ts",
       "tests/roadmap-id.test.ts",
       "tests/setup-init-wire.test.ts",
       "tests/todo-file.test.ts",
@@ -265,12 +267,14 @@
       "tests/bun-prereq.test.ts",
       "tests/init-bin.test.ts",
       "tests/init-templates.test.ts",
+      "tests/plan-backend-golden.test.ts",
       "tests/roadmap-id.test.ts"
     ],
     "bin/roadmap-pack": [
       "tests/audit-snapshots.test.ts",
       "tests/bun-prereq.test.ts",
       "tests/layout-scaffold.test.ts",
+      "tests/plan-backend-golden.test.ts",
       "tests/setup-init-wire.test.ts",
       "tests/update.test.ts"
     ],
@@ -567,6 +571,7 @@
       "tests/init-bin.test.ts",
       "tests/init-distribution.test.ts",
       "tests/init-templates.test.ts",
+      "tests/plan-backend-golden.test.ts",
       "tests/setup-init-wire.test.ts",
       "tests/update.test.ts"
     ],
@@ -603,6 +608,9 @@
     ],
     "tests/fixtures/handoffs/d-release-only-handback.txt": [
       "tests/skill-protocols-ship-and-land.test.ts"
+    ],
+    "tests/fixtures/plan-backend-golden/**": [
+      "tests/plan-backend-golden.test.ts"
     ],
     "tests/fixtures/pregate-deps/**": [
       "tests/pregate-deps.test.ts"

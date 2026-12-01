@@ -190,6 +190,14 @@ export const MANUAL_TOUCHFILES: Record<string, string[]> = {
     'src/audit/**',
     'tests/roadmap-audit/**',
   ],
+  'tests/plan-backend-golden.test.ts': [
+    'bin/lib/bun-prereq.sh',
+    'bin/roadmap-audit',
+    'bin/roadmap-id',
+    'bin/roadmap-pack',
+    'src/audit/**',
+    'tests/fixtures/plan-backend-golden/**',
+  ],
   'tests/renumber-cli.test.ts': [
     'bin/roadmap-renumber',
   ],
