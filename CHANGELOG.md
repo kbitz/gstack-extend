@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.142.0] - 2026-12-01
+
+### Added
+
+- Adds an opt-in per-project plan-backend setting (defaulting to `files`) and the read-only `bin/roadmap-gh` command (`pull`, `plan`, and `doctor`) for inspecting GitHub Issues and Project fields without changing skills or files-mode behavior.
+
+### Upgrade notes
+
+- No action is required. The plan backend still defaults to `files`, and existing skills and files-mode behavior are unchanged.
+
 ## [0.141.1] - 2026-12-01
 
 ### Upgrade notes
