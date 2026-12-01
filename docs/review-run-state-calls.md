@@ -182,6 +182,8 @@ On a helper result with `retry: "same-input"` (`busy` or `unwritable`; wait `ret
 
 `lane-map` is not a state call. A `lane-map` failure (a helper that cannot run, including an older helper's `unknown command "lane-map"`, a nonzero exit, or a result the narrowing reference does not accept) takes that reference's `script` decline and never this path.
 
+`doc-guard` is a utility outside run-state recording. Its failures decline the merge outside this path. See the [documentation-audit merge guard](workflow-handoffs.md#doc-audit-merge-guard).
+
 ## Lane-map comparison
 
 Call `"<extend-root>/bin/review-state" lane-map --head FILE --merge-base FILE --tip FILE --lanes FILE` with absolute paths. It compares saved inputs without run state, locks or writes. The result keys in order are `cause`, `addedKeys`, `addedTests`, `nonTest`, `nonDependencyKeysDiffering`, `platformLanes`. Failures take the narrowing reference's `script` decline. See `lane-map --help` for flags, causes and exit codes.

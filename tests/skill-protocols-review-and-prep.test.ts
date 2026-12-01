@@ -20,10 +20,11 @@ import { runTodoFileCli } from '../src/audit/todo-file-cli.ts';
 import { PAUSE_MARKERS, coreText, referenceText, skillSection } from './helpers/skill-protocols.ts';
 import { FALLBACK_REASONS, PART_KEYS, RECEIPT_KEYS, SETTLED_RULE } from '../src/review-delegate/delegate.ts';
 import { BUILD_COMMANDS, BUILT_KEYS, GATE_FLAGS } from '../src/review-state/build.ts';
+import type { DocGuardResult } from '../src/review-state/doc-guard.ts';
 import { fullReviewRecordHelp } from '../src/review-state/fence.ts';
 import { LANE_MAP_CAUSES, LANE_MAP_CAUSE_RE, LANE_MAP_FLAGS, runLaneMap, type LaneMapPaths } from '../src/review-state/lane-map.ts';
 import {
-  mergeCheckDeclineContexts, mergeCheckDiffArgs, mergeCheckMergeBaseArgs, mergeCheckPatchIdArgs, runMergeCheck,
+  mergeCheckDeclineContexts, mergeCheckDiffArgs, mergeCheckMergeBaseArgs, mergeCheckPatchIdArgs, type MergeCheckResult,
 } from '../src/review-state/merge-check.ts';
 import { ENUMS, PART_RE } from '../src/review-state/state.ts';
 import { EXEMPTIONS } from '../src/upstream-check/cli.ts';
@@ -1006,18 +1007,17 @@ const MERGE_CHECK_CALL = '"$extend_root/bin/review-state" merge-check --merge "$
 const MERGE_CHECK_OUTCOME = '**Named-risk call and outcome** in the classification reference:';
 const MERGE_CHECK_CALL_RULES = {
   call: MERGE_CHECK_CALL,
+  'raw guard hit copy': 'cp "$guard_dir/forward.nul" "$guard_dir/reverse.nul" "$dir/"',
   'outcome link': MERGE_CHECK_OUTCOME,
 };
 const MERGE_CHECK_NO_SPEC =
   'Pass `--no-product-spec` only after confirming that the project instructions name no product spec';
-const MERGE_CHECK_GUARANTEE =
-  "The helper checks a merge after the guard reports a failure, and the guard's own Forward and Reverse search stays the parent's work.";
 const MERGE_CHECK_VERDICT =
-  'Accept exit 0 with one JSON object of the documented shape as a verdict: `named-risk` qualifies, and `decline` appends its `context` to `merge-guard-failed`.';
+  'Exit 0 with one object shaped as in `merge-check --help` is a verdict: `named-risk` qualifies and `decline` appends its `context` to `merge-guard-failed`.';
 const MERGE_CHECK_EVIDENCE =
-  'Record a named-risk acceptance only after all five `inputs.txt` lines match the current evaluation, the result echoes the same merge, HEAD and base tip in `merge`, `head` and `baseTip`, and `merge-check.out`, `merge-check.err` and `merge-check.status` are saved.';
+  'Acceptance requires `merge`, `head`, `baseTip` and all five `inputs.txt` lines to match the evaluation, with `merge-check.out`, `merge-check.err` and `merge-check.status` saved.';
 const MERGE_CHECK_COMMAND_FAILED =
-  'Exit 1 with one `command-failed` object of the documented shape declines with its `context`.';
+  'Exit 1 with a valid `command-failed` object declines with its `context`.';
 const MERGE_CHECK_RETRY =
   'Only for `retry: after-fix`, correct the input and make exactly one more attempt in a fresh `<n+1>` directory.';
 const MERGE_CHECK_FAILURE =
@@ -1029,12 +1029,14 @@ const MERGE_CHECK_NO_DEGRADED =
 const MERGE_CHECK_RUN_STATE =
   "`bin/review-state merge-check` is not a run-state call: its failures take the reuse reference's `command-failed` decline and never the calls document's Degraded path.";
 const MERGE_CHECK_OUTCOME_RULES = {
-  'shell and timeout': "Run the reuse reference's fence as one POSIX `sh` command from the checkout with at least 300 seconds allowed.",
+  'shell and timeout': 'Run the reuse fence as one POSIX `sh` command from the checkout (allow 300 seconds).',
   qualifying: 'A named-risk merge is a qualifying base merge for this group and Readiness.',
   'no product spec': MERGE_CHECK_NO_SPEC,
-  'literal shell words': "Render every supplied variable value and hit path as one single-quoted POSIX shell word, encoding each embedded apostrophe as `'\\''`.",
-  'current attempt directory': 'Read evidence only from the directory printed by this attempt on stdout.',
-  'guarantee scope': MERGE_CHECK_GUARANTEE,
+  'literal shell words': "Render each value as one single-quoted shell word, encoding apostrophes as `'\\''`.",
+  'current attempt directory': 'Read only the directory printed by the named-risk call.',
+  'guard attempt binding': 'Require `guard_dir` from the latest guard call for this evaluation, a bound `fail`, byte-identical `inputs.txt` in both directories and the same product spec choice. Otherwise decline as `command-failed doc-guard binding-mismatch`.',
+  'missing guard hits': 'Failed copy: `command-failed merge-check guard-hits missing`.',
+  'construction failure takes precedence': '(except the identified copy or `mkdir` failures above).',
   verdict: MERGE_CHECK_VERDICT,
   'acceptance evidence': MERGE_CHECK_EVIDENCE,
   'command failure': MERGE_CHECK_COMMAND_FAILED,
@@ -1042,6 +1044,21 @@ const MERGE_CHECK_OUTCOME_RULES = {
   'malformed output': MERGE_CHECK_FAILURE,
   exits: MERGE_CHECK_EXIT,
   'no Degraded path or by-hand rerun': MERGE_CHECK_NO_DEGRADED,
+};
+
+const DOC_GUARD_CALL = '"$extend_root/bin/review-state" doc-guard --merge "$merge" --base-tip "$base_tip"';
+const DOC_GUARD_ROUTE = 'Run `bin/review-state doc-guard` through **Guard call and outcome** in the classification reference';
+const DOC_GUARD_RUN_STATE = '`doc-guard` is likewise outside run state: its failures decline the merge under **Guard call and outcome**, without taking the Degraded path.';
+const DOC_GUARD_OUTCOME_RULES = {
+  call: DOC_GUARD_CALL,
+  'doubt stops both calls': 'An unnameable contract or unrepresentable path is `merge-guard-failed doubt <path>` with `[unsafe path]` as below. Skip both helpers and point `evidence=` at a copy of the contracts file named `doc-guard-doubt-<12-char merge SHA>-<n>.txt`',
+  'current evaluation': 'Match all five `inputs.txt` lines and the result\'s `merge`, `head`, `baseTip`, `auditId` and `productSpec` to the live call.',
+  'verdict routing': 'A bound `pass` qualifies; `fail` is `merge-guard-failed <context>` unless named risk qualifies. A bound `decline` keeps `<token> <context>` and allows null hashes for unread inputs.',
+  'file binding': 'Check `contractsSha256` against the printed hash, `docRootsSha256` against the retained Prepare roots hash and `snapshotSha256` against the verified post-child hash. Mismatch: `command-failed doc-guard binding-mismatch`.',
+  retry: 'Only `retry: after-fix` or an exit-2 usage envelope permits one corrected retry in a fresh directory.',
+  'old installation': '`unknown command "doc-guard"`: `command-failed doc-guard missing` (fix: `/gstack-extend-upgrade`).',
+  'missing or invalid output': 'Exit 0 or 1 without a valid object or `doc-guard.status`: `command-failed doc-guard output unparsable`.',
+  'no Degraded path or by-hand rerun': 'Never take the Degraded path even if the launcher says continue inline (D1). Never rerun the search by hand.',
 };
 
 function checkDocAuditGapAutoLock(
@@ -1194,7 +1211,8 @@ function checkDocAuditGapAutoLock(
     '(1) **Overlap:** the base side\'s changed paths share none with the pull request\'s own changed paths;',
     '(2) **Forward:** no documentation file among the pull request\'s own changed paths names a base-side changed path;',
     '(3) **Reverse:** no documentation file among the base side\'s changed paths names one of the pull request\'s own changed paths or a contract the parent names for them.',
-    'changelogs, roadmaps, backlogs and archived plans are never searched files by a mention alone, and `CHANGELOG.md` and `VERSION` are never search terms',
+    'Changelogs, roadmaps, backlogs and archived plans are never searched files by a mention alone, and `CHANGELOG.md` and `VERSION` are never search terms',
+    'Include changed documentation file names as terms except for history files.',
     "The guard alone judges base-side paths; item 4's broad fallback, classify's not-applied checks and 1(a)–1(c) apply only to the first-parent changes' own contributions.",
     'this invocation is not a continuation (`/review-and-prep continue`), and the counter file `doc-audit-extra.txt` in this invocation\'s evidence directory, which a resume reuses, holds no `Doc-audit extra: action=extra-audit` line',
     'an absent file means none). A file that cannot be read or any line that fails the `Doc-audit extra:` template below counts as one already used. Among well-formed lines, only `action=extra-audit` lines count.',
@@ -1229,7 +1247,6 @@ function checkDocAuditGapAutoLock(
     '`Doc-audit extra: action=<extra-audit|result|today>; audit=<carried audit_id> <section-sha256>|none; new-audit=<audit_id|none>; result=<accepted|blocked|invalid|refused|interrupted|none>; head=<full SHA>; reason=<one line>; evidence=<evidence locator>`',
     '`Auto-chosen (veto by replying on this PR): documentation audit gap (blocked recovery\'s owner question) → <continue on carried audit <audit_id>|extra audit <audit_id>|accept a named risk <audit_id>>`',
     'The offered options are continue on the carried audit, run the extra audit, stop for repair, accept a named risk.',
-    'any failure is `merge-guard-failed` unless **Mechanical merge named risk** applies',
     'for the extra-attempt and named-risk decisions only.',
     'evaluate all guard legs. If only the guard fails, follow',
   ]) {
@@ -1247,6 +1264,18 @@ function checkDocAuditGapAutoLock(
       if (!section.includes(clause)) violations.push('Mechanical merge named risk missing: ' + rule);
     }
   }
+  const guardOutcome = postAuditClassRef.match(
+    /\*\*Guard call and outcome\.\*\*([\s\S]*?)\*\*Named-risk call and outcome\.\*\*/,
+  )?.[1]?.replace(/\s+/g, ' ') ?? '';
+  for (const [rule, clause] of Object.entries(DOC_GUARD_OUTCOME_RULES)) {
+    if (!guardOutcome.includes(clause)) violations.push('Documentation merge guard missing: ' + rule);
+  }
+  if (!under.includes(DOC_GUARD_ROUTE)) {
+    violations.push('reaudit must route the documentation merge guard to its fence');
+  }
+  if (!policyCore.includes(DOC_GUARD_RUN_STATE)) {
+    violations.push('doc-guard must decline without taking the run-state Degraded path');
+  }
   const declineContexts = [...namedRiskOutcome.matchAll(/^- `(named-risk: [^`]+)`$/gm)].map((match) => match[1]);
   if (JSON.stringify(declineContexts) !== JSON.stringify(mergeCheckDeclineContexts)) {
     violations.push('named-risk decline contexts differ from merge-check');
@@ -1262,7 +1291,7 @@ function checkDocAuditGapAutoLock(
     "Use the helper's `guard` joined with commas and no spaces for `<failed legs>`. Take the helper's `fields`, then append `carried-audit=` and `evidence=` in this order:",
     'use `[unsafe path]` for invalid UTF-8 or a semicolon, comma, equals sign, pipe, backtick, angle bracket or Unicode Cc or Cf character. Use code spans for paths in the PR body.',
     'Use a fresh `named-risk-<12-char merge SHA>-<n>/`',
-    'The parent also writes `forward.nul` and `reverse.nul` and saves `merge-check.out`, `merge-check.err` and `merge-check.status`.',
+    'The fence copies `forward.nul` and `reverse.nul` and saves `merge-check.out`, `merge-check.err` and `merge-check.status`.',
     'captures for each command that ran: `parents`, `pr-merge-base`, `base-paths`, `pr-paths`, `merge-base`, `before.diff`, `after.diff`, `patch-id-before`, `patch-id-after`, `merge-local-paths`, `merge-result-paths` and `git-version` after a patch-id failure.',
     'Point `evidence=` at `inputs.txt`',
     'move both its merge row and named-risk line to evidence only',
@@ -1294,8 +1323,8 @@ function checkDocAuditGapAutoLock(
 
   // E6: every git diff and git log command guards against filtering and formatting from config.
   const gitDiffLogCmds = [...under.matchAll(/`(?:GIT_DIFF_OPTS= )?git (?:-c \S+ )*(?:diff|log)\b[^`]+`/g)].map((m) => m[0]!);
-  if (gitDiffLogCmds.length !== 6) {
-    violations.push(`expected 6 git diff/log commands in paragraph group, got ${gitDiffLogCmds.length}`);
+  if (gitDiffLogCmds.length !== 4) {
+    violations.push(`expected 4 git diff/log commands in paragraph group, got ${gitDiffLogCmds.length}`);
   }
   for (const cmd of [...gitDiffLogCmds, ...Object.values(mergeCheckDiffArgs).map((args) => args.join(' '))]) {
     for (const flag of ['--no-renames', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none', '--no-relative']) {
@@ -2719,8 +2748,6 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
         parents: pick(/`(git rev-parse <merge>\^@)`/, 'parents'),
         ancestor: pick(/`(git merge-base --is-ancestor <merge>\^2 <fetched base tip>)`/, 'ancestor'),
         remerge: pick(/`(git log -1 --remerge-diff [^`]+ <merge>)`/, 'remerge'),
-        baseDiff: pick(/`(git diff [^`]+ <merge>\^1\.\.\.<merge>\^2)`/, 'baseDiff'),
-        prDiff: pick(/`(git diff [^`]+ <fetched base tip>\.\.\.HEAD)`/, 'prDiff'),
       };
     }
 
@@ -2744,21 +2771,46 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
     const splitNul = (out: string): string[] => out.split('\0').filter(Boolean);
     const splitLines = (out: string): string[] => out === '' ? [] : out.replace(/\n$/, '').split('\n');
 
-    const isProtectedDoc = (p: string): boolean => {
-      if (p.startsWith('docs/')) return true;
-      if (/\.(?:md|mdx|markdown|rst|adoc)$/i.test(p)) return true;
-      const base = p.split('/').at(-1)!;
-      return /^(?:README|AGENTS|CLAUDE|CHANGELOG|SPEC)(?:\.txt)?$/i.test(base);
-    };
+    const [guardFence] = extractFences(REF_POST_AUDIT_CLASS);
+    const [namedRiskFence] = extractFences(REF_POST_AUDIT_REUSE);
+    const sha256 = (data: string) => createHash('sha256').update(data).digest('hex');
 
-    const isHistoryDoc = (p: string): boolean =>
-      /(?:^|\/)(?:CHANGELOG|ROADMAP|TODOS)(?:\.[^/]*)?$/i.test(p) || p.startsWith('docs/archive/');
+    function guardInputs(
+      cwd: string,
+      opts: { merge: string; baseTip: string; projectSpec?: string },
+    ) {
+      const evidence_parent = mkdtempSync(join(tmp, 'doc-guard-fence-'));
+      const currentHead = head(cwd);
+      const audit = 'audit-1';
+      const doc_roots = join(evidence_parent, `doc-roots-${audit}.txt`);
+      const snapshot = join(evidence_parent, `${audit}-post.json`);
+      const contracts = join(evidence_parent, `doc-guard-contracts-${opts.merge.slice(0, 12)}.txt`);
+      const docs = 'docs\n';
+      const post = JSON.stringify({ audit_id: audit, docs: [] });
+      const prDiff = git(cwd, [...mergeCheckDiffArgs['pr-paths'].slice(0, -1), `${opts.baseTip}...${currentHead}`], true);
+      // Fixture paths have no additional named contracts. The helper owns the hit lists.
+      const dispositions = splitNul(prDiff.stdout).map((path) => path + '\t-\n').join('');
+      writeFileSync(doc_roots, docs);
+      writeFileSync(snapshot, post);
+      writeFileSync(contracts, dispositions);
+      return {
+        env: { ...GIT_ENV, evidence_parent, extend_root: ROOT, trigger: 'pre-attempt', audit, head: currentHead,
+          base_tip: opts.baseTip, merge: opts.merge, product_spec: opts.projectSpec ?? '', doc_roots, snapshot, contracts },
+        binding: {
+          merge: opts.merge, head: currentHead, baseTip: opts.baseTip, auditId: audit, productSpec: opts.projectSpec ?? null,
+          docRootsSha256: sha256(docs), snapshotSha256: sha256(post), contractsSha256: sha256(dispositions),
+        },
+      };
+    }
 
-    const isExcludedTerm = (p: string): boolean => p === 'CHANGELOG.md' || p === 'VERSION';
+    function runFence(cwd: string, body: string, env: NodeJS.ProcessEnv, shell = 'sh') {
+      return spawnSync(shell, ['-c', body], { cwd, env, encoding: 'utf8', timeout: 15_000 });
+    }
+
     function evalMerge(
       cwd: string,
       cmds: ReturnType<typeof extractMergeCommands>,
-      opts: { s: string; merge: string; baseTip: string; contracts?: string[]; projectSpec?: string },
+      opts: { s: string; merge: string; baseTip: string; projectSpec?: string },
     ) {
       const walkHead = runCmd(cwd, cmds.walkHead);
       expect(walkHead.status).toBe(0);
@@ -2791,41 +2843,46 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
         return { outcome: 'merge-unqualified' as const, detail: 'remerge-diff', remergePaths };
       }
 
-      const baseDiff = runCmd(cwd, cmds.baseDiff.replaceAll('<merge>', opts.merge));
-      if (baseDiff.status !== 0) return { outcome: 'command-failed' as const, detail: 'base-side diff' };
-      const prDiff = runCmd(cwd, cmds.prDiff.replace('<fetched base tip>', opts.baseTip));
-      if (prDiff.status !== 0) return { outcome: 'command-failed' as const, detail: 'PR-side diff' };
-      const basePaths = splitNul(baseDiff.stdout);
-      const prPaths = splitNul(prDiff.stdout);
-      const overlap = basePaths.filter((p) => prPaths.includes(p));
-
-      const forwardDocs = prPaths.filter((p) => isProtectedDoc(p) && !isHistoryDoc(p));
-      const forwardTerms = basePaths.filter((p) => !isExcludedTerm(p));
-      const reverseDocs = basePaths.filter((p) => isProtectedDoc(p) && !isHistoryDoc(p));
-      const reverseTerms = [...prPaths.filter((p) => !isExcludedTerm(p)), ...(opts.contracts ?? [])];
-
-      const searchDocs = (docs: string[], terms: string[]): string[] =>
-        docs.filter((doc) => {
-          const text = readFileSync(join(cwd, doc), 'utf8');
-          return terms.some((term) => text.includes(term));
-        });
-
-      const forwardHits = searchDocs(forwardDocs, forwardTerms);
-      const reverseHits = searchDocs(reverseDocs, reverseTerms);
-      if (overlap.length + forwardHits.length + reverseHits.length === 0) {
+      const { env, binding } = guardInputs(cwd, opts);
+      const call = runFence(cwd, guardFence!.body, env);
+      const [guard_dir, digest] = splitLines(call.stdout);
+      expect(guard_dir).toBe(join(env.evidence_parent, `doc-guard-${opts.merge.slice(0, 12)}-1`));
+      expect(digest).toBe(binding.contractsSha256);
+      const artifact = (name: string) => readFileSync(join(guard_dir!, name), 'utf8');
+      expect(artifact('doc-guard.status')).toBe(`${call.status}\n`);
+      const guard: DocGuardResult = JSON.parse(artifact('doc-guard.out'));
+      if (guard.result === 'command-failed' || guard.result === 'decline') {
+        return { outcome: guard.token, context: guard.context, evidence: guard_dir };
+      }
+      expect(call.status, artifact('doc-guard.err')).toBe(0);
+      expect(guard).toMatchObject(binding);
+      const basePaths = splitNul(artifact('base-paths.out'));
+      const prPaths = splitNul(artifact('pr-paths.out'));
+      if (guard.result === 'pass') {
         return { outcome: 'base-merge' as const, basePaths, prPaths, remergePaths };
       }
 
-      const currentHead = head(cwd);
-      const evidence = makeEvidence(opts, currentHead, forwardHits, reverseHits);
-      const result = runMergeCheck([
-        '--merge', opts.merge, '--base-tip', opts.baseTip, '--head', currentHead, '--evidence', evidence,
-        ...(opts.projectSpec ? ['--product-spec', opts.projectSpec] : ['--no-product-spec']),
-      ], { cwd, env: GIT_ENV });
-      const guardResult = { overlap, forwardHits, reverseHits, basePaths, prPaths, evidence };
+      expect(guard.result).toBe('fail');
+      const risk = runFence(cwd, namedRiskFence!.body, { ...env, guard_dir });
+      const [evidence] = splitLines(risk.stdout);
+      expect(evidence).toBe(join(env.evidence_parent, `named-risk-${opts.merge.slice(0, 12)}-1`));
+      const riskArtifact = (name: string) => readFileSync(join(evidence!, name), 'utf8');
+      expect(riskArtifact('inputs.txt')).toBe(artifact('inputs.txt'));
+      expect(riskArtifact('merge-check.status')).toBe(`${risk.status}\n`);
+      const forward = readFileSync(join(guard_dir!, 'forward.nul'));
+      const reverse = readFileSync(join(guard_dir!, 'reverse.nul'));
+      expect(readFileSync(join(evidence!, 'forward.nul'))).toEqual(forward);
+      expect(readFileSync(join(evidence!, 'reverse.nul'))).toEqual(reverse);
+      const result: MergeCheckResult = JSON.parse(riskArtifact('merge-check.out'));
+      const guardResult = {
+        overlap: guard.overlap, forwardHits: splitNul(forward.toString('utf8')), reverseHits: splitNul(reverse.toString('utf8')),
+        basePaths, prPaths, evidence,
+      };
       if (result.result === 'command-failed') {
         return { outcome: 'command-failed' as const, ...guardResult, context: result.context, detail: result.detail };
       }
+      expect(risk.status, riskArtifact('merge-check.err')).toBe(0);
+      expect(result).toMatchObject({ merge: opts.merge, head: env.head, baseTip: opts.baseTip });
       if (result.result === 'decline') {
         return { outcome: 'merge-guard-failed' as const, ...guardResult, context: result.context, detail: result.detail };
       }
@@ -2839,20 +2896,6 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
           prDelta: fields[3]?.slice('pr-delta='.length),
         },
       };
-    }
-
-    function makeEvidence(
-      opts: { merge: string; baseTip: string },
-      headSha: string,
-      forwardHits: string[],
-      reverseHits: string[],
-    ) {
-      const evidence = mkdtempSync(join(tmp, 'merge-check-'));
-      writeFileSync(join(evidence, 'inputs.txt'), `trigger=pre-attempt\naudit=audit-1\nhead=${headSha}\nbase-tip=${opts.baseTip}\nmerge=${opts.merge}\n`);
-      for (const [leg, hits] of [['forward', forwardHits], ['reverse', reverseHits]] as const) {
-        writeFileSync(join(evidence, `${leg}.nul`), hits.map((path) => path + '\0').join(''));
-      }
-      return evidence;
     }
 
     function initRepo() {
@@ -2941,11 +2984,8 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
       );
     });
 
-    // Value: protects=guard-side path recipes agree with merge-check, and the parent writes valid evidence before accepting the result; fails_when=the call or published receipt drifts; why_new=Track 113A; seam=reuse reference fence
-    test('locks the merge-check Git argv to the documented guard and patch recipes', () => {
-      const cmds = extractMergeCommands(postAuditRaw);
-      expect(mergeCheckDiffArgs['base-paths']).toEqual(cmds.baseDiff.slice(4).split(' '));
-      expect(mergeCheckDiffArgs['pr-paths']).toEqual(cmds.prDiff.slice(4).replace('<fetched base tip>...HEAD', '<base-tip>...<head>').split(' '));
+    // Value: protects=merge-check patch recipes; fails_when=the published patch semantics drift; why_new=Track 113A; seam=named-risk helper
+    test('locks the merge-check Git argv to the patch recipes', () => {
       for (const capture of ['before.diff', 'after.diff', 'merge-local-paths', 'merge-result-paths'] as const) {
         const args = mergeCheckDiffArgs[capture];
         expect(args.slice(0, 3)).toEqual(['-c', 'diff.suppressBlankEmpty=false', 'diff']);
@@ -2958,85 +2998,88 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
     });
 
     test.each(['sh', 'bash', ...(Bun.which('dash') ? ['dash'] : [])])(
-      '%s executes the published merge-check fence with a zero-byte empty leg and exclusive evidence directories',
+      '%s runs the published doc-guard and merge-check fences with byte-identical hits',
       (shell) => {
         const cwd = initRepo();
+        const hits = ['docs/a.md', 'docs/b.md', "docs/owner's guide.md"];
         const opts = lateMerge(cwd, () => {
-          put(cwd, 'docs/a.md', 'Describes src/base.ts.\n');
-          put(cwd, 'docs/b.md', 'Also describes src/base.ts.\n');
-          put(cwd, "docs/owner's guide.md", 'Describes src/base.ts.\n');
+          for (const path of hits) put(cwd, path, 'Describes src/base.ts.\n');
         }, () => put(cwd, 'src/base.ts', 'export const base = 2;\n'));
-        const [fence, ...extras] = extractFences(REF_POST_AUDIT_REUSE);
-        expect(fence?.lang).toBe('sh');
-        expect(fence?.body).toContain(MERGE_CHECK_CALL);
-        expect(extras).toHaveLength(0);
-        const evidence_parent = mkdtempSync(join(tmp, 'merge-check-fence-'));
-        const env = {
-          ...GIT_ENV,
-          evidence_parent,
-          extend_root: ROOT,
-          trigger: 'pre-attempt',
-          audit: 'audit-1',
-          head: head(cwd),
-          base_tip: opts.baseTip,
-          merge: opts.merge,
-          product_spec: '',
-        };
-        const run = (vars = env, body = fence!.body) => spawnSync(shell, ['-c', body], {
-          cwd, env: vars, encoding: 'utf8', timeout: 15_000,
-        });
-        const artifact = (n: number, file: string) =>
-          readFileSync(join(evidence_parent, `named-risk-${opts.merge.slice(0, 12)}-${n}`, file), 'utf8');
+        const { env, binding } = guardInputs(cwd, opts);
+        expect(guardFence?.lang).toBe('sh');
+        expect(guardFence?.body).toContain(DOC_GUARD_CALL);
+        expect(namedRiskFence?.lang).toBe('sh');
+        expect(namedRiskFence?.body).toContain(MERGE_CHECK_CALL);
         const template = REF_POST_AUDIT_CLASS.match(/^`(Doc-audit named risk: [^`]+)`$/m)?.[1];
         expect(template).toBeDefined();
 
         for (const n of [1, 2]) {
-          const call = run();
-          expect(call.status, call.stderr).toBe(0);
-          expect(call.stdout).toBe(join(evidence_parent, `named-risk-${opts.merge.slice(0, 12)}-${n}`) + '\n');
-          expect(artifact(n, 'inputs.txt')).toBe(
+          const guard = runFence(cwd, guardFence!.body, env, shell);
+          expect(guard.status, guard.stderr).toBe(0);
+          const guard_dir = join(env.evidence_parent, `doc-guard-${opts.merge.slice(0, 12)}-${n}`);
+          expect(splitLines(guard.stdout)).toEqual([guard_dir, binding.contractsSha256]);
+          const guardArtifact = (file: string) => readFileSync(join(guard_dir, file), 'utf8');
+          expect(guardArtifact('doc-guard.status')).toBe('0\n');
+          expect(JSON.parse(guardArtifact('doc-guard.out'))).toMatchObject({
+            ...binding, result: 'fail', guard: ['forward'], forward: hits, reverse: [],
+          });
+
+          const risk = runFence(cwd, namedRiskFence!.body, { ...env, guard_dir }, shell);
+          expect(risk.status, risk.stderr).toBe(0);
+          const riskDir = join(env.evidence_parent, `named-risk-${opts.merge.slice(0, 12)}-${n}`);
+          expect(risk.stdout).toBe(riskDir + '\n');
+          const artifact = (file: string) => readFileSync(join(riskDir, file), 'utf8');
+          expect(artifact('inputs.txt')).toBe(
             `trigger=pre-attempt\naudit=audit-1\nhead=${env.head}\nbase-tip=${opts.baseTip}\nmerge=${opts.merge}\n`,
           );
-          expect(artifact(n, 'forward.nul')).toBe('docs/a.md\0docs/b.md\0');
-          expect(artifact(n, 'reverse.nul')).toBe('');
-          expect(artifact(n, 'merge-check.status')).toBe('0\n');
-          expect(artifact(n, 'merge-check.err')).toContain('merge-check: source sha256');
-          const verdict = JSON.parse(artifact(n, 'merge-check.out'));
+          expect(artifact('inputs.txt')).toBe(guardArtifact('inputs.txt'));
+          expect(guardArtifact('forward.nul')).toBe(hits.map((path) => path + '\0').join(''));
+          expect(artifact('forward.nul')).toBe(guardArtifact('forward.nul'));
+          expect(guardArtifact('reverse.nul')).toBe('');
+          expect(artifact('reverse.nul')).toBe(guardArtifact('reverse.nul'));
+          expect(artifact('merge-check.status')).toBe('0\n');
+          expect(artifact('merge-check.err')).toContain('merge-check: source sha256');
+          const verdict = JSON.parse(artifact('merge-check.out'));
           expect(verdict).toMatchObject({
-            result: 'named-risk', guard: ['forward'], forward: ['docs/a.md', 'docs/b.md'], reverse: [],
+            result: 'named-risk', guard: ['forward'], forward: hits, reverse: [],
             merge: opts.merge, head: env.head, baseTip: opts.baseTip,
           });
-          const patchId = artifact(n, 'patch-id-before.out').split(/\s+/)[0]!;
-          const values = [opts.merge, 'forward', 'docs/a.md,docs/b.md', patchId, 'audit-1 hash', 'inputs.txt'];
+          const patchId = artifact('patch-id-before.out').split(/\s+/)[0]!;
+          const values = [opts.merge, 'forward', hits.join(','), patchId, 'audit-1 hash', 'inputs.txt'];
           let field = 0;
           expect(`Doc-audit named risk: ${verdict.fields}; carried-audit=audit-1 hash; evidence=inputs.txt`).toBe(
             template!.replace(/<[^>]+>(?: <section-sha256>)?/g, () => values[field++]!),
           );
         }
 
-        const quoted = fence!.body.replace("'docs/a.md' 'docs/b.md'", "'docs/owner'\\''s guide.md'");
-        expect(run(env, quoted).status).toBe(0);
-        expect(artifact(3, 'forward.nul')).toBe("docs/owner's guide.md\0");
-        expect(JSON.parse(artifact(3, 'merge-check.out'))).toMatchObject({
-          result: 'named-risk', forward: ["docs/owner's guide.md"],
-        });
-
-        const incomplete = run({ ...env, audit: '' });
+        const incomplete = runFence(cwd, guardFence!.body, { ...env, audit: '' }, shell);
         expect(incomplete.status).not.toBe(0);
         expect(incomplete.stdout).toBe('');
 
-        // A substitute launcher records any call. A missing parent must refuse before it runs.
-        const fakeRoot = mkdtempSync(join(tmp, 'merge-check-launcher-'));
+        // A substitute launcher records any call. Evidence failures must refuse before it runs.
+        const fakeRoot = mkdtempSync(join(tmp, 'merge-guard-launcher-'));
         mkdirSync(join(fakeRoot, 'bin'));
         const sentinel = join(fakeRoot, 'called');
         writeFileSync(join(fakeRoot, 'bin', 'review-state'), '#!/bin/sh\n: >"$call_sentinel"\n', { mode: 0o755 });
-        const missingEnv = { ...env, call_sentinel: sentinel, extend_root: fakeRoot,
-          evidence_parent: join(evidence_parent, 'missing') };
-        const refusal = run(missingEnv);
-        expect(refusal.status).toBe(1);
-        expect(refusal.stderr).toContain('merge-check evidence missing');
+        const missing = join(env.evidence_parent, 'missing');
+        const fakeEnv = { ...env, call_sentinel: sentinel, extend_root: fakeRoot };
+        const guardRefusal = runFence(cwd, guardFence!.body, { ...fakeEnv, evidence_parent: missing }, shell);
+        expect(guardRefusal.status).toBe(1);
+        expect(guardRefusal.stderr).toContain('doc-guard evidence missing');
+        const riskRefusal = runFence(cwd, namedRiskFence!.body, { ...fakeEnv, guard_dir: missing }, shell);
+        expect(riskRefusal.status).toBe(1);
+        expect(riskRefusal.stderr).toContain('merge-check guard-hits missing');
         expect(readdirSync(fakeRoot)).toEqual(['bin']);
-        expect(readdirSync(evidence_parent)).toHaveLength(3);
+        expect(readdirSync(env.evidence_parent).filter((path) => /^doc-guard-[a-f0-9]{12}-\d+$/.test(path))).toHaveLength(2);
+
+        const missingContracts = runFence(cwd, guardFence!.body, { ...env, contracts: missing }, shell);
+        expect(missingContracts.status).toBe(1);
+        const failedDir = join(env.evidence_parent, `doc-guard-${opts.merge.slice(0, 12)}-3`);
+        expect(missingContracts.stdout).toBe(`${failedDir}\n`);
+        expect(readFileSync(join(failedDir, 'doc-guard.status'), 'utf8')).toBe('1\n');
+        expect(JSON.parse(readFileSync(join(failedDir, 'doc-guard.out'), 'utf8'))).toMatchObject({
+          result: 'command-failed', context: 'doc-guard contracts missing', contractsSha256: null, retry: 'after-fix',
+        });
       },
     );
 
@@ -3085,13 +3128,7 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
           remergePaths: [],
         });
         git(cwd, ['config', 'diff.relative', 'true']);
-        const nested = join(cwd, 'docs');
-        const baseDiff = runCmd(nested, cmds.baseDiff.replaceAll('<merge>', merge));
-        const prDiff = runCmd(nested, cmds.prDiff.replace('<fetched base tip>', baseTip));
-        expect(baseDiff.status).toBe(0);
-        expect(prDiff.status).toBe(0);
-        expect(splitNul(baseDiff.stdout)).toEqual(['src/base.ts']);
-        expect(splitNul(prDiff.stdout)).toEqual(['src/pr.ts']);
+        expect(evalMerge(join(cwd, 'docs'), cmds, { s, merge, baseTip })).toEqual(res);
       }
 
       // 2. Edit made inside the merge
@@ -3145,13 +3182,7 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
 
         const res = evalMerge(cwd, cmds, { s, merge, baseTip });
         expect(res.outcome).toBe('merge-unqualified');
-        const baseDiff = runCmd(cwd, cmds.baseDiff.replaceAll('<merge>', merge));
-        const prDiff = runCmd(cwd, cmds.prDiff.replace('<fetched base tip>', baseTip));
-        expect(baseDiff.status).toBe(0);
-        expect(prDiff.status).toBe(0);
-        const basePaths = splitNul(baseDiff.stdout);
-        const prPaths = splitNul(prDiff.stdout);
-        expect(basePaths.filter((p) => prPaths.includes(p))).toEqual(['src/shared.ts']);
+        expect(res).toMatchObject({ detail: 'remerge-diff', remergePaths: ['src/shared.ts'] });
       }
 
       // 4. Clean auto-merge where base and PR changed different lines of the same path (overlap fails)
@@ -3319,7 +3350,7 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
         expect(res).toEqual({ outcome: 'walk-missed-snapshot' });
       }
 
-      // 11. Base-side gitlink change still listed under diff.ignoreSubmodules=all, and mutation without --ignore-submodules=none fails
+      // 11. Base-side gitlink change still listed under diff.ignoreSubmodules=all.
       {
         const cwd = initRepo();
         const subSha = git(cwd, ['rev-parse', 'HEAD']).stdout.trim();
@@ -3341,14 +3372,6 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
         expect(res.outcome).toBe('base-merge');
         if (res.outcome === 'base-merge') {
           expect(res.basePaths).toContain('vendor/sub');
-        }
-
-        const mutatedSkill = postAuditRaw.replaceAll('--ignore-submodules=none ', '');
-        const mutatedCmds = extractMergeCommands(mutatedSkill);
-        const mutatedRes = evalMerge(cwd, mutatedCmds, { s, merge, baseTip });
-        expect(mutatedRes.outcome).toBe('base-merge');
-        if (mutatedRes.outcome === 'base-merge') {
-          expect(mutatedRes.basePaths).not.toContain('vendor/sub');
         }
       }
 
@@ -3446,11 +3469,11 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
         commit(cwd, 'late PR change');
         const s = head(cwd);
         expect(evalMerge(cwd, cmds, { s, merge: mergeMain(cwd), baseTip })).toMatchObject({
-          outcome: 'merge-guard-failed', overlap: ['src/shared.ts'], context: 'named-risk: merge-bases=2',
+          outcome: 'merge-guard-failed', context: 'merge-bases=2',
         });
       }
 
-      // 18. With no common ancestor, the guard's base-side three-dot diff fails before named-risk evaluation.
+      // 18. No common ancestor declines before listing paths or evaluating named risk.
       {
         const cwd = initRepo();
         git(cwd, ['checkout', '--quiet', '-b', 'feature']);
@@ -3458,7 +3481,9 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
         const emptyTree = git(cwd, ['mktree'], false, '').stdout.trim();
         const baseTip = git(cwd, ['commit-tree', emptyTree, '-m', 'Unrelated root']).stdout.trim();
         git(cwd, ['merge', '--quiet', '--no-ff', '--allow-unrelated-histories', '-m', 'Merge unrelated root', baseTip]);
-        expect(evalMerge(cwd, cmds, { s, merge: head(cwd), baseTip })).toEqual({ outcome: 'command-failed', detail: 'base-side diff' });
+        expect(evalMerge(cwd, cmds, { s, merge: head(cwd), baseTip })).toMatchObject({
+          outcome: 'merge-guard-failed', context: 'merge-bases=0',
+        });
       }
     });
   });
@@ -3791,11 +3816,18 @@ describe('kept contract locks fail on mutation', () => {
   const prep = readFileSync(join(ROOT, 'skills', 'review-and-prep.md'), 'utf8');
 
   // Value: protects=helper invocation and fail-closed routing despite digest refresh; fails_when=one rule is removed; why_new=Track 113A; seam=owning references
-  const mergeCheckMutations = [
-    ...Object.entries(MERGE_CHECK_CALL_RULES).map(([rule, phrase]) => ({ rule, phrase, ref: 'reuse' })),
-    ...Object.entries(MERGE_CHECK_OUTCOME_RULES).map(([rule, phrase]) => ({ rule, phrase, ref: 'classification' })),
+  const mergeGuardMutations = [
+    ...Object.entries(MERGE_CHECK_CALL_RULES).map(([rule, phrase]) => ({
+      rule, phrase, ref: 'reuse', prefix: 'Mechanical merge named risk missing: ',
+    })),
+    ...Object.entries(MERGE_CHECK_OUTCOME_RULES).map(([rule, phrase]) => ({
+      rule, phrase, ref: 'classification', prefix: 'Mechanical merge named risk missing: ',
+    })),
+    ...Object.entries(DOC_GUARD_OUTCOME_RULES).map(([rule, phrase]) => ({
+      rule, phrase, ref: 'classification', prefix: 'Documentation merge guard missing: ',
+    })),
   ];
-  test.each(mergeCheckMutations)('refuses a fresh-digest mutation of merge-check $rule', ({ rule, phrase, ref }) => {
+  test.each(mergeGuardMutations)('refuses a fresh-digest mutation of the merge guard workflow: $rule', ({ rule, phrase, ref, prefix }) => {
     const digest = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 16);
     expect(checkDocAuditGapAutoLock(prep)).toEqual([]);
     const original = ref === 'reuse' ? REF_POST_AUDIT_REUSE : REF_POST_AUDIT_CLASS;
@@ -3809,7 +3841,7 @@ describe('kept contract locks fail on mutation', () => {
       prep.replaceAll(oldBinding, binding + digest(changed)),
       ref === 'classification' ? changed : REF_POST_AUDIT_CLASS, REF_POST_AUDIT_REAUDIT,
       REF_DOC_AUDIT_GATES, REF_POLICY_VALUES, REF_DOC_GATE_REUSE, ref === 'reuse' ? changed : REF_POST_AUDIT_REUSE,
-    )).toContain('Mechanical merge named risk missing: ' + rule);
+    )).toContain(prefix + rule);
   });
 
   const MUTATION_ROWS: ReadonlyArray<{
