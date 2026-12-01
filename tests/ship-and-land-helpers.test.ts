@@ -94,6 +94,19 @@ describe('trailer-check', () => {
     expect(git(cwd, ['rev-parse', 'HEAD'])).toBe(originalHead);
   });
 
+  // Value: protects=the first-parent refusal reason for unrelated histories; fails_when=a root on the first-parent side produces only a Git error; why_new=the existing reverse-merge fixture has a shared root; seam=trailer-check CLI and Git ancestry
+  test('reports the first-parent block when the merge has unrelated histories', () => {
+    const { cwd, since } = repo();
+    const treeId = tree(cwd, since);
+    const otherRoot = git(cwd, ['commit-tree', treeId, '-m', 'unrelated root']);
+    const tip = git(cwd, ['commit-tree', treeId, '-p', otherRoot, '-p', since, '-m', 'merge histories']);
+    git(cwd, ['update-ref', 'HEAD', tip, since]);
+    const r = run(cwd, since);
+    expect(r.status).toBe(1);
+    expect(r.stdout).toBe('TRAILERS: BLOCKED — starting point is not on the first-parent chain\n');
+    expect(git(cwd, ['rev-parse', 'HEAD'])).toBe(tip);
+  });
+
   // Value: protects=message cleanup and preserved metadata; fails_when=a rewrite changes the commit header or leaves trailers; why_new=exercises an actual rewrite and clean rerun; seam=trailer-check CLI
   test('strips trailers from the new HEAD and keeps its object header', () => {
     const { cwd, since } = repo();
@@ -355,7 +368,7 @@ exec "$TEST_REAL_GIT" "$@"
       PATH: `${commands}:${gitEnv.PATH}`, TEST_REAL_GIT: realGit, TEST_READ_FAILURE: operation,
     });
     expect(r.status).toBe(1);
-    expect(r.stdout).toBe('');
+    expect(r.stdout).toBe(operation === 'parent' ? 'TRAILERS: BLOCKED — starting point is not on the first-parent chain\n' : '');
     expect(git(cwd, ['rev-parse', 'HEAD'])).toBe(tip);
   });
 

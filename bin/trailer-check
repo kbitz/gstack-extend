@@ -99,8 +99,10 @@ git merge-base --is-ancestor "$_SINCE" "$_HEAD" || { echo "TRAILERS: BLOCKED —
 _COMMITS=$(git rev-list --reverse --first-parent "$_SINCE..$_HEAD") || exit 1
 if [ -n "$_COMMITS" ]; then
   _FIRST=$(printf '%s\n' "$_COMMITS" | sed -n '1p') || exit 1
-  _FIRST_PARENT=$(git rev-parse --verify "$_FIRST^1") || exit 1
-  [ "$_FIRST_PARENT" = "$_SINCE" ] || { echo "TRAILERS: BLOCKED — starting point is not on the first-parent chain"; exit 1; }
+  if ! _FIRST_PARENT=$(git rev-parse --verify "$_FIRST^1") || [ "$_FIRST_PARENT" != "$_SINCE" ]; then
+    echo "TRAILERS: BLOCKED — starting point is not on the first-parent chain"
+    exit 1
+  fi
 fi
 _BAD=$(git log --no-show-signature --first-parent --format=%H --basic-regexp --regexp-ignore-case --grep='^co-authored-by:' "$_SINCE..$_HEAD" "^$_BASE") || exit 1
 if [ -z "$_BAD" ]; then echo "TRAILERS: CLEAN"; exit 0; fi
