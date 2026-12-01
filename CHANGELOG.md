@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.141.0] - 2026-11-30
+
+### Changed
+
+- The documentation-audit merge guard now evaluates Overlap, Forward, and Reverse through `bin/review-state doc-guard` and saves the exact hit lists for named-risk review.
+
 ## [0.140.0] - 2026-11-30
 
 ### Fixed
