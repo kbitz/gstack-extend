@@ -1420,5 +1420,66 @@ describe('review regressions (safety, boundaries, and correctness)', () => {
     if (renamedRes.ok) {
       expect(renamedRes.state.issues.some((i) => i.number === 101)).toBe(true);
     }
+
+    // Continuation regressions: 4-space indented marker after paragraph, repeated ✓ Shipped, unknown wi- blocker, SCP redaction
+    expect(readPlanBackend('Example:\n    <!-- roadmap:plan_backend=github -->\n')).toMatchObject({
+      ok: false,
+      code: 'invalid_config',
+    });
+    const repeatedSuffixSnap: RemotePlanSnapshot = {
+      schema: SNAPSHOT_SCHEMA,
+      repo: 'example-org/example-repo',
+      project: null,
+      trustedLogins: ['example-maintainer'],
+      groupOptions: [{ id: 'opt_1', name: 'Group 1: Core' }],
+      members: [
+        {
+          workItemId: 'wi-a1b2c3',
+          kind: 'track',
+          issueNumber: 101,
+          issueNodeId: 'I_1',
+          title: 'Track 1A: Release ✓ Shipped ✓ Shipped',
+          state: 'OPEN',
+          url: '',
+          authorLogin: 'example-maintainer',
+          updatedAt: '',
+          inProject: true,
+          projectItemId: 'PVTI_1',
+          groupOptionId: 'opt_1',
+          groupOptionName: 'Group 1: Core',
+          seq: 1,
+          blockedByWorkItemIds: [],
+          blockedByIssueNumbers: [],
+          markerId: 'wi-a1b2c3',
+          markerValid: true,
+          groupFieldCreator: null,
+          seqFieldCreator: null,
+        },
+      ],
+      excluded: { unmapped: [], untrustedAuthor: [], missingFromGitHub: [], nodeIdMismatch: [] },
+      markerMismatches: [],
+      fingerprint: '0'.repeat(64),
+    };
+    const parsedRepeat = parseRoadmap(renderStagedRoadmap(repeatedSuffixSnap));
+    expect(parsedRepeat.value.tracks[0]!.state).not.toBe('shipped');
+
+    const unknownWiRepo = freshDir('c4-unknown-wi');
+    writeFileSync(
+      join(unknownWiRepo, 'ROADMAP.md'),
+      '# Roadmap\n\n## Current Plan\n\n### Group 1: Active\n\n#### Track 1A: Work\n_id: wi-a1b2c3_\n_blocked-by: wi-deadbeef_\n',
+    );
+    expect(loadFilesPlan(unknownWiRepo)).toMatchObject({ ok: false, code: 'unresolved_blocker' });
+
+    const scpGit: GitRunner = () => ({
+      ok: true,
+      exitCode: 0,
+      stdout: `secret_tok\x40git.internal.example:org/repo.git\n`,
+      stderr: '',
+    });
+    const scpDet = detectRepoFromGit('/tmp', scpGit);
+    expect(scpDet.ok).toBe(false);
+    if (!scpDet.ok) {
+      expect(scpDet.detail).not.toContain('secret_tok');
+    }
   });
 });

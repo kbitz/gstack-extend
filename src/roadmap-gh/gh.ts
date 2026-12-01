@@ -313,11 +313,12 @@ export function parseRepoSlug(slug: string): RepoRef | null {
   return { owner, name, slug: trimmed };
 }
 
-/** Redact any embedded URL userinfo credentials, query parameters, and fragments before diagnostic output. */
+/** Redact any embedded URL/SCP userinfo credentials, query parameters, and fragments before diagnostic output. */
 function redactRemoteUrl(remoteUrl: string): string {
   return remoteUrl
-    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s]+\x40/gi, '$1<redacted>@')
-    .replace(/[?#].*$/, '');
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\r\n/]+\x40/gi, '$1<redacted>@')
+    .replace(/^([^\r\n/:@]+)\x40([^/\s:]+:)/, '<redacted>@$2')
+    .replace(/[?#][\s\S]*$/, '');
 }
 
 /** Detect the GitHub `owner/repo` from `git -C <repoRoot> remote get-url origin`. */
@@ -1171,10 +1172,27 @@ export function fetchRemotePlanState(
     );
     if (!chunkRes.ok) return chunkRes;
 
-    const repoObj = chunkRes.data.repository ?? {};
+    const repoObj = chunkRes.data.repository;
+    if (!repoObj || typeof repoObj !== 'object' || Array.isArray(repoObj)) {
+      return {
+        ok: false,
+        code: 'invalid_graphql_response',
+        detail: `Mapped-issues GraphQL response omitted repository object for ${repo.slug}.`,
+        fix: 'Verify repository access and rerun.',
+      };
+    }
     for (let idx = 0; idx < chunk.length; idx++) {
       const queriedNumber = chunk[idx]!;
-      const rawIssue = repoObj[`issue_${idx}`];
+      const alias = `issue_${idx}`;
+      if (!Object.prototype.hasOwnProperty.call(repoObj, alias)) {
+        return {
+          ok: false,
+          code: 'invalid_graphql_response',
+          detail: `Mapped-issues GraphQL response omitted requested alias ${alias} (#${queriedNumber}).`,
+          fix: 'Verify GitHub API response completeness and rerun.',
+        };
+      }
+      const rawIssue = repoObj[alias];
       if (!rawIssue || typeof rawIssue.number !== 'number') continue;
       // Reject cross-repo transferred issues or number mismatches.
       if (rawIssue.number !== queriedNumber) continue;

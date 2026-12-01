@@ -327,8 +327,8 @@ export function runDoctor(options: RunDoctorOptions): DoctorReport {
     checks.push({
       name: 'trusted-logins',
       status: 'fail',
-      detail: 'No trusted GitHub logins configured or detected from authenticated viewer.',
-      fix: 'Pass --trusted-login <login>, configure trustedLogins in .gstack/roadmap-gh-map.json, or authenticate with `gh auth login`.',
+      detail: 'No trusted GitHub logins could be resolved (empty allowlist or viewer login unavailable).',
+      fix: 'Pass --trusted-login <login>, configure non-empty trustedLogins in .gstack/roadmap-gh-map.json, or authenticate with `gh auth login`.',
     });
   }
 

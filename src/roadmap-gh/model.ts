@@ -484,7 +484,7 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
     }
   }
 
-  // Reject parser-recorded duplicate/malformed _id: diagnostics and repeated active Track headings.
+  // Reject parser-recorded duplicate/malformed _id: diagnostics and repeated Track headings.
   for (const t of roadmap.tracks) {
     if (t.workItemIdError) {
       return {
@@ -496,21 +496,42 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
     }
   }
   for (const extra of roadmap.extraTrackWorkItems ?? []) {
-    if (!extra.shipped && !extra.fromShippedArchive) {
-      return {
-        ok: false,
-        code: 'duplicate_track_heading',
-        detail: `Duplicate active Track heading "Track ${extra.label}" detected in ROADMAP.md.`,
-        fix: 'Give every active Track a unique Track heading and _id: wi-<hex>_ line.',
-      };
-    }
-    if (extra.workItemIdError) {
+    return {
+      ok: false,
+      code: extra.workItemIdError ? 'invalid_work_item_id' : 'duplicate_track_heading',
+      detail: extra.workItemIdError
+        ? `Track ${extra.label} has a ${extra.workItemIdError} _id: line.`
+        : `Duplicate Track heading "Track ${extra.label}" detected across ROADMAP.md / shipped archive.`,
+      fix: 'Give every Track (active and shipped) a unique Track heading and _id: wi-<hex>_ line.',
+    };
+  }
+  for (const legacy of roadmap.legacyShippedTracks ?? []) {
+    if (legacy.workItemIdError) {
       return {
         ok: false,
         code: 'invalid_work_item_id',
-        detail: `Track ${extra.label} has a ${extra.workItemIdError} _id: line.`,
-        fix: 'Keep at most one valid _id: wi-<hex>_ line per Track.',
+        detail: `Legacy shipped Track ${legacy.label} has a ${legacy.workItemIdError} ID field.`,
+        fix: 'Keep at most one valid **ID:** wi-<hex> per legacy shipped Track bullet.',
       };
+    }
+  }
+
+  // Build set of all known work-item IDs across Tracks, legacy shipped Tracks, and Future bullets.
+  const allFutureBullets = [
+    ...(roadmap.futureBullets ?? []),
+    ...(roadmap.unmergedFutureArchive ?? []),
+  ];
+  const knownWorkItemIds = new Set<string>();
+  for (const t of roadmap.tracks) {
+    if (t.workItemId && isValidWorkItemId(t.workItemId)) knownWorkItemIds.add(t.workItemId);
+  }
+  for (const legacy of roadmap.legacyShippedTracks ?? []) {
+    if (legacy.workItemId && isValidWorkItemId(legacy.workItemId)) knownWorkItemIds.add(legacy.workItemId);
+  }
+  for (const bullet of allFutureBullets) {
+    const parsedId = extractInlineBulletId(bullet);
+    if (parsedId?.id && !parsedId.duplicate && isValidWorkItemId(parsedId.id)) {
+      knownWorkItemIds.add(parsedId.id);
     }
   }
 
@@ -577,6 +598,14 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
             code: 'unresolved_blocker',
             detail: `Track ${t.id} declares self-referential _blocked-by: "${trimmed}".`,
             fix: 'Remove the self-reference from _blocked-by:.',
+          };
+        }
+        if (isActive && !knownWorkItemIds.has(trimmed)) {
+          return {
+            ok: false,
+            code: 'unresolved_blocker',
+            detail: `Track ${t.id} declares unknown _blocked-by: work-item ID "${trimmed}".`,
+            fix: 'Reference an existing Track or Future work-item ID in _blocked-by:.',
           };
         }
         blockedByResolved.add(trimmed);
@@ -646,8 +675,8 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
     });
   }
 
-  // Project Future bullets that carry a valid canonical work-item ID.
-  for (const bullet of roadmap.futureBullets ?? []) {
+  // Project Future bullets (including unmerged archive bullets) that carry a valid canonical work-item ID.
+  for (const bullet of allFutureBullets) {
     const parsedId = extractInlineBulletId(bullet);
     if (parsedId === null) continue;
     if (parsedId.duplicate || parsedId.id === null || !isValidWorkItemId(parsedId.id)) {
@@ -700,10 +729,21 @@ function sanitizeHeadingText(raw: string): string {
 }
 
 function sanitizeOpenTrackTitle(raw: string): string {
-  const oneLine = sanitizeHeadingText(raw);
-  // Prevent an OPEN GitHub issue title ending in any completion suffix recognized by parseRoadmap
-  // (e.g. `✓ Shipped`, `✓ Complete`, `✓ Shipped (v2)`) from being parsed as shipped.
-  return oneLine.replace(/\s*✓\s*(Complete|Shipped)(?:\s*\([^)]*\))?\s*$/i, ' ($1)');
+  let clean = sanitizeHeadingText(raw);
+  // Strip repeated trailing completion suffixes recognized by parseRoadmap
+  // (e.g. `✓ Shipped`, `✓ Complete`, `✓ Shipped (v2)`) so open issues never parse as shipped.
+  const suffixRe = /\s*✓\s*(Complete|Shipped)(?:\s*\([^)]*\))?\s*$/i;
+  while (suffixRe.test(clean)) {
+    clean = clean.replace(suffixRe, ' $1').trim();
+  }
+  return clean;
+}
+
+function sanitizeFutureBulletTitle(raw: string): string {
+  return sanitizeHeadingText(raw)
+    .replace(/\*\*/g, '')
+    .replace(/\bID:\s*wi-[0-9a-f]+\b/gi, '[id-removed]')
+    .trim();
 }
 
 function stripTrackHeadingPrefix(title: string): { trackId: string | null; cleanTitle: string } {
@@ -828,7 +868,7 @@ export function renderStagedRoadmap(snapshot: RemotePlanSnapshot): string {
   if (openFutureMembers.length > 0) {
     lines.push('## Future', '');
     for (const member of openFutureMembers) {
-      const safeTitle = sanitizeHeadingText(member.title);
+      const safeTitle = sanitizeFutureBulletTitle(member.title) || member.workItemId;
       lines.push(`- **${safeTitle}** — **ID:** ${member.workItemId}`);
     }
     lines.push('');
@@ -885,7 +925,26 @@ export function writeStagingFiles(
   const snapshotContent = `${JSON.stringify(snapshot, null, 2)}\n`;
   const roadmapContent = renderStagedRoadmap(snapshot);
 
-  mkdirSync(stagingDir, { recursive: true, mode: 0o700 });
+  // Verify containment before touching the filesystem, and record whether stagingDir already existed.
+  if (options?.verifyContainment) {
+    options.verifyContainment();
+  }
+  let existedBefore = false;
+  try {
+    const pre = lstatSync(stagingDir);
+    if (pre.isSymbolicLink() || !pre.isDirectory()) {
+      throw new Error(`Staging path "${stagingDir}" is not a regular directory.`);
+    }
+    existedBefore = true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+      throw error;
+    }
+  }
+
+  if (!existedBefore) {
+    mkdirSync(stagingDir, { recursive: true, mode: 0o700 });
+  }
   if (options?.verifyContainment) {
     options.verifyContainment();
   }
@@ -893,7 +952,9 @@ export function writeStagingFiles(
   if (stagingLstat.isSymbolicLink() || !stagingLstat.isDirectory()) {
     throw new Error(`Staging path "${stagingDir}" is not a regular directory.`);
   }
-  chmodSync(stagingDir, 0o700);
+  if (!existedBefore) {
+    chmodSync(stagingDir, 0o700);
+  }
 
   const snapshotPath = join(stagingDir, 'snapshot.json');
   const roadmapPath = join(stagingDir, 'ROADMAP.md');
@@ -905,8 +966,8 @@ export function writeStagingFiles(
   const roadmapTmp = `${roadmapPath}.tmp.${suffix}`;
 
   try {
-    writeFileSync(snapshotTmp, snapshotContent, { encoding: 'utf8', mode: 0o600 });
-    writeFileSync(roadmapTmp, roadmapContent, { encoding: 'utf8', mode: 0o600 });
+    writeFileSync(snapshotTmp, snapshotContent, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    writeFileSync(roadmapTmp, roadmapContent, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     renameSync(snapshotTmp, snapshotPath);
     renameSync(roadmapTmp, roadmapPath);
   } catch (error) {
@@ -1214,26 +1275,25 @@ export function computePlanDiff(
           ...(seqChanged ? { seq: { from: remote.seq, to: item.seq } } : {}),
         });
       }
-    }
-
-    const remoteBlockers = new Set(remote.blockedByWorkItemIds);
-    const desiredBlockers = new Set(safeDesiredBlockers);
-    for (const blockerId of safeDesiredBlockers) {
-      if (!remoteBlockers.has(blockerId)) {
-        blockedByAdd.push({
-          workItemId: item.workItemId,
-          issueNumber: remote.issueNumber,
-          blockerWorkItemId: blockerId,
-        });
+      const remoteBlockers = new Set(remote.blockedByWorkItemIds);
+      const desiredBlockers = new Set(safeDesiredBlockers);
+      for (const blockerId of safeDesiredBlockers) {
+        if (!remoteBlockers.has(blockerId)) {
+          blockedByAdd.push({
+            workItemId: item.workItemId,
+            issueNumber: remote.issueNumber,
+            blockerWorkItemId: blockerId,
+          });
+        }
       }
-    }
-    for (const blockerId of remote.blockedByWorkItemIds) {
-      if (!desiredBlockers.has(blockerId)) {
-        blockedByRemove.push({
-          workItemId: item.workItemId,
-          issueNumber: remote.issueNumber,
-          blockerWorkItemId: blockerId,
-        });
+      for (const blockerId of remote.blockedByWorkItemIds) {
+        if (!desiredBlockers.has(blockerId)) {
+          blockedByRemove.push({
+            workItemId: item.workItemId,
+            issueNumber: remote.issueNumber,
+            blockerWorkItemId: blockerId,
+          });
+        }
       }
     }
   }

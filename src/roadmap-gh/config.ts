@@ -126,6 +126,16 @@ export function collectMarkdownHtmlTokens(content: string): ActiveHtmlToken[] {
           walk(item.tokens, itemLine);
           itemLine = advanceLine(itemLine, item.raw);
         }
+      } else if (token.type === 'table') {
+        const tableToken = token as Tokens.Table;
+        for (const cell of tableToken.header) {
+          if (Array.isArray(cell.tokens)) walk(cell.tokens, line);
+        }
+        for (const row of tableToken.rows) {
+          for (const cell of row) {
+            if (Array.isArray(cell.tokens)) walk(cell.tokens, line);
+          }
+        }
       } else if ('tokens' in token && Array.isArray((token as { tokens?: Token[] }).tokens)) {
         walk((token as { tokens: Token[] }).tokens, line);
       }
@@ -154,6 +164,7 @@ export function readPlanBackend(claudeMdContent: string): PlanBackendResult {
     return { ok: true, backend: DEFAULT_PLAN_BACKEND, explicit: false, line: null };
   }
 
+  const rawLines = claudeMdContent.split('\n').map((l) => l.replace(/\r$/, ''));
   let found: { backend: PlanBackend; line: number } | null = null;
   const htmlTokens = collectMarkdownHtmlTokens(claudeMdContent);
 
@@ -162,9 +173,10 @@ export function readPlanBackend(claudeMdContent: string): PlanBackendResult {
     for (let offset = 0; offset < tokenLines.length; offset++) {
       const lineNo = tok.line + offset;
       const lineText = tokenLines[offset]!;
+      const rawLine = rawLines[lineNo - 1] ?? lineText;
 
       for (const match of lineText.matchAll(PLAN_BACKEND_MARKER_RE)) {
-        if (tok.indentedCode || /^( {4}|\t)/.test(lineText)) {
+        if (tok.indentedCode || /^( {4}|\t)/.test(rawLine)) {
           return {
             ok: false,
             code: 'invalid_config',
@@ -260,7 +272,8 @@ export function readIdMap(
   options?: { cwd?: string },
 ): ReadIdMapResult {
   const isExplicit = mapPath !== undefined;
-  const resolvedPath = isExplicit
+  let containmentBase = repoRoot;
+  let resolvedPath = isExplicit
     ? resolve(options?.cwd ?? repoRoot, mapPath)
     : join(repoRoot, DEFAULT_ID_MAP_REL);
 
@@ -269,35 +282,59 @@ export function readIdMap(
     lstat = lstatSync(resolvedPath);
   } catch (error) {
     const errCode = (error as NodeJS.ErrnoException | null)?.code;
-    if (errCode === 'ENOENT') {
-      if (isExplicit) {
+    if (errCode === 'ENOENT' && !isExplicit) {
+      // If invoked from a subdirectory (e.g. docs/), fall back to the enclosing Git worktree root's ID map.
+      const canonicalRepo = canonicalizePath(repoRoot);
+      const gitRoot = findGitWorktreeRoot(canonicalRepo);
+      if (gitRoot !== null && gitRoot !== canonicalRepo) {
+        const rootMapPath = join(gitRoot, DEFAULT_ID_MAP_REL);
+        try {
+          lstat = lstatSync(rootMapPath);
+          resolvedPath = rootMapPath;
+          containmentBase = gitRoot;
+        } catch (rootErr) {
+          if ((rootErr as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+            const message = rootErr instanceof Error ? rootErr.message : String(rootErr);
+            return {
+              ok: false,
+              code: 'invalid_map',
+              path: rootMapPath,
+              detail: `Unable to stat ID map at ${rootMapPath}: ${message}`,
+              fix: 'Verify file permissions or pass a readable JSON file with --map <path>.',
+            };
+          }
+        }
+      }
+      if (lstat === null) {
         return {
-          ok: false,
-          code: 'invalid_map',
+          ok: true,
+          exists: false,
           path: resolvedPath,
-          detail: `Explicit ID map path "${resolvedPath}" does not exist.`,
-          fix: `Pass an existing JSON file with --map <path>, or omit --map to use the default ${DEFAULT_ID_MAP_REL}.`,
+          map: { schema: ID_MAP_SCHEMA, items: {} },
         };
       }
+    } else if (errCode === 'ENOENT') {
       return {
-        ok: true,
-        exists: false,
+        ok: false,
+        code: 'invalid_map',
         path: resolvedPath,
-        map: { schema: ID_MAP_SCHEMA, items: {} },
+        detail: `Explicit ID map path "${resolvedPath}" does not exist.`,
+        fix: `Pass an existing JSON file with --map <path>, or omit --map to use the default ${DEFAULT_ID_MAP_REL}.`,
+      };
+    } else {
+      const message = error instanceof Error ? error.message : String(error);
+      return {
+        ok: false,
+        code: 'invalid_map',
+        path: resolvedPath,
+        detail: `Unable to stat ID map at ${resolvedPath}: ${message}`,
+        fix: 'Verify file permissions or pass a readable JSON file with --map <path>.',
       };
     }
-    const message = error instanceof Error ? error.message : String(error);
-    return {
-      ok: false,
-      code: 'invalid_map',
-      path: resolvedPath,
-      detail: `Unable to stat ID map at ${resolvedPath}: ${message}`,
-      fix: 'Verify file permissions or pass a readable JSON file with --map <path>.',
-    };
   }
 
   if (!isExplicit) {
-    // Refuse symlinks (including dangling symlinks) or files resolving outside repoRoot for repo-discovered default ID maps.
+    // Refuse symlinks (including dangling symlinks) or files resolving outside the repository for repo-discovered default ID maps.
     if (lstat.isSymbolicLink() || !lstat.isFile()) {
       return {
         ok: false,
@@ -308,9 +345,9 @@ export function readIdMap(
       };
     }
     try {
-      const canonicalRepo = canonicalizePath(repoRoot);
+      const canonicalBase = canonicalizePath(containmentBase);
       const realMapPath = realpathSync(resolvedPath);
-      if (!isInsideOrEqual(realMapPath, canonicalRepo)) {
+      if (!isInsideOrEqual(realMapPath, canonicalBase)) {
         return {
           ok: false,
           code: 'invalid_map',

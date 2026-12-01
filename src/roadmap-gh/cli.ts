@@ -495,6 +495,9 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
           if (!check.ok) {
             throw new Error(check.detail);
           }
+          if (check.path !== stagingRes.path) {
+            throw new Error(`Staging path changed during pull (${stagingRes.path} -> ${check.path}).`);
+          }
         },
       });
     } catch (error) {
