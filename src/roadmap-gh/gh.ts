@@ -108,6 +108,7 @@ export type RemotePlanState = {
   issues: RemoteIssue[];
   pagesFetched: number;
   truncatedPagination: boolean;
+  truncatedFieldValues: boolean;
 };
 
 export type FetchRemotePlanStateResult =
@@ -224,7 +225,7 @@ export function checkGhVersion(runner: GhRunner = defaultGhRunner): GhVersionRes
  * Parses account login and token scopes conservatively without leaking secrets.
  */
 export function checkGhAuth(runner: GhRunner = defaultGhRunner): GhAuthResult {
-  const res = runner(['auth', 'status']);
+  const res = runner(['auth', 'status', '--hostname', 'github.com']);
   if (!res.ok) {
     if (looksLikeMissingBinary(res)) {
       return {
@@ -291,6 +292,11 @@ export function parseRepoSlug(slug: string): RepoRef | null {
   return { owner, name, slug: trimmed };
 }
 
+/** Redact any embedded URL userinfo credentials before diagnostic output. */
+function redactRemoteUrl(remoteUrl: string): string {
+  return remoteUrl.replace(/([a-z][a-z0-9+.-]*:\/\/)[^@/\s]+\x40/gi, '$1<redacted>@');
+}
+
 /** Detect the GitHub `owner/repo` from `git -C <repoRoot> remote get-url origin`. */
 export function detectRepoFromGit(
   repoRoot: string,
@@ -306,79 +312,152 @@ export function detectRepoFromGit(
     };
   }
   const remoteUrl = res.stdout.trim();
+  const safeRemoteUrl = redactRemoteUrl(remoteUrl);
   const parsed = parseGitHubRemote(remoteUrl);
   if (parsed === null) {
     return {
       ok: false,
       code: 'invalid_repo',
-      detail: `Origin remote "${remoteUrl}" is not a recognized GitHub owner/repo URL.`,
+      detail: `Origin remote "${safeRemoteUrl}" is not a recognized GitHub owner/repo URL.`,
       fix: 'Pass --repo owner/repo explicitly.',
     };
   }
-  return { ok: true, repo: parsed, remoteUrl };
+  return { ok: true, repo: parsed, remoteUrl: safeRemoteUrl };
 }
 
+const RESERVED_GRAPHQL_FIELDS = new Set(['query', 'operationName', 'variables', 'extensions']);
+const VALID_GRAPHQL_VAR_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
 /**
- * Verify a GraphQL document is strictly read-only:
- * - starts with `query ` (after stripping leading comments/whitespace)
- * - contains no top-level `mutation` or `subscription` operation.
+ * Verify a GraphQL document is strictly read-only using a single-pass GraphQL lexer:
+ * - handles `#` comments terminated by `\n` or `\r` (GraphQL LineTerminator)
+ * - handles block strings (`"""..."""`) and single-line strings (`"..."`) outside comments
+ * - requires the first top-level token to be `query`
+ * - refuses any top-level `mutation` or `subscription` operation.
  */
 export function assertReadOnlyGraphQL(query: string): { ok: true } | { ok: false; detail: string } {
-  // Strip GraphQL comments (# ... to EOL) and string literals before scanning top-level keywords.
-  const withoutStringsAndComments = query
-    .replace(/"""[\s\S]*?"""/g, '""')
-    .replace(/"(?:\\.|[^"\\])*"/g, '""')
-    .replace(/#[^\n]*/g, '');
+  const topLevelTokens: string[] = [];
+  let depth = 0;
+  let i = 0;
+  const n = query.length;
 
-  const trimmed = withoutStringsAndComments.trimStart();
-  if (!/^query(?:\s|$|[({])/.test(trimmed)) {
+  while (i < n) {
+    const ch = query[i]!;
+
+    // Whitespace & commas (ignored tokens in GraphQL)
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === ',' || ch === '\ufeff') {
+      i++;
+      continue;
+    }
+
+    // Comment: `#` through next `\n` or `\r`
+    if (ch === '#') {
+      i++;
+      while (i < n && query[i] !== '\n' && query[i] !== '\r') i++;
+      continue;
+    }
+
+    // Block string: """ ... """ (with \""" escape)
+    if (ch === '"' && query.startsWith('"""', i)) {
+      i += 3;
+      let closed = false;
+      while (i < n) {
+        if (query[i] === '\\' && query.startsWith('\\"""', i)) {
+          i += 4;
+          continue;
+        }
+        if (query.startsWith('"""', i)) {
+          i += 3;
+          closed = true;
+          break;
+        }
+        i++;
+      }
+      if (!closed) {
+        return { ok: false, detail: 'Unterminated GraphQL block string literal.' };
+      }
+      continue;
+    }
+
+    // Single-line string: "..."
+    if (ch === '"') {
+      i++;
+      let closed = false;
+      while (i < n) {
+        const c = query[i]!;
+        if (c === '\\') {
+          i += 2;
+          continue;
+        }
+        if (c === '"') {
+          i++;
+          closed = true;
+          break;
+        }
+        if (c === '\n' || c === '\r') break;
+        i++;
+      }
+      if (!closed) {
+        return { ok: false, detail: 'Unterminated GraphQL string literal.' };
+      }
+      continue;
+    }
+
+    if (ch === '{') {
+      depth++;
+      i++;
+      continue;
+    }
+    if (ch === '}') {
+      if (depth > 0) depth--;
+      i++;
+      continue;
+    }
+
+    // Name token
+    if (/[A-Za-z_]/.test(ch)) {
+      let end = i + 1;
+      while (end < n && /[A-Za-z0-9_]/.test(query[end]!)) end++;
+      const tok = query.slice(i, end);
+      if (depth === 0) {
+        topLevelTokens.push(tok);
+      }
+      i = end;
+      continue;
+    }
+
+    i++;
+  }
+
+  if (topLevelTokens.length === 0 || topLevelTokens[0] !== 'query') {
     return {
       ok: false,
       detail: 'GraphQL document must start with a read-only `query` operation.',
     };
   }
 
-  // Scan top-level (brace depth 0) tokens for `mutation` or `subscription`.
-  let depth = 0;
-  let token = '';
-  for (let i = 0; i < trimmed.length; i++) {
-    const ch = trimmed[i]!;
-    if (ch === '{') {
-      if (depth === 0 && (token === 'mutation' || token === 'subscription')) {
-        return { ok: false, detail: `Refusing non-read-only GraphQL operation "${token}".` };
-      }
-      token = '';
-      depth++;
-    } else if (ch === '}') {
-      token = '';
-      if (depth > 0) depth--;
-    } else if (depth === 0) {
-      if (/[A-Za-z_]/.test(ch) || (token !== '' && /[A-Za-z0-9_]/.test(ch))) {
-        token += ch;
-      } else {
-        if (token === 'mutation' || token === 'subscription') {
-          return { ok: false, detail: `Refusing non-read-only GraphQL operation "${token}".` };
-        }
-        token = '';
-      }
+  for (const tok of topLevelTokens) {
+    if (tok === 'mutation' || tok === 'subscription') {
+      return { ok: false, detail: `Refusing non-read-only GraphQL operation "${tok}".` };
     }
-  }
-  if (depth === 0 && (token === 'mutation' || token === 'subscription')) {
-    return { ok: false, detail: `Refusing non-read-only GraphQL operation "${token}".` };
   }
 
   return { ok: true };
 }
 
+export type GraphQLReadOptions = GhRunOptions & {
+  allowNotFoundErrors?: boolean;
+};
+
 /**
  * Execute a read-only GraphQL query via `gh api graphql`.
- * Asserts the query is read-only before spawning `gh`.
+ * Asserts the query is read-only and rejects reserved request fields before spawning `gh`.
  */
 export function runGraphQLRead<T>(
   runner: GhRunner,
   query: string,
   variables: Record<string, string | number | boolean | null | undefined> = {},
-  options?: GhRunOptions,
+  options?: GraphQLReadOptions,
 ): GraphQLReadResult<T> {
   const guard = assertReadOnlyGraphQL(query);
   if (!guard.ok) {
@@ -393,6 +472,14 @@ export function runGraphQLRead<T>(
   const args: string[] = ['api', 'graphql', '-f', `query=${query}`];
   for (const [key, value] of Object.entries(variables)) {
     if (value === undefined || value === null) continue;
+    if (RESERVED_GRAPHQL_FIELDS.has(key) || !VALID_GRAPHQL_VAR_RE.test(key)) {
+      return {
+        ok: false,
+        code: 'mutation_refused',
+        detail: `Refusing invalid or reserved GraphQL variable name "${key}".`,
+        fix: 'GraphQL variable names must be valid identifiers and cannot override reserved request fields (query, operationName, variables, extensions).',
+      };
+    }
     if (typeof value === 'number' || typeof value === 'boolean') {
       args.push('-F', `${key}=${String(value)}`);
     } else {
@@ -440,17 +527,31 @@ export function runGraphQLRead<T>(
     };
   }
 
-  const envelope = parsed as { data?: T; errors?: Array<{ message?: string }> };
+  const envelope = parsed as {
+    data?: T;
+    errors?: Array<{ type?: string; message?: string }>;
+  };
   if (Array.isArray(envelope.errors) && envelope.errors.length > 0) {
-    const messages = envelope.errors
-      .map((e) => (typeof e?.message === 'string' ? e.message : JSON.stringify(e)))
-      .join('; ');
-    return {
-      ok: false,
-      code: 'graphql_error',
-      detail: `GitHub GraphQL returned errors: ${messages}`,
-      fix: 'Check repository/project permissions (`read:project` scope) and verify the repository and project number.',
-    };
+    const onlyNotFound =
+      options?.allowNotFoundErrors === true &&
+      envelope.data !== undefined &&
+      envelope.data !== null &&
+      envelope.errors.every(
+        (e) =>
+          e?.type === 'NOT_FOUND' ||
+          (typeof e?.message === 'string' && /could not resolve to an issue/i.test(e.message)),
+      );
+    if (!onlyNotFound) {
+      const messages = envelope.errors
+        .map((e) => (typeof e?.message === 'string' ? e.message : JSON.stringify(e)))
+        .join('; ');
+      return {
+        ok: false,
+        code: 'graphql_error',
+        detail: `GitHub GraphQL returned errors: ${messages}`,
+        fix: 'Check repository/project permissions (`read:project` scope) and verify the repository and project number.',
+      };
+    }
   }
 
   if (envelope.data === undefined || envelope.data === null) {
@@ -526,7 +627,10 @@ const QUERY_PROJECT_ITEMS_PAGE = `query RoadmapGhProjectItems($projectId: ID!, $
         }
         nodes {
           id
-          fieldValues(first: 20) {
+          fieldValues(first: 50) {
+            pageInfo {
+              hasNextPage
+            }
             nodes {
               ... on ProjectV2ItemFieldSingleSelectValue {
                 optionId
@@ -550,12 +654,14 @@ const QUERY_PROJECT_ITEMS_PAGE = `query RoadmapGhProjectItems($projectId: ID!, $
               state
               url
               updatedAt
+              repository { nameWithOwner }
               author { login }
               blockedBy(first: 50) {
                 nodes {
                   id
                   number
                   state
+                  repository { nameWithOwner }
                 }
               }
             }
@@ -590,15 +696,22 @@ type RawIssueNode = {
   state: string;
   url?: string;
   updatedAt?: string;
+  repository?: { nameWithOwner?: string | null } | null;
   author?: { login?: string | null } | null;
   blockedBy?: {
-    nodes?: Array<{ id?: string; number?: number; state?: string } | null>;
+    nodes?: Array<{
+      id?: string;
+      number?: number;
+      state?: string;
+      repository?: { nameWithOwner?: string | null } | null;
+    } | null>;
   } | null;
 };
 
 type RawProjectItemNode = {
   id: string;
   fieldValues?: {
+    pageInfo?: { hasNextPage?: boolean };
     nodes?: Array<{
       optionId?: string;
       name?: string;
@@ -651,6 +764,7 @@ function normalizeProject(raw: RawProjectNode): RemoteProjectSummary {
 
 function normalizeIssue(
   raw: RawIssueNode,
+  repoSlug: string,
   projectMeta?: {
     projectItemId: string;
     groupOptionId: string | null;
@@ -660,9 +774,14 @@ function normalizeIssue(
     seqFieldCreator: string | null;
   },
 ): RemoteIssue {
+  const targetSlug = repoSlug.toLowerCase();
   const blockedBy: RemoteBlockedByRef[] = [];
   for (const b of raw.blockedBy?.nodes ?? []) {
     if (!b || typeof b.number !== 'number' || typeof b.id !== 'string') continue;
+    const bRepo = b.repository?.nameWithOwner;
+    if (typeof bRepo === 'string' && bRepo.trim() !== '' && bRepo.toLowerCase() !== targetSlug) {
+      continue;
+    }
     blockedBy.push({
       id: b.id,
       number: b.number,
@@ -701,12 +820,14 @@ function buildMappedIssuesQuery(issueNumbers: number[]): string {
       state
       url
       updatedAt
+      repository { nameWithOwner }
       author { login }
       blockedBy(first: 50) {
         nodes {
           id
           number
           state
+          repository { nameWithOwner }
         }
       }
     }`,
@@ -723,6 +844,7 @@ export type FetchRemotePlanStateParams = {
   name: string;
   projectNumber?: number;
   mappedIssueNumbers?: number[];
+  includeItems?: boolean;
 };
 
 /**
@@ -794,8 +916,11 @@ export function fetchRemotePlanState(
   const issuesByNumber = new Map<number, RemoteIssue>();
   let pagesFetched = 0;
   let truncatedPagination = false;
+  let truncatedFieldValues = false;
+  const includeItems = params.includeItems !== false;
+  const targetRepoSlugLower = repo.slug.toLowerCase();
 
-  if (selectedProject !== null) {
+  if (includeItems && selectedProject !== null) {
     type PageData = {
       node?: {
         items?: {
@@ -817,11 +942,25 @@ export function fetchRemotePlanState(
       pagesFetched++;
 
       const itemsConn = pageRes.data.node?.items;
-      for (const itemNode of itemsConn?.nodes ?? []) {
+      if (!pageRes.data.node || !itemsConn || !Array.isArray(itemsConn.nodes)) {
+        return {
+          ok: false,
+          code: 'invalid_graphql_response',
+          detail: `Project #${selectedProject.number} items query returned a null node or missing items connection.`,
+          fix: 'Verify project visibility and `read:project` scope via `gh auth status`.',
+        };
+      }
+
+      for (const itemNode of itemsConn.nodes) {
         if (!itemNode || !itemNode.content || typeof (itemNode.content as RawIssueNode).number !== 'number') {
           continue;
         }
         const issueRaw = itemNode.content as RawIssueNode;
+        const issueRepo = issueRaw.repository?.nameWithOwner;
+        if (typeof issueRepo === 'string' && issueRepo.trim() !== '' && issueRepo.toLowerCase() !== targetRepoSlugLower) {
+          continue;
+        }
+
         let groupOptionId: string | null = null;
         let groupOptionName: string | null = null;
         let seq: number | null = null;
@@ -850,7 +989,11 @@ export function fetchRemotePlanState(
           }
         }
 
-        const normalized = normalizeIssue(issueRaw, {
+        if (itemNode.fieldValues?.pageInfo?.hasNextPage === true && (groupOptionId === null || seq === null)) {
+          truncatedFieldValues = true;
+        }
+
+        const normalized = normalizeIssue(issueRaw, repo.slug, {
           projectItemId: itemNode.id,
           groupOptionId,
           groupOptionName,
@@ -861,10 +1004,10 @@ export function fetchRemotePlanState(
         issuesByNumber.set(normalized.number, normalized);
       }
 
-      const hasNext = Boolean(itemsConn?.pageInfo?.hasNextPage);
-      const nextCursor = itemsConn?.pageInfo?.endCursor ?? null;
-      if (!hasNext || !nextCursor) break;
-      if (pagesFetched >= MAX_PROJECT_PAGES) {
+      const hasNext = Boolean(itemsConn.pageInfo?.hasNextPage);
+      const nextCursor = itemsConn.pageInfo?.endCursor ?? null;
+      if (!hasNext) break;
+      if (!nextCursor || pagesFetched >= MAX_PROJECT_PAGES) {
         truncatedPagination = true;
         break;
       }
@@ -873,9 +1016,11 @@ export function fetchRemotePlanState(
   }
 
   // Fetch any mapped issues not already returned via Project items, in chunks of 50 aliases.
-  const missingNumbers = [...new Set(params.mappedIssueNumbers ?? [])]
-    .filter((n) => Number.isInteger(n) && n > 0 && !issuesByNumber.has(n))
-    .sort((a, b) => a - b);
+  const missingNumbers = includeItems
+    ? [...new Set(params.mappedIssueNumbers ?? [])]
+        .filter((n) => Number.isInteger(n) && n > 0 && !issuesByNumber.has(n))
+        .sort((a, b) => a - b)
+    : [];
 
   for (let offset = 0; offset < missingNumbers.length; offset += ISSUE_ALIAS_CHUNK_SIZE) {
     const chunk = missingNumbers.slice(offset, offset + ISSUE_ALIAS_CHUNK_SIZE);
@@ -887,7 +1032,7 @@ export function fetchRemotePlanState(
       runner,
       query,
       { owner: params.owner, name: params.name },
-      options,
+      { ...options, allowNotFoundErrors: true },
     );
     if (!chunkRes.ok) return chunkRes;
 
@@ -895,7 +1040,7 @@ export function fetchRemotePlanState(
     for (const rawIssue of Object.values(repoObj)) {
       if (!rawIssue || typeof rawIssue.number !== 'number') continue;
       if (!issuesByNumber.has(rawIssue.number)) {
-        issuesByNumber.set(rawIssue.number, normalizeIssue(rawIssue));
+        issuesByNumber.set(rawIssue.number, normalizeIssue(rawIssue, repo.slug));
       }
     }
   }
@@ -912,6 +1057,7 @@ export function fetchRemotePlanState(
       issues,
       pagesFetched,
       truncatedPagination,
+      truncatedFieldValues,
     },
   };
 }

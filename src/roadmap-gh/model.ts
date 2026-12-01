@@ -14,7 +14,7 @@ import {
   parseRoadmap,
   type ParsedRoadmap,
 } from '../audit/parsers/roadmap.ts';
-import type { SyncIdMap } from './config.ts';
+import { maskMarkdownCode, type SyncIdMap } from './config.ts';
 import type { ProjectSingleSelectOption, RemoteIssue, RemotePlanState } from './gh.ts';
 
 export const SNAPSHOT_SCHEMA = 'roadmap-gh-snapshot/v1' as const;
@@ -34,12 +34,16 @@ export function formatWorkItemMarker(id: string): string {
   return `<!-- roadmap-gh:id=${id} -->`;
 }
 
-/** Extract and validate `<!-- roadmap-gh:id=wi-<hex> -->` markers from an issue body. */
+/**
+ * Extract and validate `<!-- roadmap-gh:id=wi-<hex> -->` markers from an issue body,
+ * ignoring markers inside fenced code blocks and inline code spans.
+ */
 export function extractWorkItemMarker(body: string): ExtractedMarker {
   const valid: string[] = [];
   const malformed: string[] = [];
+  const maskedBody = maskMarkdownCode(body).join('\n');
 
-  for (const match of body.matchAll(HIDDEN_MARKER_RE)) {
+  for (const match of maskedBody.matchAll(HIDDEN_MARKER_RE)) {
     const raw = (match[1] ?? '').trim();
     if (isValidWorkItemId(raw)) {
       valid.push(raw);
@@ -149,7 +153,7 @@ export function filterPlanMembers(
   const rawLogins =
     explicitTrustedLogins && explicitTrustedLogins.length > 0
       ? explicitTrustedLogins
-      : idMap.trustedLogins && idMap.trustedLogins.length > 0
+      : idMap.trustedLogins !== undefined
         ? idMap.trustedLogins
         : remote.viewerLogin
           ? [remote.viewerLogin]
@@ -160,15 +164,15 @@ export function filterPlanMembers(
     return {
       ok: false,
       code: 'no_trusted_logins',
-      detail: 'No trusted GitHub logins could be resolved (none configured and viewer login unavailable).',
-      fix: 'Pass --trusted-login <login>, configure trustedLogins in .gstack/roadmap-gh-map.json, or authenticate with `gh auth login`.',
+      detail: 'No trusted GitHub logins could be resolved (empty allowlist or viewer login unavailable).',
+      fix: 'Pass --trusted-login <login>, configure non-empty trustedLogins in .gstack/roadmap-gh-map.json, or authenticate with `gh auth login`.',
     };
   }
   const trustedSet = new Set(normalizedLogins);
 
-  const issueToWorkItem = new Map<number, string>();
+  const issueToWorkItem = new Map<number, { workItemId: string; issueNodeId?: string }>();
   for (const [workItemId, entry] of Object.entries(idMap.items)) {
-    issueToWorkItem.set(entry.issueNumber, workItemId);
+    issueToWorkItem.set(entry.issueNumber, { workItemId, issueNodeId: entry.issueNodeId });
   }
 
   const excluded: ExcludedSummary = {
@@ -181,9 +185,9 @@ export function filterPlanMembers(
   const seenIssueNumbers = new Set<number>();
 
   for (const issue of remote.issues) {
-    seenIssueNumbers.add(issue.number);
-    const workItemId = issueToWorkItem.get(issue.number);
-    if (workItemId === undefined) {
+    const mapping = issueToWorkItem.get(issue.number);
+    if (mapping === undefined) {
+      seenIssueNumbers.add(issue.number);
       excluded.unmapped.push({
         issueNumber: issue.number,
         title: issue.title,
@@ -191,6 +195,14 @@ export function filterPlanMembers(
       });
       continue;
     }
+
+    if (mapping.issueNodeId !== undefined && issue.id !== mapping.issueNodeId) {
+      // Node ID mismatch: do not admit a different issue sharing this number.
+      continue;
+    }
+
+    seenIssueNumbers.add(issue.number);
+    const workItemId = mapping.workItemId;
 
     if (!issue.authorLogin || !trustedSet.has(issue.authorLogin.toLowerCase())) {
       excluded.untrustedAuthor.push({
@@ -215,8 +227,10 @@ export function filterPlanMembers(
   excluded.missingFromGitHub.sort((a, b) => a.workItemId.localeCompare(b.workItemId));
 
   const admittedByIssueNumber = new Map<number, string>();
+  const admittedByNodeId = new Map<string, string>();
   for (const { workItemId, issue } of admittedIssues) {
     admittedByIssueNumber.set(issue.number, workItemId);
+    admittedByNodeId.set(issue.id, workItemId);
   }
 
   const groupOptions = remote.selectedProject?.groupField?.options ?? [];
@@ -241,7 +255,7 @@ export function filterPlanMembers(
     const blockedByWorkItemIds = [
       ...new Set(
         issue.blockedBy
-          .map((b) => admittedByIssueNumber.get(b.number))
+          .map((b) => admittedByNodeId.get(b.id) ?? admittedByIssueNumber.get(b.number))
           .filter((id): id is string => id !== undefined),
       ),
     ].sort();
@@ -339,12 +353,17 @@ export type FilesPlan = {
 
 export type LoadFilesPlanResult =
   | { ok: true; plan: FilesPlan }
-  | { ok: false; code: 'missing_roadmap' | 'missing_work_item_id'; detail: string; fix: string };
+  | {
+      ok: false;
+      code: 'missing_roadmap' | 'roadmap_read_error' | 'roadmap_parse_error' | 'missing_work_item_id' | 'duplicate_work_item_id';
+      detail: string;
+      fix: string;
+    };
 
 /**
  * Load the files-mode ROADMAP (plus optional shipped/future archives) and project
  * active Groups, 1-based Seq within each Group, issue state, and resolved `blockedBy`
- * work-item IDs. Fails closed if any active Track lacks a valid `_id:`.
+ * work-item IDs. Fails closed on read/parse errors, missing active `_id:`, or duplicate IDs.
  */
 export function loadFilesPlan(repoRoot: string): LoadFilesPlanResult {
   const roadmapPath = findDoc(repoRoot, 'ROADMAP.md');
@@ -357,18 +376,36 @@ export function loadFilesPlan(repoRoot: string): LoadFilesPlanResult {
     };
   }
 
-  let parsed = parseRoadmap(readFileSync(roadmapPath, 'utf8'));
-
-  const shippedPath = findDoc(repoRoot, 'roadmap-shipped.md');
-  if (shippedPath !== null) {
-    const shippedParsed = parseRoadmap(readFileSync(shippedPath, 'utf8'));
-    parsed = mergeShippedArchive(parsed, shippedParsed);
+  let parsed: ReturnType<typeof parseRoadmap>;
+  try {
+    parsed = parseRoadmap(readFileSync(roadmapPath, 'utf8'));
+    const shippedPath = findDoc(repoRoot, 'roadmap-shipped.md');
+    if (shippedPath !== null) {
+      const shippedParsed = parseRoadmap(readFileSync(shippedPath, 'utf8'));
+      parsed = mergeShippedArchive(parsed, shippedParsed);
+    }
+    const futurePath = findDoc(repoRoot, 'roadmap-future.md');
+    if (futurePath !== null) {
+      const futureParsed = parseRoadmap(readFileSync(futurePath, 'utf8'));
+      parsed = mergeFutureArchive(parsed, futureParsed);
+    }
+  } catch (error) {
+    return {
+      ok: false,
+      code: 'roadmap_read_error',
+      detail: `Failed to read roadmap files under ${repoRoot}: ${error instanceof Error ? error.message : String(error)}`,
+      fix: 'Ensure ROADMAP.md and any roadmap archive files are readable UTF-8 text files.',
+    };
   }
 
-  const futurePath = findDoc(repoRoot, 'roadmap-future.md');
-  if (futurePath !== null) {
-    const futureParsed = parseRoadmap(readFileSync(futurePath, 'utf8'));
-    parsed = mergeFutureArchive(parsed, futureParsed);
+  if (parsed.errors && parsed.errors.length > 0) {
+    const first = parsed.errors[0]!;
+    return {
+      ok: false,
+      code: 'roadmap_parse_error',
+      detail: `ROADMAP parse error (${parsed.errors.length} error(s), first: ${first.message}).`,
+      fix: 'Run `bin/roadmap-audit` and fix ROADMAP.md structure errors before planning GitHub sync.',
+    };
   }
 
   return projectFilesPlan(roadmapPath, parsed.value);
@@ -421,9 +458,21 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
 
   const seqByGroup = new Map<string, number>();
   const items: FilesPlanItem[] = [];
+  const seenWorkItemIds = new Map<string, string>();
 
   for (const t of roadmap.tracks) {
     if (!t.workItemId || !isValidWorkItemId(t.workItemId)) continue;
+    const prevOwner = seenWorkItemIds.get(t.workItemId);
+    if (prevOwner !== undefined) {
+      return {
+        ok: false,
+        code: 'duplicate_work_item_id',
+        detail: `Duplicate work-item ID "${t.workItemId}" on Track ${prevOwner} and Track ${t.id}.`,
+        fix: 'Ensure every Track in ROADMAP.md and shipped archives has a unique _id: wi-<hex>_ line.',
+      };
+    }
+    seenWorkItemIds.set(t.workItemId, t.id);
+
     const isActive = t.state !== 'shipped';
     let seq: number | null = null;
     let groupLabel: string | null = null;
@@ -458,6 +507,22 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
       seq,
       state: isActive ? 'OPEN' : 'CLOSED',
       blockedBy: [...blockedByResolved].sort(),
+    });
+  }
+
+  for (const legacy of roadmap.legacyShippedTracks ?? []) {
+    if (!legacy.workItemId || !isValidWorkItemId(legacy.workItemId)) continue;
+    if (seenWorkItemIds.has(legacy.workItemId)) continue;
+    seenWorkItemIds.set(legacy.workItemId, legacy.label);
+    items.push({
+      workItemId: legacy.workItemId,
+      trackId: legacy.label,
+      title: `Track ${legacy.label}`,
+      groupNum: '0',
+      groupLabel: null,
+      seq: null,
+      state: 'CLOSED',
+      blockedBy: [],
     });
   }
 
@@ -496,6 +561,25 @@ function indexToTrackSuffix(index: number): string {
   const base = letters[index % 26]!;
   const cycle = Math.floor(index / 26);
   return cycle === 0 ? base : `${base}.${cycle}`;
+}
+
+function allocateTrackId(
+  groupNum: string,
+  parsedTrackId: string | null,
+  startIdx: number,
+  usedTrackIds: Set<string>,
+): string {
+  if (parsedTrackId !== null && !usedTrackIds.has(parsedTrackId)) {
+    usedTrackIds.add(parsedTrackId);
+    return parsedTrackId;
+  }
+  let candidateIdx = startIdx;
+  let trackId = `${groupNum}${indexToTrackSuffix(candidateIdx++)}`;
+  while (usedTrackIds.has(trackId)) {
+    trackId = `${groupNum}${indexToTrackSuffix(candidateIdx++)}`;
+  }
+  usedTrackIds.add(trackId);
+  return trackId;
 }
 
 /**
@@ -570,13 +654,7 @@ export function renderStagedRoadmap(snapshot: RemotePlanSnapshot): string {
 
     sortedMembers.forEach((member, idx) => {
       const { trackId: parsedTrackId, cleanTitle } = stripTrackHeadingPrefix(member.title);
-      let trackId = parsedTrackId && !usedTrackIds.has(parsedTrackId)
-        ? parsedTrackId
-        : `${groupNum}${indexToTrackSuffix(idx)}`;
-      while (usedTrackIds.has(trackId)) {
-        trackId = `${groupNum}${indexToTrackSuffix(idx + usedTrackIds.size)}`;
-      }
-      usedTrackIds.add(trackId);
+      const trackId = allocateTrackId(groupNum, parsedTrackId, idx, usedTrackIds);
 
       lines.push(`#### Track ${trackId}: ${cleanTitle}`);
       lines.push(`_id: ${member.workItemId}_`);
@@ -594,10 +672,7 @@ export function renderStagedRoadmap(snapshot: RemotePlanSnapshot): string {
     lines.push(`### Group ${shippedGroupNum}: Closed on GitHub`, '');
     closedMembers.forEach((member, idx) => {
       const { trackId: parsedTrackId, cleanTitle } = stripTrackHeadingPrefix(member.title);
-      const trackId = parsedTrackId && !usedTrackIds.has(parsedTrackId)
-        ? parsedTrackId
-        : `${shippedGroupNum}${indexToTrackSuffix(idx)}`;
-      usedTrackIds.add(trackId);
+      const trackId = allocateTrackId(String(shippedGroupNum), parsedTrackId, idx, usedTrackIds);
       lines.push(`#### Track ${trackId}: ${cleanTitle} ✓ Shipped`);
       lines.push(`_id: ${member.workItemId}_`);
       lines.push('');
@@ -618,12 +693,27 @@ export function writeStagingFiles(
   stagingDir: string,
   snapshot: RemotePlanSnapshot,
 ): WriteStagingResult {
+  // Render both payloads completely before touching the filesystem.
+  const snapshotContent = `${JSON.stringify(snapshot, null, 2)}\n`;
+  const roadmapContent = renderStagedRoadmap(snapshot);
+
   mkdirSync(stagingDir, { recursive: true });
   const snapshotPath = join(stagingDir, 'snapshot.json');
   const roadmapPath = join(stagingDir, 'ROADMAP.md');
+  const suffix = randomBytes(6).toString('hex');
+  const snapshotTmp = `${snapshotPath}.tmp.${suffix}`;
+  const roadmapTmp = `${roadmapPath}.tmp.${suffix}`;
 
-  atomicWriteFile(snapshotPath, `${JSON.stringify(snapshot, null, 2)}\n`);
-  atomicWriteFile(roadmapPath, renderStagedRoadmap(snapshot));
+  try {
+    writeFileSync(snapshotTmp, snapshotContent, 'utf8');
+    writeFileSync(roadmapTmp, roadmapContent, 'utf8');
+    renameSync(snapshotTmp, snapshotPath);
+    renameSync(roadmapTmp, roadmapPath);
+  } catch (error) {
+    rmSync(snapshotTmp, { force: true });
+    rmSync(roadmapTmp, { force: true });
+    throw error;
+  }
 
   return { stagingDir, snapshotPath, roadmapPath };
 }
@@ -754,10 +844,20 @@ function computeGroupFieldOptionsDiff(
     planned.push({ id: null, name: g.label, action: 'add' });
   }
 
-  // Check whether the ordered sequence of options changed (add, rename, or reorder of matched options).
+  // Preserve unmatched existing non-roadmap single-select options so downstream
+  // apply updates never delete unrelated board options.
+  for (const opt of existingOptions) {
+    if (!usedIds.has(opt.id)) {
+      usedIds.add(opt.id);
+      planned.push({ id: opt.id, name: opt.name, action: 'keep' });
+    }
+  }
+
+  // Check whether the ordered sequence of desired roadmap options changed.
   const hasAddOrRename = planned.some((p) => p.action !== 'keep');
   const existingOrder = existingOptions.map((o) => o.id);
-  const matchedOrder = planned.map((p) => p.id).filter((id): id is string => id !== null);
+  const desiredCount = desiredGroups.length;
+  const matchedOrder = planned.slice(0, desiredCount).map((p) => p.id).filter((id): id is string => id !== null);
   let reordered = false;
   let lastIdx = -1;
   for (const id of matchedOrder) {
@@ -787,10 +887,20 @@ export function computePlanDiff(
   snapshot: RemotePlanSnapshot,
 ): PlanDiff {
   const groupFieldOptions = computeGroupFieldOptionsDiff(filesPlan.groups, snapshot.groupOptions);
+  const plannedOptionIdByLabel = new Map<string, string>();
+  for (const opt of groupFieldOptions.options) {
+    if (opt.id !== null) {
+      plannedOptionIdByLabel.set(opt.name, opt.id);
+    }
+  }
+
   const memberById = new Map<string, PlanMember>();
   for (const m of snapshot.members) {
     memberById.set(m.workItemId, m);
   }
+  const excludedMappedIds = new Set<string>(
+    snapshot.excluded.untrustedAuthor.map((e) => e.workItemId),
+  );
 
   const issuesCreate: PlanDiff['operations']['issuesCreate'] = [];
   const issuesUpdate: PlanDiff['operations']['issuesUpdate'] = [];
@@ -805,18 +915,36 @@ export function computePlanDiff(
     const remote = memberById.get(item.workItemId);
 
     if (item.state === 'CLOSED') {
-      if (remote && remote.state !== 'CLOSED') {
-        issuesClose.push({
-          workItemId: item.workItemId,
-          issueNumber: remote.issueNumber,
-          title: item.title,
-        });
+      if (remote) {
+        if (remote.state !== 'CLOSED') {
+          issuesClose.push({
+            workItemId: item.workItemId,
+            issueNumber: remote.issueNumber,
+            title: item.title,
+          });
+        }
+        if (!remote.markerValid) {
+          issuesUpdate.push({
+            workItemId: item.workItemId,
+            issueNumber: remote.issueNumber,
+            titleChanged: false,
+            markerFixNeeded: true,
+            currentTitle: remote.title,
+            desiredTitle: remote.title,
+            desiredMarker: formatWorkItemMarker(item.workItemId),
+          });
+        }
       }
       continue;
     }
 
     // Active (OPEN) Track
     if (!remote) {
+      // Do not propose creating a duplicate issue if this workItemId is already
+      // mapped to an existing issue that was excluded by trust policy.
+      if (excludedMappedIds.has(item.workItemId)) {
+        continue;
+      }
       issuesCreate.push({
         workItemId: item.workItemId,
         trackId: item.trackId,
@@ -858,7 +986,11 @@ export function computePlanDiff(
       });
     }
 
-    const groupChanged = remote.groupOptionName !== item.groupLabel;
+    const plannedGroupOptionId = item.groupLabel !== null ? plannedOptionIdByLabel.get(item.groupLabel) ?? null : null;
+    const groupChanged =
+      plannedGroupOptionId !== null && remote.groupOptionId !== null
+        ? remote.groupOptionId !== plannedGroupOptionId
+        : remote.groupOptionName !== item.groupLabel;
     const seqChanged = remote.seq !== item.seq;
     if (groupChanged || seqChanged) {
       fieldUpdates.push({

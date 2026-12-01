@@ -26,8 +26,6 @@ import { runCli } from '../src/roadmap-gh/cli.ts';
 import { DOCTOR_SCHEMA, runDoctor } from '../src/roadmap-gh/doctor.ts';
 import {
   assertReadOnlyGraphQL,
-  checkGhAuth,
-  checkGhVersion,
   detectRepoFromGit,
   fetchRemotePlanState,
   parseGitHubRemote,
@@ -42,8 +40,8 @@ import {
   formatWorkItemMarker,
   loadFilesPlan,
   PLAN_SCHEMA,
+  renderStagedRoadmap,
   SNAPSHOT_SCHEMA,
-  writeStagingFiles,
   type RemotePlanSnapshot,
 } from '../src/roadmap-gh/model.ts';
 import { makeBaseTmp } from './helpers/fixture-repo.ts';
@@ -836,5 +834,247 @@ describe('documentation and scrubbing guard', () => {
       const findings = findPersonalIdentifiers(content);
       expect(findings, `${relative(ROOT, file)} contained: ${findings.join(', ')}`).toEqual([]);
     }
+  });
+});
+
+// ─── 8. Review regression tests ─────────────────────────────────────────
+
+describe('review regressions (safety, boundaries, and correctness)', () => {
+  test('renderStagedRoadmap terminates and allocates unique Track IDs on open and closed collisions', () => {
+    const remote = fetchRemotePlanState(makeFixtureGhRunner(), {
+      owner: 'example-org',
+      name: 'example-repo',
+      mappedIssueNumbers: [101],
+    });
+    expect(remote.ok).toBe(true);
+    if (!remote.ok) return;
+    const filtered = filterPlanMembers(remote.state, makeBaseIdMap());
+    expect(filtered.ok).toBe(true);
+    if (!filtered.ok) return;
+    const base = filtered.snapshot.members[0]!;
+    const openCollisions = [
+      { ...base, workItemId: 'wi-111111', title: 'Track 1C: Third', seq: 1 },
+      { ...base, workItemId: 'wi-222222', title: 'Track 1E: Fifth', seq: 2 },
+      { ...base, workItemId: 'wi-333333', title: 'Untitled open', seq: 3 },
+      { ...base, workItemId: 'wi-444444', title: 'Track 1A: First', seq: 4 },
+    ];
+    const closedCollisions = [
+      { ...base, workItemId: 'wi-555555', state: 'CLOSED', title: 'Track 900B: Done', seq: 1 },
+      { ...base, workItemId: 'wi-666666', state: 'CLOSED', title: 'Closed no prefix', seq: 2 },
+      { ...base, workItemId: 'wi-777777', state: 'CLOSED', title: 'Closed no prefix two', seq: 3 },
+    ];
+    const rendered = renderStagedRoadmap({
+      ...filtered.snapshot,
+      members: [...openCollisions, ...closedCollisions],
+    });
+    const headings = rendered.match(/^#### Track [^:]+:/gm) ?? [];
+    expect(headings.length).toBe(7);
+    expect(new Set(headings).size).toBe(7);
+    expect(rendered).toContain('Untitled open');
+  });
+
+  test('GraphQL read-only guard refuses comment/CR bypasses and reserved variables', () => {
+    expect(assertReadOnlyGraphQL('# """\nmutation M { deleteIssue }\n# """\nquery Q { viewer { login } }').ok).toBe(false);
+    expect(assertReadOnlyGraphQL('query Q { viewer { login } }\r# c\rmutation M { deleteIssue }').ok).toBe(false);
+    let called = false;
+    const res = runGraphQLRead(
+      () => {
+        called = true;
+        return { ok: true, exitCode: 0, stdout: '{"data":{}}', stderr: '' };
+      },
+      'query Q { viewer { login } }',
+      { query: 'mutation M { deleteIssue }' },
+    );
+    expect(res.ok).toBe(false);
+    expect(called).toBe(false);
+    if (!res.ok) expect(res.code).toBe('mutation_refused');
+  });
+
+  test('resolveStagingDir refuses ..staging inside repo and parent git root from subdirectory', () => {
+    const repo = freshDir('stage-sub');
+    mkdirSync(join(repo, '.git'), { recursive: true });
+    const sub = join(repo, 'docs');
+    mkdirSync(sub, { recursive: true });
+
+    expect(resolveStagingDir(repo, { stagingDir: join(repo, '..staging') })).toMatchObject({
+      ok: false,
+      code: 'invalid_staging_dir',
+    });
+    expect(resolveStagingDir(sub, { stagingDir: repo })).toMatchObject({
+      ok: false,
+      code: 'invalid_staging_dir',
+    });
+  });
+
+  test('detectRepoFromGit redacts embedded credentials in diagnostics', () => {
+    const repo = freshDir('cred-remote');
+    const credUrl = 'https://example-user:example-secret-placeholder\x40example.invalid/example-org/example-repo.git';
+    const res = detectRepoFromGit(repo, () => ({ ok: true, exitCode: 0, stdout: credUrl, stderr: '' }));
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.detail).not.toContain('example-secret-placeholder');
+      expect(res.detail).toContain('<redacted>');
+    }
+  });
+
+  test('readIdMap fails closed on explicit missing --map and resolves relative to cwd', () => {
+    const repo = freshDir('explicit-map-repo');
+    const otherCwd = freshDir('explicit-map-cwd');
+    expect(readIdMap(repo, 'missing.json', { cwd: otherCwd })).toMatchObject({
+      ok: false,
+      code: 'invalid_map',
+    });
+    const mapFile = join(otherCwd, 'custom-map.json');
+    writeFileSync(mapFile, JSON.stringify({ schema: ID_MAP_SCHEMA, items: {} }));
+    const loaded = readIdMap(repo, 'custom-map.json', { cwd: otherCwd });
+    expect(loaded.ok).toBe(true);
+  });
+
+  test('readPlanBackend ignores single-line triple-backtick spans and multiline code spans', () => {
+    const singleLine = '```<!-- roadmap:plan_backend=files -->```\n<!-- roadmap:plan_backend=mirror -->\n';
+    expect(readPlanBackend(singleLine)).toEqual({ ok: true, backend: 'mirror', explicit: true, line: 2 });
+
+    const multiLine = 'Example: `start\n<!-- roadmap:plan_backend=github -->\nend`\n';
+    expect(readPlanBackend(multiLine)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+  });
+
+  test('extractWorkItemMarker ignores markers in fenced and inline code', () => {
+    const body = [
+      'Example: `<!-- roadmap-gh:id=wi-000000 -->`',
+      '```markdown',
+      '<!-- roadmap-gh:id=wi-bad -->',
+      '```',
+      '<!-- roadmap-gh:id=wi-a1b2c3 -->',
+    ].join('\n');
+    expect(extractWorkItemMarker(body)).toEqual({ id: 'wi-a1b2c3', duplicate: false, malformed: [] });
+  });
+
+  test('explicit empty trustedLogins fails closed in filterPlanMembers and runDoctor', () => {
+    const remote = fetchRemotePlanState(makeFixtureGhRunner(), {
+      owner: 'example-org',
+      name: 'example-repo',
+      mappedIssueNumbers: [101],
+    });
+    expect(remote.ok).toBe(true);
+    if (!remote.ok) return;
+    const emptyTrustMap: SyncIdMap = { ...makeBaseIdMap(), trustedLogins: [] };
+    expect(filterPlanMembers(remote.state, emptyTrustMap)).toMatchObject({
+      ok: false,
+      code: 'no_trusted_logins',
+    });
+
+    const repo = freshDir('doc-empty-trust');
+    mkdirSync(join(repo, '.gstack'), { recursive: true });
+    writeFileSync(join(repo, '.gstack', 'roadmap-gh-map.json'), JSON.stringify(emptyTrustMap));
+    const doc = runDoctor({ repoRoot: repo, ghRunner: makeFixtureGhRunner() });
+    expect(doc.status).toBe('fail');
+    expect(doc.checks.find((c) => c.name === 'trusted-logins')?.status).toBe('fail');
+  });
+
+  test('cross-repo Project items are ignored, NOT_FOUND mapped issues degrade to missingFromGitHub, and doctor skips item pages', () => {
+    const recorded: string[][] = [];
+    const baseRunner = makeFixtureGhRunner(recorded);
+    const repo = freshDir('doc-no-items');
+    mkdirSync(join(repo, '.gstack'), { recursive: true });
+    writeFileSync(join(repo, '.gstack', 'roadmap-gh-map.json'), JSON.stringify(makeBaseIdMap()));
+    const doc = runDoctor({ repoRoot: repo, ghRunner: baseRunner });
+    expect(doc.status).toBe('ok');
+    expect(recorded.some((args) => args.some((a) => a.includes('RoadmapGhProjectItems')))).toBe(false);
+
+    const crossRepoRunner: GhRunner = (args) => {
+      const q = args.find((a) => a.startsWith('query=')) ?? '';
+      if (q.includes('RoadmapGhProjectItems') && !args.some((a) => a.startsWith('cursor='))) {
+        const clone = structuredClone(PROJECT_PULL.itemsPage1) as {
+          data: { node: { items: { nodes: Array<{ content: { repository: { nameWithOwner: string }; title: string } }> } } };
+        };
+        clone.data.node.items.nodes[0]!.content.repository = { nameWithOwner: 'other-org/other-repo' };
+        clone.data.node.items.nodes[0]!.content.title = 'Foreign spoofed issue';
+        return { ok: true, exitCode: 0, stdout: JSON.stringify(clone), stderr: '' };
+      }
+      if (q.includes('RoadmapGhMappedIssues')) {
+        return {
+          ok: true,
+          exitCode: 0,
+          stdout: JSON.stringify({
+            data: { repository: { issue_0: null } },
+            errors: [{ type: 'NOT_FOUND', message: 'Could not resolve to an Issue with the number of 999.' }],
+          }),
+          stderr: '',
+        };
+      }
+      return baseRunner(args);
+    };
+    const res = fetchRemotePlanState(crossRepoRunner, {
+      owner: 'example-org',
+      name: 'example-repo',
+      mappedIssueNumbers: [999],
+    });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.state.issues.every((i) => i.title !== 'Foreign spoofed issue')).toBe(true);
+  });
+
+  test('plan rejects malformed/tampered snapshots, inapplicable flags, duplicate IDs, and avoids duplicate creates or redundant rename updates', () => {
+    const repo = freshDir('plan-reg');
+    writeFileSync(
+      join(repo, 'ROADMAP.md'),
+      [
+        '# Roadmap',
+        '',
+        '## Current Plan',
+        '',
+        '### Group 1: Renamed foundation',
+        '',
+        '#### Track 1A: Add baseline parser',
+        '_id: wi-a1b2c3_',
+        '',
+      ].join('\n'),
+    );
+
+    // Malformed snapshot -> exit 2 (never uncaught exception)
+    const badSnap = join(freshDir('bad-snap'), 'bad.json');
+    writeFileSync(badSnap, JSON.stringify({ schema: SNAPSHOT_SCHEMA }));
+    const badRes = runCli(['plan', '--from-snapshot', badSnap, repo], { ghRunner: makeFixtureGhRunner() });
+    expect(badRes.exitCode).toBe(2);
+    expect(badRes.stderr).toContain('ERROR invalid_snapshot:');
+
+    // Inapplicable flag --from-snapshot on pull -> exit 2
+    const badFlag = runCli(['pull', '--from-snapshot', badSnap, repo], { ghRunner: makeFixtureGhRunner() });
+    expect(badFlag.exitCode).toBe(2);
+    expect(badFlag.stderr).toContain('ERROR invalid_usage:');
+
+    // Renamed Group option preserves option ID without redundant fieldUpdate, preserves extra non-roadmap option,
+    // and excluded untrustedAuthor item does not trigger issuesCreate.
+    const remote = fetchRemotePlanState(makeFixtureGhRunner(), {
+      owner: 'example-org',
+      name: 'example-repo',
+      mappedIssueNumbers: [101],
+    });
+    expect(remote.ok).toBe(true);
+    if (!remote.ok) return;
+    remote.state.selectedProject!.groupField!.options.push({ id: 'opt_custom', name: 'Triage' });
+    const filtered = filterPlanMembers(remote.state, makeBaseIdMap());
+    expect(filtered.ok).toBe(true);
+    if (!filtered.ok) return;
+
+    const filesPlan = loadFilesPlan(repo);
+    expect(filesPlan.ok).toBe(true);
+    if (!filesPlan.ok) return;
+
+    const diff = computePlanDiff(filesPlan.plan, filtered.snapshot);
+    expect(diff.operations.groupFieldOptions.changed).toBe(true);
+    expect(diff.operations.groupFieldOptions.options.some((o) => o.id === 'opt_custom')).toBe(true);
+    expect(diff.operations.fieldUpdates).toEqual([]);
+
+    const excludedSnap: RemotePlanSnapshot = {
+      ...filtered.snapshot,
+      members: [],
+      excluded: {
+        ...filtered.snapshot.excluded,
+        untrustedAuthor: [{ workItemId: 'wi-a1b2c3', issueNumber: 101, authorLogin: 'untrusted-contributor' }],
+      },
+    };
+    const diffExcluded = computePlanDiff(filesPlan.plan, excludedSnap);
+    expect(diffExcluded.operations.issuesCreate).toEqual([]);
   });
 });

@@ -50,7 +50,7 @@ Validation rules:
 - `repo` (optional) must match `owner/repo`.
 - `projectNumber` (optional) must be a positive integer.
 - `trustedLogins` (optional) must be non-empty ASCII GitHub login strings (without a leading symbol).
-- An absent map file is treated as an empty map (`items: {}`). Malformed JSON or schema violations fail closed with `invalid_map`.
+- An absent default map file is treated as an empty map (`items: {}`). An explicit `--map <path>` that does not exist, malformed JSON, or schema violations fail closed with `invalid_map`.
 
 ## Plan membership and hidden markers
 

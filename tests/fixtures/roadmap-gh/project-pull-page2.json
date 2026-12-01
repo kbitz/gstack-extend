@@ -32,10 +32,11 @@
               "state": "OPEN",
               "url": "https://github.com/example-org/example-repo/issues/102",
               "updatedAt": "2026-01-15T12:10:00Z",
+              "repository": { "nameWithOwner": "example-org/example-repo" },
               "author": { "login": "example-maintainer" },
               "blockedBy": {
                 "nodes": [
-                  { "id": "I_kwDOExample01", "number": 101, "state": "OPEN" }
+                  { "id": "I_kwDOExample01", "number": 101, "state": "OPEN", "repository": { "nameWithOwner": "example-org/example-repo" } }
                 ]
               }
             }
@@ -65,6 +66,7 @@
               "state": "OPEN",
               "url": "https://github.com/example-org/example-repo/issues/103",
               "updatedAt": "2026-01-15T12:15:00Z",
+              "repository": { "nameWithOwner": "example-org/example-repo" },
               "author": { "login": "untrusted-contributor" },
               "blockedBy": { "nodes": [] }
             }

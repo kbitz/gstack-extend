@@ -9,6 +9,7 @@
         "state": "OPEN",
         "url": "https://github.com/example-org/example-repo/issues/104",
         "updatedAt": "2026-01-15T12:20:00Z",
+        "repository": { "nameWithOwner": "example-org/example-repo" },
         "author": { "login": "example-maintainer" },
         "blockedBy": { "nodes": [] }
       }

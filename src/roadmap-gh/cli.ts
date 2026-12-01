@@ -29,6 +29,7 @@ import {
 } from './gh.ts';
 import {
   computePlanDiff,
+  computeSnapshotFingerprint,
   filterPlanMembers,
   loadFilesPlan,
   PLAN_SCHEMA,
@@ -217,6 +218,33 @@ function parseCliArgs(argv: string[], cwd: string): ParseArgsResult {
     };
   }
 
+  if (fromSnapshot !== undefined && subcommand !== 'plan') {
+    return {
+      ok: false,
+      code: 'invalid_usage',
+      detail: `Flag --from-snapshot is only valid with the \`plan\` subcommand (not \`${subcommand}\`).`,
+      fix: 'Remove --from-snapshot or use `roadmap-gh plan --from-snapshot <path>`.',
+    };
+  }
+
+  if (stagingDir !== undefined && subcommand !== 'pull') {
+    return {
+      ok: false,
+      code: 'invalid_usage',
+      detail: `Flag --staging-dir is only valid with the \`pull\` subcommand (not \`${subcommand}\`).`,
+      fix: 'Remove --staging-dir or use `roadmap-gh pull --staging-dir <path>`.',
+    };
+  }
+
+  if (fromSnapshot !== undefined && mapPath !== undefined) {
+    return {
+      ok: false,
+      code: 'invalid_usage',
+      detail: 'Flag --map cannot be combined with --from-snapshot.',
+      fix: 'Omit --map when replaying a saved snapshot, or omit --from-snapshot to fetch live with --map.',
+    };
+  }
+
   return {
     ok: true,
     args: {
@@ -287,7 +315,14 @@ function formatPlanText(diff: PlanDiff): string {
   return `${lines.join('\n')}\n`;
 }
 
-function loadSnapshotFromFile(path: string): { ok: true; snapshot: RemotePlanSnapshot } | { ok: false; code: string; detail: string; fix: string } {
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function loadSnapshotFromFile(
+  path: string,
+  expected?: { repoSlug?: string; projectNumber?: number; trustedLogins?: string[] },
+): { ok: true; snapshot: RemotePlanSnapshot } | { ok: false; code: string; detail: string; fix: string } {
   let raw: string;
   try {
     raw = readFileSync(path, 'utf8');
@@ -310,20 +345,69 @@ function loadSnapshotFromFile(path: string): { ok: true; snapshot: RemotePlanSna
       fix: 'Regenerate the snapshot with `roadmap-gh pull`.',
     };
   }
-  if (
-    parsed === null ||
-    typeof parsed !== 'object' ||
-    Array.isArray(parsed) ||
-    (parsed as { schema?: unknown }).schema !== SNAPSHOT_SCHEMA
-  ) {
-    return {
-      ok: false,
-      code: 'invalid_snapshot',
-      detail: `Snapshot ${path} does not have schema "${SNAPSHOT_SCHEMA}".`,
-      fix: 'Regenerate the snapshot with `roadmap-gh pull`.',
-    };
+
+  const invalid = (detail: string) => ({
+    ok: false as const,
+    code: 'invalid_snapshot',
+    detail: `Snapshot ${path}: ${detail}`,
+    fix: 'Regenerate the snapshot with `roadmap-gh pull`.',
+  });
+
+  if (!isRecord(parsed) || parsed.schema !== SNAPSHOT_SCHEMA) {
+    return invalid(`does not have schema "${SNAPSHOT_SCHEMA}".`);
   }
-  return { ok: true, snapshot: parsed as RemotePlanSnapshot };
+  if (typeof parsed.repo !== 'string' || parsed.repo.trim() === '') {
+    return invalid('missing or invalid `repo` string.');
+  }
+  if (parsed.project !== null && (!isRecord(parsed.project) || typeof parsed.project.id !== 'string' || typeof parsed.project.number !== 'number')) {
+    return invalid('invalid `project` metadata.');
+  }
+  if (!Array.isArray(parsed.trustedLogins) || !parsed.trustedLogins.every((l) => typeof l === 'string')) {
+    return invalid('missing or invalid `trustedLogins` array.');
+  }
+  if (!Array.isArray(parsed.groupOptions)) {
+    return invalid('missing or invalid `groupOptions` array.');
+  }
+  if (!Array.isArray(parsed.members)) {
+    return invalid('missing or invalid `members` array.');
+  }
+  if (
+    !isRecord(parsed.excluded) ||
+    !Array.isArray(parsed.excluded.unmapped) ||
+    !Array.isArray(parsed.excluded.untrustedAuthor) ||
+    !Array.isArray(parsed.excluded.missingFromGitHub)
+  ) {
+    return invalid('missing or invalid `excluded` summary.');
+  }
+  if (!Array.isArray(parsed.markerMismatches)) {
+    return invalid('missing or invalid `markerMismatches` array.');
+  }
+  if (typeof parsed.fingerprint !== 'string' || !/^[0-9a-f]{64}$/.test(parsed.fingerprint)) {
+    return invalid('missing or invalid SHA-256 `fingerprint`.');
+  }
+
+  const snapshot = parsed as unknown as RemotePlanSnapshot;
+  const { fingerprint: recordedFingerprint, ...payloadWithoutFingerprint } = snapshot;
+  const expectedFingerprint = computeSnapshotFingerprint(payloadWithoutFingerprint);
+  if (recordedFingerprint !== expectedFingerprint) {
+    return invalid(`fingerprint mismatch (recorded ${recordedFingerprint}, computed ${expectedFingerprint}).`);
+  }
+
+  if (expected?.repoSlug && snapshot.repo.toLowerCase() !== expected.repoSlug.toLowerCase()) {
+    return invalid(`snapshot repo "${snapshot.repo}" does not match requested --repo "${expected.repoSlug}".`);
+  }
+  if (expected?.projectNumber !== undefined && snapshot.project?.number !== expected.projectNumber) {
+    return invalid(`snapshot project #${snapshot.project?.number ?? 'none'} does not match requested --project ${expected.projectNumber}.`);
+  }
+  if (expected?.trustedLogins && expected.trustedLogins.length > 0) {
+    const reqSorted = [...new Set(expected.trustedLogins.map((l) => l.trim().toLowerCase()))].sort();
+    const snapSorted = [...new Set(snapshot.trustedLogins.map((l) => l.trim().toLowerCase()))].sort();
+    if (reqSorted.length !== snapSorted.length || reqSorted.some((l, i) => l !== snapSorted[i])) {
+      return invalid(`snapshot trustedLogins [${snapSorted.join(', ')}] do not match requested --trusted-login [${reqSorted.join(', ')}].`);
+    }
+  }
+
+  return { ok: true, snapshot };
 }
 
 export type CliDeps = {
@@ -358,6 +442,7 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
   if (args.subcommand === 'doctor') {
     const report = runDoctor({
       repoRoot: args.repoRoot,
+      cwd,
       repoSlug: args.repoSlug,
       projectNumber: args.projectNumber,
       mapPath: args.mapPath,
@@ -376,7 +461,7 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
   }
 
   const fetchSnapshotLive = (): { ok: true; snapshot: RemotePlanSnapshot } | { ok: false; code: string; detail: string; fix: string } => {
-    const idMapRes = readIdMap(args.repoRoot, args.mapPath);
+    const idMapRes = readIdMap(args.repoRoot, args.mapPath, { cwd });
     if (!idMapRes.ok) {
       return { ok: false, code: idMapRes.code, detail: idMapRes.detail, fix: idMapRes.fix };
     }
@@ -410,12 +495,44 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
       return { ok: false, code: remoteRes.code, detail: remoteRes.detail, fix: remoteRes.fix };
     }
 
-    if (remoteRes.state.selectedProject === null && remoteRes.state.projects.length > 1) {
+    if (remoteRes.state.selectedProject === null) {
+      if (remoteRes.state.projects.length === 0) {
+        return {
+          ok: false,
+          code: 'project_not_found',
+          detail: `No GitHub Project v2 linked to ${repoRef.slug}.`,
+          fix: 'Link one GitHub Project v2 to the repository or pass --project <number>.',
+        };
+      }
       return {
         ok: false,
         code: 'ambiguous_project',
         detail: `Found ${remoteRes.state.projects.length} GitHub Projects linked to ${repoRef.slug}; cannot select one automatically.`,
         fix: 'Pass --project <number> or set projectNumber in .gstack/roadmap-gh-map.json.',
+      };
+    }
+
+    const missingFields: string[] = [];
+    if (remoteRes.state.selectedProject.groupField === null) missingFields.push('Group (SINGLE_SELECT)');
+    if (remoteRes.state.selectedProject.seqField === null) missingFields.push('Seq (NUMBER)');
+    if (missingFields.length > 0) {
+      return {
+        ok: false,
+        code: 'missing_project_fields',
+        detail: `Project #${remoteRes.state.selectedProject.number} is missing required field(s): ${missingFields.join(', ')}.`,
+        fix: 'Create a single-select `Group` field and a numeric `Seq` field on the Project.',
+      };
+    }
+
+    if (remoteRes.state.truncatedPagination || remoteRes.state.truncatedFieldValues) {
+      const reason = remoteRes.state.truncatedPagination
+        ? `Project #${remoteRes.state.selectedProject.number} items exceeded the 50-page read limit or returned an incomplete pagination cursor`
+        : `Project #${remoteRes.state.selectedProject.number} item fieldValues exceeded the per-item page limit without returning Group/Seq`;
+      return {
+        ok: false,
+        code: 'incomplete_project_read',
+        detail: `Incomplete GitHub Project read: ${reason}.`,
+        fix: 'Archive closed items or reduce Project field count so all active plan items and Group/Seq fields fit within pagination bounds.',
       };
     }
 
@@ -428,7 +545,7 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
 
   if (args.subcommand === 'pull') {
     const stagingRes = resolveStagingDir(args.repoRoot, {
-      stagingDir: args.stagingDir,
+      stagingDir: args.stagingDir !== undefined ? resolve(cwd, args.stagingDir) : undefined,
       env,
     });
     if (!stagingRes.ok) {
@@ -440,7 +557,20 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
       return { exitCode: 2, stdout: '', stderr: formatError(snapRes.code, snapRes.detail, snapRes.fix) };
     }
 
-    const written = writeStagingFiles(stagingRes.path, snapRes.snapshot);
+    let written: ReturnType<typeof writeStagingFiles>;
+    try {
+      written = writeStagingFiles(stagingRes.path, snapRes.snapshot);
+    } catch (error) {
+      return {
+        exitCode: 2,
+        stdout: '',
+        stderr: formatError(
+          'staging_write_failed',
+          `Failed to write staging files in ${stagingRes.path}: ${error instanceof Error ? error.message : String(error)}`,
+          'Ensure the staging directory is writable and outside the repository work tree.',
+        ),
+      };
+    }
     if (args.json) {
       return {
         exitCode: 0,
@@ -468,7 +598,11 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
   }
 
   const snapRes = args.fromSnapshot
-    ? loadSnapshotFromFile(resolve(cwd, args.fromSnapshot))
+    ? loadSnapshotFromFile(resolve(cwd, args.fromSnapshot), {
+        repoSlug: args.repoSlug,
+        projectNumber: args.projectNumber,
+        trustedLogins: args.trustedLogins,
+      })
     : fetchSnapshotLive();
   if (!snapRes.ok) {
     return { exitCode: 2, stdout: '', stderr: formatError(snapRes.code, snapRes.detail, snapRes.fix) };

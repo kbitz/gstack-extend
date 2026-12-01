@@ -60,32 +60,96 @@ export type ResolveStagingDirResult =
   | { ok: true; path: string; explicit: boolean }
   | { ok: false; code: 'invalid_staging_dir'; detail: string; fix: string };
 
-/** 1-based line numbers inside fenced code blocks (backtick or tilde), fence lines included. */
-function fencedLines(text: string): Set<number> {
-  const inside = new Set<number>();
+/**
+ * Mask Markdown fenced code blocks (CommonMark backtick/tilde fences) and
+ * inline code spans (including multiline code spans within a paragraph) with
+ * spaces while preserving line count and character offsets.
+ */
+export function maskMarkdownCode(text: string): string[] {
+  const rawLines = text.split('\n').map((l) => l.replace(/\r$/, ''));
+  const fenced = new Set<number>();
   let fence: { char: string; len: number } | undefined;
-  text.split('\n').forEach((rawLine, index) => {
-    const line = rawLine.replace(/\r$/, '');
+
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i]!;
     if (fence) {
-      inside.add(index + 1);
+      fenced.add(i);
       const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line);
       if (close && close[1]!.charAt(0) === fence.char && close[1]!.length >= fence.len) {
         fence = undefined;
       }
-      return;
+      continue;
     }
-    const open = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    // CommonMark: backtick fence info strings cannot contain backticks.
+    const open = /^ {0,3}(?:(`{3,})([^`]*)|(~{3,})(.*))$/.exec(line);
     if (open) {
-      fence = { char: open[1]!.charAt(0), len: open[1]!.length };
-      inside.add(index + 1);
+      const marker = open[1] ?? open[3]!;
+      fence = { char: marker.charAt(0), len: marker.length };
+      fenced.add(i);
     }
-  });
-  return inside;
-}
+  }
 
-/** Replace inline code spans with spaces so markers inside backticks are ignored. */
-function maskInlineCode(line: string): string {
-  return line.replace(/(`+)([\s\S]*?[^`])\1(?!`)/g, (m) => ' '.repeat(m.length));
+  // Group contiguous non-fenced, non-blank lines into paragraphs and mask
+  // CommonMark inline code spans (including multiline spans) within each paragraph.
+  const out = rawLines.map((line, i) => (fenced.has(i) ? ' '.repeat(line.length) : line));
+  let pStart = 0;
+  while (pStart < rawLines.length) {
+    if (fenced.has(pStart) || rawLines[pStart]!.trim() === '') {
+      pStart++;
+      continue;
+    }
+    let pEnd = pStart;
+    while (pEnd < rawLines.length && !fenced.has(pEnd) && rawLines[pEnd]!.trim() !== '') {
+      pEnd++;
+    }
+
+    const joined = out.slice(pStart, pEnd).join('\n');
+    const chars = [...joined];
+    let pos = 0;
+    while (pos < chars.length) {
+      if (chars[pos] !== '`') {
+        pos++;
+        continue;
+      }
+      let runEnd = pos;
+      while (runEnd < chars.length && chars[runEnd] === '`') runEnd++;
+      const runLen = runEnd - pos;
+
+      // Search forward for an exact-length closing backtick run in this paragraph.
+      let closePos = -1;
+      let scan = runEnd;
+      while (scan < chars.length) {
+        if (chars[scan] !== '`') {
+          scan++;
+          continue;
+        }
+        let cEnd = scan;
+        while (cEnd < chars.length && chars[cEnd] === '`') cEnd++;
+        if (cEnd - scan === runLen) {
+          closePos = cEnd;
+          break;
+        }
+        scan = cEnd;
+      }
+
+      if (closePos !== -1) {
+        for (let k = pos; k < closePos; k++) {
+          if (chars[k] !== '\n') chars[k] = ' ';
+        }
+        pos = closePos;
+      } else {
+        pos = runEnd;
+      }
+    }
+
+    const maskedParagraph = chars.join('').split('\n');
+    for (let j = 0; j < maskedParagraph.length; j++) {
+      out[pStart + j] = maskedParagraph[j]!;
+    }
+    pStart = pEnd;
+  }
+
+  return out;
 }
 
 function isPlanBackend(value: string): value is PlanBackend {
@@ -95,7 +159,7 @@ function isPlanBackend(value: string): value is PlanBackend {
 /**
  * Parse `<!-- roadmap:plan_backend=files|mirror|github -->` from CLAUDE.md content.
  *
- * Ignores markers inside fenced code blocks and inline code spans.
+ * Ignores markers inside fenced code blocks and inline code spans (including multiline).
  * Fails closed on indented ambiguous markers (4+ spaces or tab), empty/unknown
  * values, or conflicting duplicate markers.
  */
@@ -104,15 +168,14 @@ export function readPlanBackend(claudeMdContent: string): PlanBackendResult {
     return { ok: true, backend: DEFAULT_PLAN_BACKEND, explicit: false, line: null };
   }
 
-  const fenced = fencedLines(claudeMdContent);
   const lines = claudeMdContent.split('\n');
+  const maskedLines = maskMarkdownCode(claudeMdContent);
   let found: { backend: PlanBackend; line: number } | null = null;
 
   for (let i = 0; i < lines.length; i++) {
     const lineNo = i + 1;
-    if (fenced.has(lineNo)) continue;
     const rawLine = lines[i]!.replace(/\r$/, '');
-    const masked = maskInlineCode(rawLine);
+    const masked = maskedLines[i]!;
 
     for (const match of masked.matchAll(PLAN_BACKEND_MARKER_RE)) {
       if (/^( {4}|\t)/.test(rawLine)) {
@@ -200,13 +263,30 @@ export function isValidGitHubLogin(value: string): boolean {
 
 /**
  * Load and validate the sync ID map (default `.gstack/roadmap-gh-map.json`).
- * Absent file returns `{ ok: true, exists: false, map: { schema: 'roadmap-gh-map/v1', items: {} } }`.
+ * Absent default map returns `{ ok: true, exists: false, map: { schema: 'roadmap-gh-map/v1', items: {} } }`.
+ * An explicit `mapPath` that does not exist fails closed with `code: 'invalid_map'`.
  * Malformed JSON or schema violations fail closed with `code: 'invalid_map'`.
  */
-export function readIdMap(repoRoot: string, mapPath?: string): ReadIdMapResult {
-  const resolvedPath = mapPath !== undefined ? resolve(repoRoot, mapPath) : join(repoRoot, DEFAULT_ID_MAP_REL);
+export function readIdMap(
+  repoRoot: string,
+  mapPath?: string,
+  options?: { cwd?: string },
+): ReadIdMapResult {
+  const isExplicit = mapPath !== undefined;
+  const resolvedPath = isExplicit
+    ? resolve(options?.cwd ?? repoRoot, mapPath)
+    : join(repoRoot, DEFAULT_ID_MAP_REL);
 
   if (!existsSync(resolvedPath)) {
+    if (isExplicit) {
+      return {
+        ok: false,
+        code: 'invalid_map',
+        path: resolvedPath,
+        detail: `Explicit ID map path "${resolvedPath}" does not exist.`,
+        fix: `Pass an existing JSON file with --map <path>, or omit --map to use the default ${DEFAULT_ID_MAP_REL}.`,
+      };
+    }
     return {
       ok: true,
       exists: false,
@@ -370,7 +450,23 @@ function canonicalizePath(targetPath: string): string {
 
 function isInsideOrEqual(candidate: string, root: string): boolean {
   const rel = relative(root, candidate);
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+  return rel === '' || (rel !== '..' && !rel.startsWith('../') && !rel.startsWith('..\\') && !isAbsolute(rel));
+}
+
+function findGitWorktreeRoot(startDir: string): string | null {
+  let cursor = startDir;
+  while (true) {
+    try {
+      if (existsSync(join(cursor, '.git'))) {
+        return cursor;
+      }
+    } catch {
+      return null;
+    }
+    const parent = dirname(cursor);
+    if (parent === cursor) return null;
+    cursor = parent;
+  }
 }
 
 /**
@@ -381,17 +477,20 @@ function isInsideOrEqual(candidate: string, root: string): boolean {
  *      (where `<state-root>` is absolute `GSTACK_STATE_ROOT`, else `GSTACK_HOME`, else `$HOME/.gstack`)
  *   2. `$HOME/scratch/gstack-roadmap-gh/<slug>/staging` otherwise.
  *
- * Any path resolving inside `repoRoot` is refused so read-only `pull` can never dirty the repo.
+ * Any path resolving inside `repoRoot` (or its enclosing Git worktree root) is refused
+ * so read-only `pull` can never dirty the repo.
  */
 export function resolveStagingDir(
   repoRoot: string,
   opts: ResolveStagingDirOptions = {},
 ): ResolveStagingDirResult {
   const canonicalRepo = canonicalizePath(repoRoot);
+  const gitRoot = findGitWorktreeRoot(canonicalRepo);
+  const containmentRoot = gitRoot !== null && isInsideOrEqual(canonicalRepo, gitRoot) ? gitRoot : canonicalRepo;
   const env = opts.env ?? process.env;
   const homeEnv = env['HOME'];
   const home = homeEnv && homeEnv.trim() !== '' ? homeEnv : homedir();
-  const slug = (opts.slug && opts.slug.trim() !== '' ? opts.slug.trim() : basename(canonicalRepo))
+  const slug = (opts.slug && opts.slug.trim() !== '' ? opts.slug.trim() : basename(containmentRoot))
     .replace(/[^A-Za-z0-9._-]+/g, '-');
 
   if (opts.stagingDir !== undefined) {
@@ -404,11 +503,11 @@ export function resolveStagingDir(
       };
     }
     const candidate = canonicalizePath(resolve(opts.stagingDir));
-    if (isInsideOrEqual(candidate, canonicalRepo)) {
+    if (isInsideOrEqual(candidate, canonicalRepo) || isInsideOrEqual(candidate, containmentRoot)) {
       return {
         ok: false,
         code: 'invalid_staging_dir',
-        detail: `Refusing --staging-dir "${candidate}" because it lies inside the repository work tree "${canonicalRepo}"`,
+        detail: `Refusing --staging-dir "${candidate}" because it lies inside the repository work tree "${containmentRoot}"`,
         fix: 'Choose a staging directory outside the repository work tree (or omit --staging-dir to use the default external staging directory).',
       };
     }
@@ -425,7 +524,13 @@ export function resolveStagingDir(
   let defaultPath: string;
   if (isAbsolute(rawStateRoot)) {
     const projectDir = join(rawStateRoot, 'projects', slug);
-    if (existsSync(projectDir) && statSync(projectDir).isDirectory()) {
+    let isDir = false;
+    try {
+      isDir = existsSync(projectDir) && statSync(projectDir).isDirectory();
+    } catch {
+      isDir = false;
+    }
+    if (isDir) {
       defaultPath = join(projectDir, 'roadmap-gh', 'staging');
     } else {
       defaultPath = join(home, 'scratch', 'gstack-roadmap-gh', slug, 'staging');
@@ -435,11 +540,11 @@ export function resolveStagingDir(
   }
 
   const canonicalDefault = canonicalizePath(defaultPath);
-  if (isInsideOrEqual(canonicalDefault, canonicalRepo)) {
+  if (isInsideOrEqual(canonicalDefault, canonicalRepo) || isInsideOrEqual(canonicalDefault, containmentRoot)) {
     return {
       ok: false,
       code: 'invalid_staging_dir',
-      detail: `Default staging directory "${canonicalDefault}" resolves inside the repository work tree "${canonicalRepo}"`,
+      detail: `Default staging directory "${canonicalDefault}" resolves inside the repository work tree "${containmentRoot}"`,
       fix: 'Pass --staging-dir <path> pointing to a directory outside the repository work tree.',
     };
   }

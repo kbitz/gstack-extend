@@ -38,6 +38,7 @@ export type DoctorReport = {
 
 export type RunDoctorOptions = {
   repoRoot: string;
+  cwd?: string;
   repoSlug?: string;
   projectNumber?: number;
   mapPath?: string;
@@ -123,7 +124,7 @@ export function runDoctor(options: RunDoctorOptions): DoctorReport {
   }
 
   // 4. id-map
-  const idMapRes = readIdMap(options.repoRoot, options.mapPath);
+  const idMapRes = readIdMap(options.repoRoot, options.mapPath, { cwd: options.cwd });
   if (idMapRes.ok) {
     const count = Object.keys(idMapRes.map.items).length;
     checks.push({
@@ -192,6 +193,7 @@ export function runDoctor(options: RunDoctorOptions): DoctorReport {
       name: resolvedRepo.name,
       projectNumber: requestedProjectNumber,
       mappedIssueNumbers: [],
+      includeItems: false,
     });
 
     if (!remoteRes.ok) {
@@ -282,7 +284,7 @@ export function runDoctor(options: RunDoctorOptions): DoctorReport {
   const effectiveLogins =
     options.trustedLogins && options.trustedLogins.length > 0
       ? options.trustedLogins
-      : idMapRes.ok && idMapRes.map.trustedLogins && idMapRes.map.trustedLogins.length > 0
+      : idMapRes.ok && idMapRes.map.trustedLogins !== undefined
         ? idMapRes.map.trustedLogins
         : viewerLogin
           ? [viewerLogin]
@@ -292,7 +294,7 @@ export function runDoctor(options: RunDoctorOptions): DoctorReport {
     const source =
       options.trustedLogins && options.trustedLogins.length > 0
         ? '--trusted-login'
-        : idMapRes.ok && idMapRes.map.trustedLogins && idMapRes.map.trustedLogins.length > 0
+        : idMapRes.ok && idMapRes.map.trustedLogins !== undefined
           ? 'ID map'
           : 'authenticated viewer default';
     checks.push({
