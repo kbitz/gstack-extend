@@ -28,7 +28,7 @@ import type { ProjectSingleSelectOption, RemoteIssue, RemotePlanState } from './
 export const SNAPSHOT_SCHEMA = 'roadmap-gh-snapshot/v1' as const;
 export const PLAN_SCHEMA = 'roadmap-gh-plan/v1' as const;
 
-const HIDDEN_MARKER_COMMENT_RE = /^[ \t]*roadmap-gh:id=([^\n]*?)[ \t]*$/;
+const HIDDEN_MARKER_COMMENT_RE = /^\s*roadmap-gh:id=([^\n]*?)\s*$/;
 const GROUP_LABEL_PREFIX_RE = /^Group\s+(\d+)\b/i;
 
 export type ExtractedMarker = {
@@ -497,11 +497,6 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
   }
   const activeTrackLabels = new Set<string>();
   const shippedTrackLabels = new Set<string>();
-  for (const g of roadmap.groups) {
-    if (g.state === 'in-progress' || g.state === 'current-plan') {
-      for (const id of g.trackIds) activeTrackLabels.add(id.toUpperCase());
-    }
-  }
   for (const t of roadmap.tracks) {
     if (t.state !== 'shipped') activeTrackLabels.add(t.id.toUpperCase());
     else shippedTrackLabels.add(t.id.toUpperCase());

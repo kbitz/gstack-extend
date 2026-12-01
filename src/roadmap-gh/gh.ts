@@ -293,7 +293,7 @@ export function parseGitHubRemote(remoteUrl: string): RepoRef | null {
   if (sshScp) {
     pathPart = sshScp[1]!;
   } else {
-    const httpsOrSsh = /^(?:https?|ssh):\/\/(?:[^@/\s]+\x40)?github\.com(?::\d+)?\/(.+)$/i.exec(trimmed);
+    const httpsOrSsh = /^(?:https?|ssh):\/\/(?:[^@/\s?#\\]+\x40)?github\.com(?::\d+)?\/(.+)$/i.exec(trimmed);
     if (httpsOrSsh) {
       pathPart = httpsOrSsh[1]!;
     }
@@ -327,7 +327,9 @@ function redactRemoteUrl(remoteUrl: string): string {
     if (preQuery.includes('\\')) return `${helperPrefix}${scheme}<redacted>`;
     try {
       const parsed = new URL(target);
-      if (parsed.pathname.includes('@')) return `${helperPrefix}${scheme}<redacted>`;
+      if (parsed.pathname.includes('@') || parsed.search.includes('@') || parsed.hash.includes('@')) {
+        return `${helperPrefix}${scheme}<redacted>`;
+      }
       const authority = preQuery.split('/', 1)[0] ?? '';
       const hasAuth = Boolean(parsed.username || parsed.password || authority.includes('@'));
       return `${helperPrefix}${parsed.protocol}//${hasAuth ? '<redacted>@' : ''}${parsed.host}${parsed.pathname}`;
@@ -335,7 +337,7 @@ function redactRemoteUrl(remoteUrl: string): string {
       return `${helperPrefix}${scheme}<redacted>`;
     }
   }
-  if (helperPrefix) return `${helperPrefix}<redacted>`;
+  if (helperPrefix) return target.includes('@') ? '<redacted>' : `${helperPrefix}<redacted>`;
 
   const scpMatch = /^([^/\s?#]*@)?([A-Za-z0-9._-]+(?::\d+)?[:/][^?#\s@]*)(?:[?#][^@]*)?$/.exec(target);
   if (!scpMatch) return '<redacted>';

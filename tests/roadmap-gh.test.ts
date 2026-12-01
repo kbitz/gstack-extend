@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -1724,6 +1725,31 @@ describe('Track 116B input-parsing hardening', () => {
     // Non-ASCII 'İ' before </textarea> must not shift indices, and a marker after closing still activates.
     const nonAsciiRawText = '<textarea>İ<!-- roadmap:plan_backend=github --></textarea foo>\n<!-- roadmap:plan_backend=mirror -->\n';
     expect(readPlanBackend(nonAsciiRawText)).toEqual({ ok: true, backend: 'mirror', explicit: true, line: 2 });
+
+    // Split raw-text and comment HTML blocks across blank lines must not activate inner markers.
+    const splitTextarea = '<textarea/>\n\n<!-- roadmap:plan_backend=github -->\n\n</textarea>\n';
+    expect(readPlanBackend(splitTextarea)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+    const inlineRawText = 'Example <script>\n<!-- roadmap:plan_backend=github -->\n</script>\n';
+    expect(readPlanBackend(inlineRawText)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+    const splitComment = '<div><!--\n\n<!-- roadmap:plan_backend=github -->\n\n--></div>\n';
+    expect(readPlanBackend(splitComment)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+
+    // Stray single-line `<!Note` prose must not swallow a marker on the next line.
+    const strayDecl = '<div><!Note\n<!-- roadmap:plan_backend=mirror -->\n</div>\n';
+    expect(readPlanBackend(strayDecl)).toEqual({ ok: true, backend: 'mirror', explicit: true, line: 2 });
+
+    // Multi-line standalone comments remain compatible with v0.142.0.
+    expect(readPlanBackend('<!--\nroadmap:plan_backend=mirror\n-->\n')).toEqual({
+      ok: true,
+      backend: 'mirror',
+      explicit: true,
+      line: 2,
+    });
+    expect(extractWorkItemMarker('<!--\nroadmap-gh:id=wi-a1b2c3\n-->\n')).toEqual({
+      id: 'wi-a1b2c3',
+      duplicate: false,
+      malformed: [],
+    });
   });
 
   test('ignores markers nested inside outer HTML comments and preserves markers after bogus attribute prose', () => {
@@ -1803,6 +1829,45 @@ describe('Track 116B input-parsing hardening', () => {
       code: 'invalid_staging_dir',
     });
 
+    // Explicit --staging-dir bypasses unused slug validation.
+    expect(resolveStagingDir(repo, { stagingDir: ext, slug: '..' })).toMatchObject({
+      ok: true,
+      path: realpathSync(ext),
+      explicit: true,
+    });
+
+    // Relative HOME falls back to homedir(), while absolute HOME with trailing space is preserved.
+    const relHomeRes = resolveStagingDir(repo, { env: { HOME: 'rel/dir' } });
+    expect(relHomeRes.ok).toBe(true);
+    if (relHomeRes.ok) {
+      expect(relHomeRes.path.startsWith('/')).toBe(true);
+      expect(relHomeRes.path).not.toContain('rel/dir');
+    }
+    const spacedHome = join(ext, 'home ');
+    mkdirSync(spacedHome);
+    const spacedHomeRes = resolveStagingDir(repo, { env: { HOME: spacedHome } });
+    expect(spacedHomeRes.ok).toBe(true);
+    if (spacedHomeRes.ok) {
+      expect(spacedHomeRes.path.startsWith(`${realpathSync(spacedHome)}/`)).toBe(true);
+    }
+
+    // Relative symlink reached via a symlinked parent directory resolves against the real parent.
+    const realSub = join(ext, 'sub');
+    const realTarget = join(ext, 'target');
+    mkdirSync(realSub);
+    mkdirSync(realTarget);
+    const parentAlias = join(freshDir('alias-parent'), 'alias');
+    symlinkSync(realSub, parentAlias);
+    symlinkSync('../target', join(realSub, 'rel-link'));
+    expect(resolveStagingDir(repo, { stagingDir: join(parentAlias, 'rel-link') })).toEqual({
+      ok: true,
+      path: realpathSync(realTarget),
+      explicit: true,
+    });
+
+    // readIdMap returns invalid_map (instead of throwing) on a symlink-loop repoRoot.
+    expect(readIdMap(loopA)).toMatchObject({ ok: false, code: 'invalid_map' });
+
     expect(isValidRepoSlug('../..')).toBe(false);
     expect(isValidRepoSlug('example-org/..')).toBe(false);
     expect(isValidRepoSlug('./repo')).toBe(false);
@@ -1824,6 +1889,9 @@ describe('Track 116B input-parsing hardening', () => {
       { url: `git_helper::https://user:s3cr3t${at}git.example.test/org/repo.git`, forbidden: ['s3cr3t'] },
       { url: "ext::sh -c 'curl -H token=s3cr3t'", forbidden: ['s3cr3t', 'curl'] },
       { url: `user:sec/ret${at}git.example.test:org/repo.git`, forbidden: ['sec/ret', 'sec', 'ret'] },
+      { url: `https://tok_secretToken?x${at}git.example.test/org/repo.git`, forbidden: ['tok_secretToken', 'tok_secrettoken'] },
+      { url: `${sshPrefix}tok_SecretToken#x${at}git.example.test/org/repo.git`, forbidden: ['tok_SecretToken'] },
+      { url: `tok_secret::pass${at}github.com:example-org/example-repo.git`, forbidden: ['tok_secret', 'pass'] },
     ];
 
     for (const { url, forbidden } of cases) {
@@ -1837,6 +1905,9 @@ describe('Track 116B input-parsing hardening', () => {
     }
 
     expect(parseGitHubRemote('https://github.com:example-org/example-repo.git')).toBeNull();
+    expect(parseGitHubRemote(`https://evil.example?next=${at}github.com/example-org/example-repo.git`)).toBeNull();
+    expect(parseGitHubRemote(`https://evil.example#x${at}github.com/example-org/example-repo.git`)).toBeNull();
+    expect(parseGitHubRemote(`https://evil.example\\x${at}github.com/example-org/example-repo.git`)).toBeNull();
     expect(parseGitHubRemote(`${sshPrefix}git${at}github.com:443/example-org/example-repo.git`)).toEqual({
       owner: 'example-org',
       name: 'example-repo',
@@ -1940,10 +2011,33 @@ describe('Track 116B input-parsing hardening', () => {
     expect(reparsed.value.groups[0]?.state).toBe('current-plan');
     expect(reparsed.value.tracks[0]?.state).not.toBe('shipped');
 
-    // writeStagingFiles(join(symlinkToDir, '.'), snapshot) refuses the symlink instead of following it.
+    // Inline-complete Track inside an active Group may share a recycled label with an archived/shipped Track.
+    const recycledActiveGroupRepo = freshDir('inline-complete-recycled');
+    writeFileSync(
+      join(recycledActiveGroupRepo, 'ROADMAP.md'),
+      [
+        '# Roadmap',
+        '',
+        '## Current Plan',
+        '',
+        '### Group 1: Active',
+        '',
+        '#### Track 1A: Finished ✓ Shipped',
+        '_id: wi-111111_',
+        '',
+        '## Shipped',
+        '',
+        '#### Track 1A: Earlier ✓ Shipped',
+        '_id: wi-222222_',
+        '',
+      ].join('\n'),
+    );
+    expect(loadFilesPlan(recycledActiveGroupRepo)).toMatchObject({ ok: true });
+
+    // writeStagingFiles(`${symlinkToDir}/.`, snapshot) refuses the symlink instead of following it.
     const realTarget = freshDir('real-staging');
     const symlinkDir = join(freshDir('symlink-parent'), 'staging-link');
     symlinkSync(realTarget, symlinkDir);
-    expect(() => writeStagingFiles(join(symlinkDir, '.'), snap)).toThrow(/is not a regular directory/);
+    expect(() => writeStagingFiles(`${symlinkDir}/.`, snap)).toThrow(/is not a regular directory/);
   });
 });

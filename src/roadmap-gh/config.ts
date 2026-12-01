@@ -24,7 +24,7 @@ export const MAX_GRAPHQL_INT32 = 2_147_483_647;
 
 const REPO_SLUG_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 const GITHUB_LOGIN_RE = /^[A-Za-z0-9][A-Za-z0-9_[\]-]*$/;
-const PLAN_BACKEND_COMMENT_RE = /^[ \t]*roadmap:plan_backend=([^\n]*?)[ \t]*$/;
+const PLAN_BACKEND_COMMENT_RE = /^(\s*)roadmap:plan_backend=([^\n]*?)\s*$/;
 const INDENTED_PLAN_BACKEND_RE = /<!--\s*roadmap:plan_backend=[^\n]*?\s*-->/;
 
 export type PlanBackendResult =
@@ -72,13 +72,18 @@ export type ActiveHtmlToken = {
 
 const RAW_TEXT_HTML_TAGS = new Set(['script', 'style', 'textarea', 'pre']);
 const HTML_TAG_START_RE = /<(\/?)([A-Za-z][A-Za-z0-9:-]*)(?=[\s/>])/y;
-const MARKUP_DECL_RE = /<![A-Za-z][^>]*>/y;
+const MARKUP_DECL_RE = /<![A-Za-z][^>\n]*>/y;
 const BLANK_LIST_ITEM_PREFIX_RE = /^[ \t]*(?:[-+*]|\d+[.)])[ \t]*\n(?:[ \t]*\n)*/;
+
+type HtmlScanState = {
+  openRawTextTag: string | null;
+  openConstruct: 'comment' | 'cdata' | 'pi' | null;
+};
 
 function extractHtmlComments(
   raw: string,
   startLine: number,
-  state: { openRawTextTag: string | null },
+  state: HtmlScanState,
   out: ActiveHtmlToken[],
 ): void {
   let i = 0;
@@ -90,13 +95,24 @@ function extractHtmlComments(
   };
 
   while (i < n) {
+    if (state.openConstruct !== null) {
+      const term = state.openConstruct === 'comment' ? '-->' : state.openConstruct === 'cdata' ? ']]>' : '?>';
+      const end = raw.indexOf(term, i);
+      if (end === -1) break;
+      state.openConstruct = null;
+      step(end + term.length);
+      continue;
+    }
+
     if (state.openRawTextTag !== null) {
-      const closeRe = new RegExp(`</${state.openRawTextTag}(?=[\\s/>])[^>]*>`, 'ig');
+      const closeRe = new RegExp(`</${state.openRawTextTag}(?=[\\s/>])`, 'ig');
       closeRe.lastIndex = i;
       const m = closeRe.exec(raw);
       if (!m) break;
+      const gt = raw.indexOf('>', m.index + m[0].length);
+      if (gt === -1) break;
       state.openRawTextTag = null;
-      step(m.index + m[0].length);
+      step(gt + 1);
       continue;
     }
 
@@ -104,7 +120,7 @@ function extractHtmlComments(
       if (raw[i + 4] === '>') { step(i + 5); continue; }
       if (raw.startsWith('->', i + 4)) { step(i + 6); continue; }
       const end = raw.indexOf('-->', i + 4);
-      if (end === -1) break;
+      if (end === -1) { state.openConstruct = 'comment'; break; }
       out.push({ line, text: raw.slice(i + 4, end), indentedCode: false });
       step(end + 3);
       continue;
@@ -112,14 +128,14 @@ function extractHtmlComments(
 
     if (raw.startsWith('<![CDATA[', i)) {
       const end = raw.indexOf(']]>', i + 9);
-      if (end === -1) break;
+      if (end === -1) { state.openConstruct = 'cdata'; break; }
       step(end + 3);
       continue;
     }
 
     if (raw.startsWith('<?', i)) {
       const end = raw.indexOf('?>', i + 2);
-      if (end === -1) break;
+      if (end === -1) { state.openConstruct = 'pi'; break; }
       step(end + 2);
       continue;
     }
@@ -188,13 +204,22 @@ export function collectMarkdownHtmlTokens(content: string): ActiveHtmlToken[] {
   const { tokens } = lexPlanningMarkdown(content);
   const results: ActiveHtmlToken[] = [];
 
-  const walk = (
-    list: Token[],
-    startLine: number,
-    inlineHtmlState: { openRawTextTag: string | null } | null,
-  ): void => {
+  const hasCloserAfter = (list: Token[], afterIdx: number, state: HtmlScanState): boolean => {
+    const rest = list.slice(afterIdx + 1).map((t) => t.raw).join('');
+    if (state.openConstruct !== null) {
+      return rest.includes(state.openConstruct === 'comment' ? '-->' : state.openConstruct === 'cdata' ? ']]>' : '?>');
+    }
+    if (state.openRawTextTag !== null) {
+      const m = new RegExp(`</${state.openRawTextTag}(?=[\\s/>])`, 'i').exec(rest);
+      return m !== null && rest.indexOf('>', m.index + m[0].length) !== -1;
+    }
+    return false;
+  };
+
+  const walk = (list: Token[], startLine: number, htmlState: HtmlScanState, isBlock: boolean): void => {
     let line = startLine;
-    for (const token of list) {
+    for (let idx = 0; idx < list.length; idx++) {
+      const token = list[idx]!;
       if (token.type === 'code') {
         const codeToken = token as Tokens.Code;
         if (codeToken.codeBlockStyle === 'indented') {
@@ -203,36 +228,39 @@ export function collectMarkdownHtmlTokens(content: string): ActiveHtmlToken[] {
       } else if (token.type === 'blockquote' || token.type === 'codespan' || token.type === 'space') {
         // Skip quoted examples and inline code spans.
       } else if (token.type === 'html') {
-        extractHtmlComments(token.raw, line + 1, inlineHtmlState ?? { openRawTextTag: null }, results);
+        extractHtmlComments(token.raw, line + 1, htmlState, results);
       } else if (token.type === 'list') {
         let itemLine = line;
         for (const item of (token as Tokens.List).items) {
           const blankLead =
             item.tokens[0]?.type !== 'space' ? BLANK_LIST_ITEM_PREFIX_RE.exec(item.raw) : null;
           const itemContentLine = blankLead ? advanceLine(itemLine, blankLead[0]) : itemLine;
-          walk(item.tokens, itemContentLine, null);
+          walk(item.tokens, itemContentLine, { openRawTextTag: null, openConstruct: null }, true);
           itemLine = advanceLine(itemLine, item.raw);
         }
       } else if (token.type === 'table') {
         const tableToken = token as Tokens.Table;
         for (const cell of tableToken.header) {
-          if (Array.isArray(cell.tokens)) walk(cell.tokens, line, { openRawTextTag: null });
+          if (Array.isArray(cell.tokens)) walk(cell.tokens, line, { openRawTextTag: null, openConstruct: null }, true);
         }
         for (let rowIdx = 0; rowIdx < tableToken.rows.length; rowIdx++) {
           const row = tableToken.rows[rowIdx]!;
           for (const cell of row) {
-            if (Array.isArray(cell.tokens)) walk(cell.tokens, line + 2 + rowIdx, { openRawTextTag: null });
+            if (Array.isArray(cell.tokens)) walk(cell.tokens, line + 2 + rowIdx, { openRawTextTag: null, openConstruct: null }, true);
           }
         }
       } else if ('tokens' in token && Array.isArray((token as { tokens?: Token[] }).tokens)) {
-        const childState = inlineHtmlState ?? { openRawTextTag: null };
-        walk((token as { tokens: Token[] }).tokens, line, childState);
+        walk((token as { tokens: Token[] }).tokens, line, htmlState, false);
+      }
+      if (isBlock && (htmlState.openConstruct !== null || htmlState.openRawTextTag !== null) && !hasCloserAfter(list, idx, htmlState)) {
+        htmlState.openConstruct = null;
+        htmlState.openRawTextTag = null;
       }
       line = advanceLine(line, token.raw);
     }
   };
 
-  walk(tokens, 0, null);
+  walk(tokens, 0, { openRawTextTag: null, openConstruct: null }, true);
   return results;
 }
 
@@ -276,7 +304,7 @@ export function readPlanBackend(claudeMdContent: string): PlanBackendResult {
     const match = PLAN_BACKEND_COMMENT_RE.exec(tok.text);
     if (!match) continue;
 
-    const lineNo = tok.line;
+    const lineNo = advanceLine(tok.line, match[1] ?? '');
     const rawLine = rawLines[lineNo - 1] ?? '';
     if (/^( {4}|\t)/.test(rawLine)) {
       return {
@@ -287,7 +315,7 @@ export function readPlanBackend(claudeMdContent: string): PlanBackendResult {
       };
     }
 
-    const rawValue = (match[1] ?? '').trim();
+    const rawValue = (match[2] ?? '').trim();
     if (rawValue === '' || !isPlanBackend(rawValue)) {
       return {
         ok: false,
@@ -640,7 +668,9 @@ function canonicalizePath(targetPath: string, depth = 0): string {
       const st = lstatSync(cursor);
       if (st.isSymbolicLink()) {
         const linkTarget = readlinkSync(cursor);
-        const resolvedTarget = isAbsolute(linkTarget) ? linkTarget : resolve(dirname(cursor), linkTarget);
+        const resolvedTarget = isAbsolute(linkTarget)
+          ? linkTarget
+          : resolve(realpathSync(dirname(cursor)), linkTarget);
         const nextTarget = missingSegments.length > 0 ? join(resolvedTarget, ...missingSegments) : resolvedTarget;
         return canonicalizePath(nextTarget, depth + 1);
       }
@@ -658,14 +688,7 @@ function canonicalizePath(targetPath: string, depth = 0): string {
     }
   }
 
-  let base = cursor;
-  try {
-    base = realpathSync(cursor);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException | null)?.code === 'ELOOP') throw error;
-    base = cursor;
-  }
-
+  const base = realpathSync(cursor);
   return missingSegments.length > 0 ? join(base, ...missingSegments) : base;
 }
 
@@ -724,17 +747,6 @@ export function resolveStagingDir(
   }
   const gitRoot = findGitWorktreeRoot(canonicalRepo);
   const containmentRoot = gitRoot !== null && isInsideOrEqual(canonicalRepo, gitRoot) ? gitRoot : canonicalRepo;
-  const env = opts.env ?? process.env;
-  const trimmedHome = env['HOME']?.trim() ?? '';
-  const home = trimmedHome !== '' && isAbsolute(trimmedHome) ? trimmedHome : homedir();
-  const slug = (opts.slug && opts.slug.trim() !== '' ? opts.slug.trim() : basename(containmentRoot))
-    .replace(/[^A-Za-z0-9._-]+/g, '-');
-  if (slug === '' || slug === '.' || slug === '..') {
-    return failStaging(
-      `Invalid staging slug "${slug}"`,
-      'Pass a non-empty slug that is not "." or "..", or pass an explicit --staging-dir outside the repository.',
-    );
-  }
 
   if (opts.stagingDir !== undefined) {
     if (opts.stagingDir.trim() === '') {
@@ -757,6 +769,18 @@ export function resolveStagingDir(
       );
     }
     return { ok: true, path: candidate, explicit: true };
+  }
+
+  const env = opts.env ?? process.env;
+  const rawHome = env['HOME'] ?? '';
+  const home = rawHome.trim() !== '' && isAbsolute(rawHome) ? rawHome : homedir();
+  const slug = (opts.slug && opts.slug.trim() !== '' ? opts.slug.trim() : basename(containmentRoot))
+    .replace(/[^A-Za-z0-9._-]+/g, '-');
+  if (slug === '' || slug === '.' || slug === '..') {
+    return failStaging(
+      `Invalid staging slug "${slug}"`,
+      'Pass a non-empty slug that is not "." or "..", or pass an explicit --staging-dir outside the repository.',
+    );
   }
 
   const rawStateRoot =

@@ -537,9 +537,6 @@ export function parseRoadmap(
       if (COMPLETE_SUFFIX_RE.test(headingTitle)) {
         headingTitle = trim(headingTitle.replace(COMPLETE_SUFFIX_RE, ''));
       }
-      if (COMPLETE_SUFFIX_RE.test(line)) {
-        trackInlineComplete.add(trackId);
-      }
       if (!trackTitles.has(trackId)) trackTitles.set(trackId, headingTitle);
       if (trackOrder.includes(trackId)) {
         extraTrackWorkItems.push(currentTrackWorkItem);
@@ -547,6 +544,9 @@ export function parseRoadmap(
           `${trackId}: duplicate track ID (another track earlier in ROADMAP.md also uses '${trackId}') — rename one; track IDs must be globally unique`,
         );
       } else {
+        if (COMPLETE_SUFFIX_RE.test(line)) {
+          trackInlineComplete.add(trackId);
+        }
         trackWorkItems.set(trackId, currentTrackWorkItem);
         trackOrder.push(trackId);
         trackHeadingLine.set(trackId, lineNo);

@@ -30,7 +30,7 @@ const FORGE_HOSTS = new Set(['github.com', 'gitlab.com', 'bitbucket.org', 'codeb
 const EXAMPLE_HOST_RE = /^(?:(?:[a-z\d-]+\.)*example\.(?:com|org|net)|(?:[a-z\d-]+\.)*(?:example|invalid|test))$/i;
 const BARE_HOSTNAME_RE =
   /(?<![\w@/-])\b([a-z\d](?:[a-z\d-]*[a-z\d])?(?:\.[a-z\d](?:[a-z\d-]*[a-z\d])?)*\.(?:com|net|org|io|dev|app|cloud|arpa|edu|gov|mil|info|biz|xyz|tech|site|online|uk|ca|de|fr|au|jp|eu|localdomain|private))(?![\w-]|\.[a-z\d])/gi;
-const URL_HOST_RE = /\b(?:https?|wss?|ftp):\/\/(?:[^/\s@]+@)?([a-z\d](?:[a-z\d.-]*[a-z\d])?)(?=[:/?#\s]|$)/gi;
+const URL_HOST_RE = /(?:https?|wss?|ftp):\/\/(?:[^/\s@]+@)?(\[[0-9a-f:]+\]|[a-z\d](?:[a-z\d.-]*[a-z\d])?)(?![\w-]|\.[a-z\d])/gi;
 
 function isAllowedHostname(host: string): boolean {
   const lower = host.toLowerCase();
@@ -275,6 +275,11 @@ describe('planning fixture identifier guard', () => {
     ['hostname', 'box.tail1234.ts.net'],
     ['hostname', 'host.home.arpa'],
     ['hostname', 'http://devbox:8080'],
+    ['hostname', '[Docs](https://my-company.com)'],
+    ['hostname', '"url": "https://my-company.com"'],
+    ['hostname', '`http://devbox`'],
+    ['hostname', '<https://my-company.io>'],
+    ['hostname', 'http://[::1]:8080'],
     ...['10.1.2.3', '172.31.5.6', '192.168.3.4', '127.0.0.1'].map((ip) => ['private IPv4 address', ip]),
     ['SSH address', 'git@fixture.invalid:sample/repo.git'],
     ['SSH address', 'ssh://fixture.invalid/sample/repo'],
