@@ -1313,8 +1313,8 @@ UTF-8 `--docs` argument per line) and the accepted post-audit snapshot JSON
 Write the contracts file in UTF-8 with one PR path, a TAB and a literal term
 per line. Use `-` as the term for a changed non-documentation path with no
 contract. Account for every changed non-documentation path. Empty lines are
-ignored. Edge whitespace, control characters other than the separator TAB,
-and invalid UTF-8 are refused.
+ignored. The helper refuses terms with edge whitespace, and rejects control
+characters other than the separator TAB and invalid UTF-8 in either field.
 
 Stdout contains one JSON object. Each verdict binds `merge`, `baseTip`,
 `head`, `auditId`, `productSpec`, `docRootsSha256`, `snapshotSha256` and
@@ -1338,8 +1338,10 @@ non-documentation files from nested documents, and URL-encoded links.
 Literal substring matching can over-match. Symlinks, gitlinks and filtered
 files in the searched documentation count as hits when the leg has terms.
 The helper reads tracked filter attributes from a temporary index of
-`--head`. Paths containing LF or ending in CR decline because the term file
-cannot preserve them as one pattern.
+`--head`. Git still applies its standard local attribute overrides.
+A changed path containing LF or ending in CR returns
+`command-failed doc-guard terms newline-path` because the term file cannot
+preserve it as one pattern.
 
 For a receipt with `command-failed doc-guard grep-reverse exit 128` and
 `evidence=inv-1/doc-guard-9f8e7d6c5b4a-1/`, start with that directory's

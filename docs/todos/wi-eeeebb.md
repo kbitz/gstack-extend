@@ -1,0 +1,11 @@
+### [review:files=skills/review-and-prep.md|skills/references/review-and-prep/conditional-post-audit-classification.md|tests/skill-protocols-review-and-prep.test.ts] Test gap: Exercise agent handling of documentation guard refusal
+- **ID:** wi-eeeebb
+- **Filed by:** worker
+- **Test gap:** no demonstrated defect; filed under test-gaps=record
+- **Description:** Protocol locks and fence fixtures cover declined inputs and numbered captures. A live reviewer has no separate interaction fixture for stale evidence, doubt, corrected retry and terminal older-launcher handling.
+- **Hypothesis (untested):** Add a controlled interaction replay when reassessing merge-audit reuse on installed agents. Check that stale evidence does not receive audit credit.
+- **Upstream severity:** INFORMATIONAL
+- **Found in:** coverage-audit U04 and U05
+- **Evidence:** Coverage audit of the reviewed head traced the closest fixtures and found no reproduced defect.
+- **Context:** Filed by /review-and-prep at 413f74a before a PR existed.
+- **Effort:** ? (user triages in /roadmap)
