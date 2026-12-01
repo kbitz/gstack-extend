@@ -22,57 +22,18 @@ confirmed status.
 
 ## From Projects with no deploy target
 
-Set `_DEPLOY_DOC` to the instruction file the discovered land-and-deploy copy reads
-for `## Deploy Configuration` in the bound checkout (`CLAUDE.md` or `AGENTS.md`).
-Set `_DEPLOY_ALT` to the other file. Read it only if the host's file is absent.
-Act on the token printed by this read-only check.
+Pass the instruction file the discovered land-and-deploy copy reads for
+`## Deploy Configuration` in the bound checkout (`CLAUDE.md` or `AGENTS.md`)
+as `--doc` and the other file as `--alt`. The helper reads the alternate only
+when the host file is absent.
 
 ```bash
-_DEPLOY_DOC="<bound checkout's host instruction file>"
-_DEPLOY_ALT="<bound checkout's other instruction file>"
-[ -f "$_DEPLOY_DOC" ] || _DEPLOY_DOC="$_DEPLOY_ALT"
-if [ ! -f "$_DEPLOY_DOC" ]; then
-  echo "NOT_NO_DEPLOY"
-else
-  awk '
-    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
-    {
-      line = trim($(0))
-      if (match(line, /^(```+|~~~+)/)) {
-        delimiter = substr(line, 1, RLENGTH)
-        if (!fence) { fence = substr(delimiter, 1, 1); fence_len = length(delimiter) }
-        else if (substr(delimiter, 1, 1) == fence && length(delimiter) >= fence_len && trim(substr(line, RLENGTH + 1)) == "") fence = ""
-        next
-      }
-      if (fence) next
-      if ($(0) ~ /^## Deploy Configuration([ \t]*$| \(configured by \/setup-deploy\)[ \t]*$)/) { insec = 1; seen = 1; next }
-      if ($(0) ~ /^##? /) insec = 0
-      if (!insec) next
-      sub(/^- /, "", line)
-      i = index(line, ":")
-      if (i == 0) next
-      key = trim(substr(line, 1, i - 1))
-      gsub(/\*/, "", key)
-      lk = tolower(trim(key))
-      if (lk == "") next
-      if (lk == "merge method" || lk == "project type" || lk == "pre-merge") next
-      if (lk == "platform") pseen = 1
-      if (tolower(trim(substr(line, i + 1))) != "none") fail = 1
-    }
-    END { print (seen && pseen && !fail) ? "NO_DEPLOY" : "NOT_NO_DEPLOY" }
-  ' "$_DEPLOY_DOC"
-fi
+"<extend-root>/bin/deploy-config" --doc "<bound checkout's host instruction file>" --alt "<bound checkout's other instruction file>"
 ```
 
-`NO_DEPLOY` requires all of: the section exists; a `Platform` field is present;
-and every field value is exactly `none` (trimmed, case-insensitive), except
-`Merge method`, `Project type` and `Pre-merge`, which describe the merge, not
-a deploy target. Both files missing, a missing section or `Platform`, an empty
-field value, or any other value — a production URL, a deploy workflow, a
-deploy trigger, a status command, a health check, or any unlisted field —
-prints `NOT_NO_DEPLOY`.
-Only the exact section heading (optionally suffixed with
-`(configured by /setup-deploy)`) counts; fenced examples do not record setup.
+The helper prints `NO_DEPLOY` only for an active section with a `Platform` field
+and every deploy field set to `none`, and prints `NOT_NO_DEPLOY` otherwise. See
+`deploy-config --help` for the full rule.
 
 For `NO_DEPLOY`, apply **Projects with no deploy target** in the core. Inspect
 current workflows and platform files as land requires. An observed or expected

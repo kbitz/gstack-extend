@@ -305,7 +305,10 @@ export const MANUAL_TOUCHFILES: Record<string, string[]> = {
     'docs/source-tag-contract.md',
     'tests/roadmap-audit/packing-track-edges/**',
   ],
+  'tests/ship-and-land-helpers.test.ts': ['bin/trailer-check', 'bin/deploy-config'],
   'tests/skill-protocols-ship-and-land.test.ts': [
+    'bin/trailer-check',
+    'bin/deploy-config',
     skill('ship-and-land'),
     skillRefs('ship-and-land'),
     skill('review-and-prep'),

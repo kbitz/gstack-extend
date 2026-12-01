@@ -7,11 +7,11 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { agentShells, extractFences, runShell, scopedEnv } from './helpers/extend-root.ts';
-import { makeBaseTmp } from './helpers/fixture-repo.ts';
+import { extractFences, runShell, scopedEnv } from './helpers/extend-root.ts';
+import { makeBaseTmp, makeEmptyRepo } from './helpers/fixture-repo.ts';
 import { referenceText, skillSection } from './helpers/skill-protocols.ts';
 
 const ROOT = join(import.meta.dir, '..');
@@ -438,6 +438,47 @@ function checkStoppedTelemetryLock({ ship, telemetry }: Documents): string[] {
   return violations;
 }
 
+const TRAILER_SINCE = '<full SHA: local HEAD bound in Step 1, or the last tip this invocation pushed>';
+const TRAILER_BASE = '<full SHA: fetched base tip>';
+const DEPLOY_HOST = "<bound checkout's host instruction file>";
+const DEPLOY_ALT = "<bound checkout's other instruction file>";
+
+function checkTrailerCallLock(docs: Documents): string[] {
+  const reference = docs['conditional-trailer-check'];
+  const core = skillSection(docs.ship, '### Commit without co-author trailers');
+  const fences = extractFences(reference);
+  const call = `"<extend-root>/bin/trailer-check" --repo "<bound checkout>" --since "${TRAILER_SINCE}" --base "${TRAILER_BASE}"`;
+  const violations = missingTokens(core, [
+    "Drop the `Co-Authored-By` line from ship's commit template.",
+    'Run this check after each ship step that commits and before every push.',
+    'so the check covers only commits this invocation created;',
+    '`BLOCKED` stops the push, and so does a missing helper or any result other than `CLEAN` or `STRIPPED`.',
+    'Require exit 0 to proceed.',
+  ]);
+  const markers = reference.match(/^ {0,3}(?:`{3,}|~{3,})/gm) ?? [];
+  if (markers.length !== 2 || fences.length !== 1 || fences[0]!.body.trim() !== call) {
+    violations.push('the trailer reference must have one fence with the bound trailer-check call');
+  }
+  if (/git (?:hash-object|update-ref)|re-hashes/i.test(reference + '\n' + core) || /Cursor/i.test(core)) {
+    violations.push('the trailer reference and core must delegate rewrite mechanics and the core must omit Cursor');
+  }
+  return violations;
+}
+
+function checkDeployConfigCallLock(docs: Documents): string[] {
+  const reference = skillSection(docs['conditional-land-adapters'], '## From Projects with no deploy target');
+  const core = skillSection(docs.ship, '### Projects with no deploy target');
+  const fences = extractFences(reference);
+  const call = `"<extend-root>/bin/deploy-config" --doc "${DEPLOY_HOST}" --alt "${DEPLOY_ALT}"`;
+  const violations = missingTokens(core, [
+    'A missing helper, a failed run or any other output counts as `NOT_NO_DEPLOY`.',
+  ]);
+  if (fences.length !== 1 || fences[0]!.body.trim() !== call || /\bawk\b/.test(reference)) {
+    violations.push('the classifier reference must delegate parsing to deploy-config with both bound instruction files');
+  }
+  return violations;
+}
+
 function checkDeployInstructionFileLock(docs: Documents): string[] {
   const section = skillSection(docs['conditional-land-adapters'], '## From Projects with no deploy target');
   const lead = section.split('\n```')[0]!;
@@ -478,6 +519,15 @@ const MUTATION_ROWS: { name: string; lock: Lock; mutate: (docs: Documents) => Do
   { name: 'release-only rollback command', lock: checkReleaseOnlyTokensLock, mutate: replaceIn('conditional-release-only', 'git reset --keep', 'git reset --soft') },
   { name: 'release-only hand-back label', lock: checkHandBackLock, mutate: replaceIn('handBackFixture', '\nRelease state:', '\nRelease status:') },
   { name: 'merge-gate example', lock: checkMergeGateExampleLock, mutate: replaceIn('ship', 'head <full head SHA>: CI NO_CHECKS', 'head <full head SHA>: CI PENDING') },
+  { name: 'trailer helper call loses repository binding', lock: checkTrailerCallLock, mutate: replaceIn('conditional-trailer-check', ' --repo "<bound checkout>"', '') },
+  { name: 'trailer reference gains a second fence', lock: checkTrailerCallLock, mutate: appendTo('conditional-trailer-check', '\n```text\nextra example\n```\n') },
+  { name: 'trailer reference restores inline rewrite', lock: checkTrailerCallLock, mutate: replaceIn('conditional-trailer-check', 'The check reports', 'Run git hash-object. The check reports') },
+  { name: 'trailer core restores rewrite explanation', lock: checkTrailerCallLock, mutate: replaceIn('ship', 'pass the fetched base tip as `--base`.', 'pass the fetched base tip as `--base`. It re-hashes commits.') },
+  { name: 'trailer core restores retired host mention', lock: checkTrailerCallLock, mutate: replaceIn('ship', "Some hosts' commit", "Cursor's commit") },
+  { name: 'trailer core proceeds on failed helper', lock: checkTrailerCallLock, mutate: replaceIn('ship', 'Require exit 0 to proceed.', '') },
+  { name: 'classifier helper call loses alternate binding', lock: checkDeployConfigCallLock, mutate: replaceIn('conditional-land-adapters', ` --alt "${DEPLOY_ALT}"`, '') },
+  { name: 'classifier reference restores inline parsing', lock: checkDeployConfigCallLock, mutate: replaceIn('conditional-land-adapters', 'The helper prints', 'Run awk. The helper prints') },
+  { name: 'classifier core omits failure fallback', lock: checkDeployConfigCallLock, mutate: replaceIn('ship', 'A missing helper, a failed run or any other output counts as `NOT_NO_DEPLOY`.', '') },
   { name: 'NO_DEPLOY classifier result', lock: checkLandingAdapterLock, mutate: replaceAllIn('conditional-land-adapters', 'NOT_NO_DEPLOY', 'UNKNOWN') },
   { name: 'first-run adapter placement', lock: checkLandingAdapterLock, mutate: replaceIn('ship', '### First-run setup when stopping at the merge gate', '### Removed adapter') },
   { name: 'no-deploy fact omitted before approval', lock: checkLandingAdapterLock, mutate: replaceIn('ship', 'record the no-deploy target before approval', 'record the no-deploy target after approval') },
@@ -560,330 +610,55 @@ describe('ship-and-land kept contract locks fail on mutation', () => {
   });
 });
 
-describe('release-only ship path', () => {
-  describe('co-author trailer check', () => {
-    const PLACEHOLDER = '<full SHA: local HEAD bound in Step 1, or the last tip this invocation pushed>';
-    const section = skillSection(ship, '### Commit without co-author trailers');
-    const trailerRef = referenceText('ship-and-land', 'conditional-trailer-check');
-    const fences = extractFences(trailerRef).filter((f) => f.body.includes('TRAILERS:'));
-    const block = fences[0]?.body ?? '';
-    const tmp = makeBaseTmp('skill-protocols-trailers-');
-    afterAll(() => rmSync(tmp, { recursive: true, force: true }));
-    const home = join(tmp, 'home');
-    mkdirSync(home, { recursive: true });
-    const gitEnv = scopedEnv(home, { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' });
-    const git = (cwd: string, args: string[], input?: string) => {
-      const r = spawnSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], {
-        cwd, env: gitEnv, encoding: 'utf8', input, timeout: 15_000,
-      });
-      if (r.status !== 0) throw new Error(`fixture git ${args.join(' ')}: ${r.stderr}`);
-      return r.stdout.trim();
-    };
-    const TRAILERS = '\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nCo-authored-by: Cursor <cursoragent@cursor.com>\n';
-    let n = 0;
-    function repo() {
-      const cwd = join(tmp, `repo-${++n}`);
-      mkdirSync(cwd, { recursive: true });
-      git(cwd, ['init', '--quiet', '--initial-branch=feature/release']);
-      writeFileSync(join(cwd, 'VERSION'), '1.0.0.0\n');
-      git(cwd, ['add', 'VERSION']);
-      git(cwd, ['commit', '--quiet', '-m', 'feat: base']);
-      return { cwd, since: git(cwd, ['rev-parse', 'HEAD']) };
-    }
-    function commit(cwd: string, file: string, message: string) {
-      writeFileSync(join(cwd, file), `${file}\n`);
-      git(cwd, ['add', file]);
-      git(cwd, ['commit', '--quiet', '-m', message]);
-      return git(cwd, ['rev-parse', 'HEAD']);
-    }
-    function sign(cwd: string, sha: string) {
-      const raw = git(cwd, ['cat-file', 'commit', sha]);
-      const split = raw.indexOf('\n\n');
-      const signed = git(cwd, ['hash-object', '-t', 'commit', '-w', '--stdin'],
-        `${raw.slice(0, split)}\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n fixture\n -----END PGP SIGNATURE-----${raw.slice(split)}\n`);
-      git(cwd, ['update-ref', 'refs/heads/feature/release', signed]);
-      return signed;
-    }
-    const header = (cwd: string, sha: string) => git(cwd, ['cat-file', 'commit', sha]).split('\n\n')[0];
-    const message = (cwd: string, rev: string) => git(cwd, ['log', '-1', '--format=%B', rev]);
-    const parents = (cwd: string, rev: string) => git(cwd, ['rev-list', '--parents', '-n', '1', rev]).split(' ').slice(1);
-    const tree = (cwd: string, rev: string) => git(cwd, ['rev-parse', `${rev}^{tree}`]);
-    const run = (cwd: string, since: string, shell: ReturnType<typeof agentShells>[number], base = since) =>
-      runShell(shell.shell, shell.args, block.replace(PLACEHOLDER, since).replace('<full SHA: fetched base tip>', base), gitEnv, cwd);
+describe('ship-and-land helper calls', () => {
+  const trailerCall = extractFences(references['conditional-trailer-check'])[0]!.body;
+  const deployCall = extractFences(skillSection(references['conditional-land-adapters'], '## From Projects with no deploy target'))[0]!.body;
 
-    test('the block has exactly one start-point placeholder and a first-parent range', () => {
-      expect(fences.length).toBe(1);
-      expect(block.split(PLACEHOLDER).length - 1).toBe(1);
-      expect(block).toContain('--first-parent');
-      const flat = section.replace(/\s+/g, ' ');
-      expect(flat).toContain("Drop the `Co-Authored-By` line from ship's commit template.");
-      expect(flat).toContain('Run this check after each ship step that commits and before every push.');
-      expect(flat).toContain('so the check covers only commits this invocation created;');
-    });
-
-    for (const shell of agentShells()) {
-      test(`${shell.shell}: preserves published base commits after a fast-forward`, () => {
-        const { cwd, since } = repo();
-        git(cwd, ['checkout', '--quiet', '-b', 'main']);
-        const publishedBase = commit(cwd, 'base.txt', `feat: published base${TRAILERS}`);
-        git(cwd, ['checkout', '--quiet', 'feature/release']);
-        git(cwd, ['merge', '--quiet', '--ff-only', 'main']);
-        const clean = run(cwd, since, shell, publishedBase);
-        expect(clean.status).toBe(0);
-        expect(git(cwd, ['rev-parse', 'HEAD'])).toBe(publishedBase);
-        const release = commit(cwd, 'CHANGELOG.md', `chore: release${TRAILERS}`);
-        const result = run(cwd, since, shell, publishedBase);
-        expect(result.status).toBe(0);
-        expect(parents(cwd, 'HEAD')).toEqual([publishedBase]);
-        expect(message(cwd, publishedBase)).toContain('Co-Authored-By:');
-        expect(message(cwd, 'HEAD')).not.toMatch(/co-authored-by:/i);
-        expect(tree(cwd, 'HEAD')).toBe(tree(cwd, release));
-      });
-
-      test(`${shell.shell}: blocks a starting point outside the first-parent chain`, () => {
-        const { cwd, since: root } = repo();
-        git(cwd, ['branch', 'main']);
-        const since = commit(cwd, 'feature.txt', 'feat: prepared work');
-        git(cwd, ['checkout', '--quiet', 'main']);
-        const publishedBase = commit(cwd, 'base.txt', `feat: published base${TRAILERS}`);
-        git(cwd, ['merge', '--quiet', '--no-ff', '-m', 'Merge feature', 'feature/release']);
-        const reverseMerge = git(cwd, ['rev-parse', 'HEAD']);
-        git(cwd, ['checkout', '--quiet', 'feature/release']);
-        git(cwd, ['merge', '--quiet', '--ff-only', reverseMerge]);
-        const originalHead = commit(cwd, 'CHANGELOG.md', `chore: release${TRAILERS}`);
-        expect(parents(cwd, reverseMerge)).toEqual([publishedBase, since]);
-        expect(parents(cwd, publishedBase)).toEqual([root]);
-        expect(run(cwd, since, shell, publishedBase).status).not.toBe(0);
-        expect(git(cwd, ['rev-parse', 'HEAD'])).toBe(originalHead);
-      });
-
-      test(`${shell.shell}: strips trailers from the new HEAD and keeps its object header`, () => {
-        const { cwd, since } = repo();
-        const old = commit(cwd, 'CHANGELOG.md', `chore: bump version and changelog (v1.2.3.4)\n\nBody line.${TRAILERS}`);
-        const r = run(cwd, since, shell);
-        expect(r.status).toBe(0);
-        expect(r.stdout).toContain(`TRAILERS: STRIPPED ${old} -> `);
-        const head = git(cwd, ['rev-parse', 'HEAD']);
-        expect(head).not.toBe(old);
-        expect(message(cwd, 'HEAD')).toBe('chore: bump version and changelog (v1.2.3.4)\n\nBody line.');
-        expect(header(cwd, head)).toBe(header(cwd, old));
-        expect(git(cwd, ['status', '--porcelain'])).toBe('');
-        const again = run(cwd, since, shell);
-        expect(again.status).toBe(0);
-        expect(again.stdout.trim()).toBe('TRAILERS: CLEAN');
-      });
-
-      test(`${shell.shell}: leaves a clean range untouched`, () => {
-        const { cwd, since } = repo();
-        const clean = commit(cwd, 'CHANGELOG.md', 'chore: bump version and changelog (v1.2.3.4)');
-        const r = run(cwd, since, shell);
-        expect(r.status).toBe(0);
-        expect(r.stdout.trim()).toBe('TRAILERS: CLEAN');
-        expect(git(cwd, ['rev-parse', 'HEAD'])).toBe(clean);
-      });
-
-      test(`${shell.shell}: rewrites an earlier commit and re-parents its descendants`, () => {
-        const { cwd, since } = repo();
-        const earlier = commit(cwd, 'a.txt', `fix: earlier${TRAILERS}`);
-        const tip = commit(cwd, 'CHANGELOG.md', 'chore: bump version and changelog (v1.2.3.4)');
-        const r = run(cwd, since, shell);
-        expect(r.status).toBe(0);
-        expect(r.stdout).toContain(`TRAILERS: STRIPPED ${tip} -> `);
-        expect(message(cwd, 'HEAD~1')).toBe('fix: earlier');
-        expect(message(cwd, 'HEAD')).toBe('chore: bump version and changelog (v1.2.3.4)');
-        expect(parents(cwd, 'HEAD~1')).toEqual([since]);
-        expect(tree(cwd, 'HEAD~1')).toBe(tree(cwd, earlier));
-        expect(tree(cwd, 'HEAD')).toBe(tree(cwd, tip));
-      });
-
-      test(`${shell.shell}: ignores co-authored base commits a merge brings in`, () => {
-        const { cwd, since } = repo();
-        git(cwd, ['branch', 'main']);
-        git(cwd, ['checkout', '--quiet', 'main']);
-        const upstream = commit(cwd, 'b.txt', 'feat: b (#12)\n\nCo-authored-by: Alice <alice@example.invalid>\n');
-        git(cwd, ['checkout', '--quiet', 'feature/release']);
-        git(cwd, ['merge', '--quiet', '--no-ff', '-m', "Merge branch 'main'", 'main']);
-        const merge = git(cwd, ['rev-parse', 'HEAD']);
-        const clean = run(cwd, since, shell);
-        expect(clean.status).toBe(0);
-        expect(clean.stdout.trim()).toBe('TRAILERS: CLEAN');
-        expect(git(cwd, ['rev-parse', 'HEAD'])).toBe(merge);
-        // A host wrapper's trailer on the merge itself is stripped; the base side is untouched.
-        git(cwd, ['reset', '--quiet', '--keep', since]);
-        git(cwd, ['merge', '--quiet', '--no-ff', '-m', `Merge branch 'main'${TRAILERS}`, 'main']);
-        const r = run(cwd, since, shell);
-        expect(r.status).toBe(0);
-        expect(r.stdout).toContain('TRAILERS: STRIPPED');
-        expect(message(cwd, 'HEAD')).toBe("Merge branch 'main'");
-        expect(parents(cwd, 'HEAD')).toEqual([since, upstream]);
-        expect(message(cwd, upstream)).toContain('Co-authored-by: Alice');
-      });
-
-      test(`${shell.shell}: never rewrites a signed commit but passes one it need not change`, () => {
-        const blocked = repo();
-        const signed = sign(blocked.cwd, commit(blocked.cwd, 'CHANGELOG.md', `chore: bump${TRAILERS}`));
-        const r = run(blocked.cwd, blocked.since, shell);
-        expect(r.status).not.toBe(0);
-        expect(r.stdout).toContain(`TRAILERS: BLOCKED — ${signed} is signed`);
-        expect(git(blocked.cwd, ['rev-parse', 'HEAD'])).toBe(signed);
-
-        const kept = repo();
-        const signedClean = sign(kept.cwd, commit(kept.cwd, 'a.txt', 'fix: signed and clean'));
-        commit(kept.cwd, 'CHANGELOG.md', `chore: bump${TRAILERS}`);
-        const ok = run(kept.cwd, kept.since, shell);
-        expect(ok.status).toBe(0);
-        expect(ok.stdout).toContain('TRAILERS: STRIPPED');
-        expect(parents(kept.cwd, 'HEAD')).toEqual([signedClean]);
-      });
-
-      test(`${shell.shell}: blocks when HEAD does not descend from the start point`, () => {
-        const { cwd } = repo();
-        git(cwd, ['checkout', '--quiet', '-b', 'other']);
-        const sibling = commit(cwd, 'b.txt', 'chore: sibling');
-        git(cwd, ['checkout', '--quiet', 'feature/release']);
-        const tip = commit(cwd, 'CHANGELOG.md', `chore: bump${TRAILERS}`);
-        const r = run(cwd, sibling, shell);
-        expect(r.status).not.toBe(0);
-        expect(r.stdout).toContain(`TRAILERS: BLOCKED — HEAD does not descend from ${sibling}`);
-        expect(git(cwd, ['rev-parse', 'HEAD'])).toBe(tip);
-      });
-
-      // Value: protects=a detached HEAD or an unresolvable base stops the check with no CLEAN or STRIPPED verdict and leaves history untouched; fails_when=the symbolic-ref guard is dropped or the check rewrites on a bad base; why_new=every other case runs on a branch with a valid base; seam=none; no_claim=the base half pins the outcome, not the individual base guard
-      test(`${shell.shell}: stops on an unresolvable base or a detached HEAD`, () => {
-        const { cwd, since } = repo();
-        const tip = commit(cwd, 'CHANGELOG.md', `chore: bump${TRAILERS}`);
-        const unresolvable = run(cwd, since, shell, '0'.repeat(40));
-        expect(unresolvable.status).not.toBe(0);
-        expect(unresolvable.stdout).not.toMatch(/^TRAILERS: (CLEAN|STRIPPED)/m);
-        expect(git(cwd, ['rev-parse', 'HEAD'])).toBe(tip);
-        git(cwd, ['checkout', '--quiet', '--detach']);
-        const detached = run(cwd, since, shell);
-        expect(detached.status).not.toBe(0);
-        expect(detached.stdout).toContain('TRAILERS: BLOCKED — detached HEAD');
-        expect(git(cwd, ['rev-parse', 'HEAD'])).toBe(tip);
-        expect(message(cwd, 'HEAD')).toContain('Co-Authored-By:');
-      });
-
-      // Value: protects=an empty range reports CLEAN and never rewrites the prepared commit at the start point; fails_when=a range guard misfires and rewrites or blocks prepared history; why_new=every other case has at least one commit in range; seam=none; no_claim=none beyond protects
-      test(`${shell.shell}: leaves an empty range and the prepared commit alone`, () => {
-        const { cwd, since: base } = repo();
-        const prepared = commit(cwd, 'a.txt', `feat: prepared${TRAILERS}`);
-        const r = run(cwd, prepared, shell, base);
-        expect(r.status).toBe(0);
-        expect(r.stdout.trim()).toBe('TRAILERS: CLEAN');
-        expect(git(cwd, ['rev-parse', 'HEAD'])).toBe(prepared);
-        expect(message(cwd, 'HEAD')).toContain('Co-Authored-By:');
-      });
-
-      // Value: protects=a commit whose whole message is a co-author trailer is blocked instead of rewritten to an empty message; fails_when=the empty-message guard is removed and an empty-message commit is written; why_new=no fixture has a trailer-only message; seam=none; no_claim=none beyond protects
-      test(`${shell.shell}: blocks a commit whose whole message is a co-author trailer`, () => {
-        const { cwd, since } = repo();
-        const only = commit(cwd, 'CHANGELOG.md', 'Co-authored-by: Cursor <cursoragent@cursor.com>');
-        const r = run(cwd, since, shell);
-        expect(r.status).not.toBe(0);
-        expect(r.stdout).toContain(`TRAILERS: BLOCKED — ${only} would have an empty message`);
-        expect(git(cwd, ['rev-parse', 'HEAD'])).toBe(only);
-      });
+  // Value: protects=the skill passes only documented helper flags; fails_when=a reference and its CLI help drift apart; why_new=references now call stable helper interfaces; seam=reference fences and helper help
+  test('reference flags appear in helper help', () => {
+    for (const [helper, call] of [['trailer-check', trailerCall], ['deploy-config', deployCall]] as const) {
+      const result = spawnSync(join(ROOT, 'bin', helper), ['--help'], { encoding: 'utf8', timeout: 15_000 });
+      expect(result.status).toBe(0);
+      const flags = call.replace(/"[^"]*"/g, '').match(/--[a-z-]+/g) ?? [];
+      expect(flags.length).toBeGreaterThan(0);
+      const documented = result.stdout.match(/--[a-z-]+/g) ?? [];
+      for (const flag of flags) expect(documented).toContain(flag);
     }
   });
-});
 
-describe('ship-and-land first-run and no-deploy landing adapters', () => {
-  const landAdaptersRef = references['conditional-land-adapters'];
-  describe('no-deploy classifier', () => {
-    const fences = extractFences(landAdaptersRef).filter((f) => f.body.includes('NOT_NO_DEPLOY'));
-    const block = fences[0]?.body ?? '';
-    const tmp = makeBaseTmp('skill-protocols-no-deploy-');
-    afterAll(() => rmSync(tmp, { recursive: true, force: true }));
-    const home = join(tmp, 'home');
-    mkdirSync(home, { recursive: true });
-    const HOST_PLACEHOLDER = "<bound checkout's host instruction file>";
-    const ALTERNATE_PLACEHOLDER = "<bound checkout's other instruction file>";
-    const LINK_TO_ALTERNATE = Symbol('host file links to alternate');
-    type HostContent = string | null | typeof LINK_TO_ALTERNATE;
-    let n = 0;
-    function classify(host: HostContent, alternate: string | null, shell: ReturnType<typeof agentShells>[number]) {
-      const checkout = join(tmp, `checkout-${++n}`);
-      mkdirSync(checkout);
-      const hostFile = join(checkout, 'AGENTS.md');
-      const alternateFile = join(checkout, 'CLAUDE.md');
-      if (alternate !== null) writeFileSync(alternateFile, alternate);
-      if (host === LINK_TO_ALTERNATE) symlinkSync(alternateFile, hostFile);
-      else if (host !== null) writeFileSync(hostFile, host);
-      const script = block.replace(HOST_PLACEHOLDER, '$TEST_HOST_DOC').replace(ALTERNATE_PLACEHOLDER, '$TEST_ALTERNATE_DOC');
-      return runShell(shell.shell, shell.args, script, scopedEnv(home, {
-        TEST_HOST_DOC: hostFile,
-        TEST_ALTERNATE_DOC: alternateFile,
-      }));
-    }
-    // Value: protects=the classifier receives both selected paths as data; fails_when=either placeholder is missing; why_new=the old fence had only a CLAUDE.md input; seam=classifier shell fence
-    test('classifier fence takes the host and alternate files as data', () => {
-      expect(block).toContain(`_DEPLOY_DOC="${HOST_PLACEHOLDER}"`);
-      expect(block).toContain(`_DEPLOY_ALT="${ALTERNATE_PLACEHOLDER}"`);
-    });
-    const ALL_NONE = [
-      '# Project',
-      '',
-      '## Deploy Configuration (configured by /setup-deploy)',
-      '- Platform: none',
-      '- Production URL: none',
-      '- Deploy workflow: none',
-      '- Deploy status command: none',
-      '- Merge method: squash',
-      '- Project type: CLI',
-      '- Post-deploy health check: none',
-      '',
-      '### Custom deploy hooks',
-      '- Pre-merge: none',
-      '- Deploy trigger: none',
-      '- Deploy status: none',
-      '- Health check: none',
-      '',
-      '## Later section',
-      '- Platform: fly',
-      '',
-    ].join('\n');
-    const CASES: Array<[name: string, host: HostContent, expected: string, alternate?: string]> = [
-      ['an all-none configured section', ALL_NONE, 'NO_DEPLOY'],
-      ['platform-only none', '## Deploy Configuration\n- Platform: none\n', 'NO_DEPLOY'],
-      ['case-insensitive none values', '## Deploy Configuration\n- Platform: None\n- Deploy trigger: NONE\n', 'NO_DEPLOY'],
-      // Value: protects=trimmed and emphasized config keys and values classify consistently; fails_when=key emphasis stripping or whitespace normalization is removed; why_new=existing fixtures use plain keys and unpadded values; seam=none; no_claim=agent execution
-      ['trimmed and emphasized fields', '## Deploy Configuration\n  - **Platform** : \t None \t\n  - **Deploy trigger** : \t NONE \t\n', 'NO_DEPLOY'],
-      // Value: protects=non-deploy merge hooks remain usable; fails_when=Pre-merge loses its exemption; why_new=ALL_NONE uses none for that hook; seam=none; no_claim=agent execution
-      ['a pre-merge command without a deploy target', ALL_NONE.replace('- Pre-merge: none', '- Pre-merge: bun run build'), 'NO_DEPLOY'],
-      // Value: protects=only active configuration authorizes no-deploy; fails_when=a fenced example is treated as configuration; why_new=existing cases are unfenced; seam=none; no_claim=agent execution
-      ['a fenced example without active configuration', '# Usage\n```markdown\n## Deploy Configuration\n- Platform: none\n```\n', 'NOT_NO_DEPLOY'],
-      ['a tilde-fenced example', '~~~markdown\n## Deploy Configuration\n- Platform: none\n~~~\n', 'NOT_NO_DEPLOY'],
-      ['a shorter inner fence does not close an example', '````markdown\n```\n## Deploy Configuration\n- Platform: none\n````\n', 'NOT_NO_DEPLOY'],
-      ['active configuration after an example', '```markdown\n## Deploy Configuration\n- Platform: fly\n```\n' + ALL_NONE, 'NO_DEPLOY'],
-      ['a fenced heading cannot hide a later deploy field', '## Deploy Configuration\n- Platform: none\n```markdown\n## Example\n```\n- Deploy trigger: automatic on push to main\n', 'NOT_NO_DEPLOY'],
-      ['a similarly named documentation section', '## Deploy Configuration Notes\n- Platform: none\n', 'NOT_NO_DEPLOY'],
-      ['a real deploy configuration', ALL_NONE.replace('- Platform: none', '- Platform: fly').replace('- Production URL: none', '- Production URL: https://app.example.com'), 'NOT_NO_DEPLOY'],
-      ['platform none but a production URL', '## Deploy Configuration\n- Platform: none\n- Production URL: https://x.example\n', 'NOT_NO_DEPLOY'],
-      ['platform none but a deploy trigger', '## Deploy Configuration\n- Platform: none\n- Deploy trigger: automatic on push to main\n', 'NOT_NO_DEPLOY'],
-      ['an unlisted non-none field', '## Deploy Configuration\n- Platform: none\n- Fly app: myapp\n', 'NOT_NO_DEPLOY'],
-      ['a duplicate platform that is not none', '## Deploy Configuration\n- Platform: none\n- Platform: fly\n', 'NOT_NO_DEPLOY'],
-      ['an empty field value', '## Deploy Configuration\n- Platform: none\n- Production URL:\n', 'NOT_NO_DEPLOY'],
-      ['no Platform field', '## Deploy Configuration\n- Production URL: none\n', 'NOT_NO_DEPLOY'],
-      ['no Deploy Configuration section', '# Project\n- Platform: none\n', 'NOT_NO_DEPLOY'],
-      // Value: protects=an absent host file may fall back to an all-none alternate; fails_when=the classifier checks only the primary file; why_new=the former input only allowed CLAUDE.md; seam=classifier shell fence
-      ['a missing host file with an all-none alternate', null, 'NO_DEPLOY', ALL_NONE],
-      // Value: protects=an existing host file controls classification even with no configured section; fails_when=the classifier falls back on a missing section; why_new=old cases had no alternate; seam=classifier shell fence
-      ['a host file without the section and an all-none alternate', '# Project\n', 'NOT_NO_DEPLOY', ALL_NONE],
-      // Value: protects=no evidence stays NOT_NO_DEPLOY when both paths are absent; fails_when=the fallback defaults to NO_DEPLOY; why_new=the original missing-file case covered only one path; seam=classifier shell fence
-      ['both instruction files missing', null, 'NOT_NO_DEPLOY'],
-      // Value: protects=the host file can be a symlink to the alternate's regular file; fails_when=a symlinked config cannot classify its all-none section; why_new=all original fixtures used regular files; seam=classifier shell fence
-      ['a host file symlinked to an all-none alternate', LINK_TO_ALTERNATE, 'NO_DEPLOY', ALL_NONE],
-    ];
-    for (const shell of agentShells()) {
-      for (const [name, host, expected, alternate = null] of CASES) {
-        // Value: protects=the classifier prints the token the adapter acts on, failing safe to today's behavior on anything but a recorded all-none target; fails_when=a parse change widens or narrows NO_DEPLOY; why_new=the fence is new executable skill logic; seam=none
-        test(`${shell.shell}: ${name} prints ${expected}`, () => {
-          const r = classify(host, alternate, shell);
-          expect(r.status).toBe(0);
-          expect(r.stdout.trim()).toBe(expected);
-        });
-      }
-    }
+  const tmp = makeBaseTmp('ship-and-land-helper-calls-');
+  afterAll(() => rmSync(tmp, { recursive: true, force: true }));
+  const home = join(tmp, 'home');
+  mkdirSync(home);
+  const gitEnv = scopedEnv(home, { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' });
+
+  // Value: protects=a filled trailer reference fence calls the helper in the bound checkout; fails_when=the documented command cannot check a clean repo; why_new=the caller and rewrite are shipped separately; seam=reference call and executable
+  test('the trailer reference reports CLEAN in a clean repo', () => {
+    const repo = makeEmptyRepo(tmp);
+    const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: repo, env: gitEnv, encoding: 'utf8' });
+    expect(head.status).toBe(0);
+    const call = trailerCall.replace('<extend-root>', '$TEST_EXTEND_ROOT')
+      .replace('<bound checkout>', '$TEST_REPO')
+      .replace(TRAILER_SINCE, '$TEST_HEAD')
+      .replace(TRAILER_BASE, '$TEST_HEAD');
+    const result = runShell('bash', ['-c'], call, {
+      ...gitEnv, TEST_EXTEND_ROOT: ROOT, TEST_REPO: repo, TEST_HEAD: head.stdout.trim(),
+    }, tmp);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe('TRAILERS: CLEAN\n');
+  });
+
+  // Value: protects=a filled classifier reference fence reports the expected token; fails_when=the documented command cannot consume the chosen files; why_new=the caller and parser are shipped separately; seam=reference call and executable
+  test('the classifier reference reports NO_DEPLOY for an all-none file', () => {
+    const primary = join(tmp, 'host instructions.md');
+    writeFileSync(primary, '## Deploy Configuration\n- Platform: none\n- Production URL: none\n');
+    const call = deployCall.replace('<extend-root>', '$TEST_EXTEND_ROOT')
+      .replace(DEPLOY_HOST, '$TEST_HOST')
+      .replace(DEPLOY_ALT, '$TEST_ALT');
+    const result = runShell('bash', ['-c'], call, scopedEnv(home, {
+      TEST_EXTEND_ROOT: ROOT, TEST_HOST: primary, TEST_ALT: join(tmp, 'other instructions.md'),
+    }), tmp);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe('NO_DEPLOY\n');
   });
 });

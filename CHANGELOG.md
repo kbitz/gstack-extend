@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.140.0] - 2026-11-30
+
+### Fixed
+
+- During `/ship-and-land` and `bin/deploy-config`, `bin/trailer-check` requires complete commit IDs and stops before updating the named branch when a Git read fails.
+
+### Upgrade notes
+
+- Pass complete commit IDs to `/ship-and-land`, `bin/trailer-check`, and `bin/deploy-config`. A failed Git read stops the named branch update.
+
 ## [0.139.1] - 2026-11-30
 
 ### Fixed
