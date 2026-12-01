@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import { createMergeCheckGitRunner, displayPath, mergeCheckDiffArgs, nulPaths, repoPath, spawnCause, type GitRunner } from './merge-check.ts';
 import { isObj, truncate80 } from './state.ts';
@@ -9,13 +9,13 @@ export const docGuardUsageFix = 'Rerun as: ' + DOC_GUARD_USAGE + ' (see doc-guar
 export const docGuardInternalFix = 'Decline this merge as command-failed, retain doc-guard.err, and follow the guard decline rule without retrying or taking the Degraded path.';
 export const docGuardCaptureNames = [
   'toplevel', 'side-merge-base', 'pr-merge-base', 'merge-in-head', 'side-in-base', 'base-paths', 'pr-paths',
-  'head-tree', 'check-attr', 'grep-forward', 'grep-reverse',
+  'head-tree', 'attribute-tree', 'check-attr', 'grep-forward', 'grep-reverse',
 ] as const;
 export const docGuardFailureContexts = [
   'evidence missing|unreadable|symlink|exists',
-  'contracts missing|unreadable|malformed line <n> whitespace|control|encoding|uncovered <display path>|unknown-path <display path>',
+  'contracts missing|unreadable|write-failed|malformed line <n> whitespace|control|encoding|uncovered <display path>|unknown-path <display path>',
   'binding merge-in-head|side-in-base',
-  'terms newline-path',
+  'terms newline-path|write-failed',
   '<capture> exit <n>',
   '<capture> spawn-failed <enoent|eacces|timeout|overflow|error|signal NAME>',
   '<capture> unparsable',
@@ -31,6 +31,7 @@ const evidenceFiles = [
 const shaPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const docExtension = /\.(md|mdx|markdown|rst|adoc)$/i;
 const invalidTextPath = /[\p{Cc}\p{Cs}\uFFFD]/u;
+const guardFailed = 'merge-guard-failed';
 
 export class DocGuardUsageError extends Error {}
 
@@ -43,6 +44,7 @@ export function docGuardHelp(): string {
     'doc-guard — evaluate the documentation-audit merge guard against the --head tree',
     'Usage: ' + DOC_GUARD_USAGE,
     '  SHAs: full lowercase hex. FILE and DIR: absolute paths. Product spec: repository-relative.',
+    '  --merge: a two-parent base merge already qualified by the caller.',
     '  --audit-id: matches the roots filename and snapshot audit_id.',
     '  --doc-roots: doc-roots-<audit_id>.txt with one UTF-8 root per LF line (comma parts also count).',
     '  --snapshot: JSON object with string audit_id and a docs array of repository-relative paths.',
@@ -110,14 +112,14 @@ function parseArgs(argv: string[]) {
 type Leg = 'forward' | 'reverse';
 type GuardLeg = 'overlap' | Leg;
 type Capture = typeof docGuardCaptureNames[number];
-type Token = 'docs-roots-unreadable' | 'merge-guard-failed' | 'command-failed';
+type Token = 'docs-roots-unreadable' | typeof guardFailed | 'command-failed';
 type Hashes = Record<'docRootsSha256' | 'snapshotSha256' | 'contractsSha256', string | null>;
 type Counts = { basePaths: number; prPaths: number; searched: Record<Leg, number>; terms: Record<Leg, number> };
 type Binding = Hashes & Pick<ReturnType<typeof parseArgs>, 'merge' | 'baseTip' | 'head' | 'auditId' | 'productSpec'>;
 export type DocGuardResult = Binding & (
   | { result: 'pass'; counts: Counts; retry: 'never'; side_effects: 'evidence' }
   | { result: 'fail'; counts: Counts; guard: GuardLeg[]; overlap: string[]; forward: string[]; reverse: string[];
-      token: 'merge-guard-failed'; context: string; retry: 'never'; side_effects: 'evidence' }
+      token: typeof guardFailed; context: string; retry: 'never'; side_effects: 'evidence' }
   | { result: 'decline'; token: Exclude<Token, 'command-failed'>; context: string; retry: 'never'; side_effects: 'none' | 'evidence' }
   | { result: 'command-failed'; token: 'command-failed'; context: string; retry: 'never' | 'after-fix';
       side_effects: 'none' | 'partial'; stderr_file?: string }
@@ -161,7 +163,7 @@ function readRoots(bytes: Buffer): string[] | null {
     const entries = [line, ...(line.includes(',') ? line.split(',').map((s) => s.trim()).filter(Boolean) : [])];
     for (const entry of entries) {
       const root = normalize(entry);
-      if (root !== '.' && !isTextPath(root)) return null;
+      if (entry !== '.' && !isTextPath(root)) return null;
       roots.add(raw(root));
     }
   }
@@ -173,7 +175,7 @@ function historyPath(path: string): boolean {
   const local = path.startsWith('docs/') ? path.slice(5) : path;
   if (local.includes('/')) return false;
   if (historyLayout.includes(local)) return true;
-  if (local.includes('.') && !docExtension.test(local) && !/\.txt$/i.test(local)) return false;
+  if (local.includes('.') && !docExtension.test(local)) return false;
   return docGuardHistoryNames.includes(local.replace(/\.[^.]+$/, '').toUpperCase());
 }
 
@@ -194,7 +196,7 @@ function indexContracts(bytes: Buffer, paths: string[], isDoc: (path: string) =>
     const fields = line.split('\t');
     if (fields.length !== 2 || fields.some((value) => /\p{Cc}/u.test(value))) throw malformed('control');
     const [path, term] = fields as [string, string];
-    if (!term || term.trim() !== term) throw malformed('whitespace');
+    if (!path || !term || term.trim() !== term) throw malformed('whitespace');
     const key = raw(path);
     if (!changed.has(key)) throw commandFailure('contracts', 'unknown-path ' + displayPath(key));
     covered.add(key);
@@ -239,8 +241,8 @@ export function runDocGuard(argv: string[], options: { cwd: string; env: NodeJS.
     }
   }
 
-  function capture(step: Capture, args: string[], stdin?: Buffer) {
-    const res = runGit(args, { env, stdin });
+  function capture(step: Capture, args: string[], stdin?: Buffer, gitEnv = env) {
+    const res = runGit(args, { env: gitEnv, stdin });
     const stdout = Buffer.from(res.stdout);
     const stderr = Buffer.from(res.stderr);
     const spawn = spawnCause(res);
@@ -253,8 +255,8 @@ export function runDocGuard(argv: string[], options: { cwd: string; env: NodeJS.
     return { status: res.status, stdout, stderr, failure };
   }
 
-  function checked(step: Capture, args: string[], stdin?: Buffer): Buffer {
-    const res = capture(step, args, stdin);
+  function checked(step: Capture, args: string[], stdin?: Buffer, gitEnv = env): Buffer {
+    const res = capture(step, args, stdin, gitEnv);
     if (res.status !== 0) throw res.failure;
     return res.stdout;
   }
@@ -291,12 +293,13 @@ export function runDocGuard(argv: string[], options: { cwd: string; env: NodeJS.
     if (res.status !== 0 && !noBase) throw res.failure;
     const shas = noBase ? [] : res.stdout.toString('latin1').replace(/\n$/, '').split('\n');
     if (shas.some((sha) => !shaPattern.test(sha))) throw commandFailure(step, 'unparsable');
-    if (shas.length !== 1) throw new GuardFailure('merge-guard-failed', (step === 'pr-merge-base' ? 'pr-' : '') + 'merge-bases=' + shas.length);
+    if (shas.length !== 1) throw new GuardFailure(guardFailed, (step === 'pr-merge-base' ? 'pr-' : '') + 'merge-bases=' + shas.length);
   }
 
   function requireAncestor(step: 'merge-in-head' | 'side-in-base', ancestor: string, ref: string) {
     const res = capture(step, ['merge-base', '--is-ancestor', ancestor, ref]);
-    if (res.status !== 0) throw commandFailure('binding', step, step + '.err');
+    if (res.status === 1 && !res.stdout.length && !res.stderr.length) throw commandFailure('binding', step, step + '.err');
+    if (res.status !== 0) throw res.failure;
   }
 
   function changedPaths(step: 'base-paths' | 'pr-paths', range: string): string[] {
@@ -319,10 +322,31 @@ export function runDocGuard(argv: string[], options: { cwd: string; env: NodeJS.
     return tree;
   }
 
+  function attributesAtHead(paths: string[]): Buffer {
+    let scratch: string;
+    try {
+      scratch = mkdtempSync(join(evidence, '.attributes-'));
+    } catch {
+      throw commandFailure('attribute-tree', 'write-failed');
+    }
+    // --cached and a private index bind tracked attributes to head on Git 2.36.
+    const gitEnv: NodeJS.ProcessEnv = { ...env, GIT_INDEX_FILE: join(scratch, 'index') };
+    delete gitEnv.GIT_ATTR_SOURCE;
+    try {
+      checked('attribute-tree', [
+        '-c', 'core.splitIndex=false', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
+        'read-tree', '--no-sparse-checkout', head,
+      ], undefined, gitEnv);
+      return checked('check-attr', ['check-attr', '--cached', '-z', '--stdin', 'filter'], pack(paths, '\0'), gitEnv);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }
+
   function filteredFiles(paths: string[]): Set<string> {
     if (!paths.length) return new Set();
     const step = 'check-attr';
-    const fields = records(checked(step, ['check-attr', '-z', '--stdin', 'filter'], pack(paths, '\0')), step);
+    const fields = records(attributesAtHead(paths), step);
     if (fields.length !== paths.length * 3) throw commandFailure(step, 'unparsable');
     const filtered = new Set<string>();
     for (const [i, path] of paths.entries()) {
@@ -432,7 +456,7 @@ export function runDocGuard(argv: string[], options: { cwd: string; env: NodeJS.
     if (!guard.length) return { ...result, result: 'pass' };
     const display = (list: string[]) => list.slice(0, 3).map(displayPath);
     return {
-      ...result, result: 'fail', token: 'merge-guard-failed', guard,
+      ...result, result: 'fail', token: guardFailed, guard,
       context: guard.join(',') + ' ' + display([...new Set(guard.flatMap((leg) => paths[leg]))]).join(','),
       overlap: display(overlap), forward: display(forward), reverse: display(reverse),
     };
@@ -457,19 +481,20 @@ function buildTerms(paths: string[], contractTerms: string[], isDoc: (path: stri
     if (isDoc(path) && !historyPath(path)) terms.add(path.slice(path.lastIndexOf('/') + 1));
   }
   for (const excluded of docGuardTermExclusions) terms.delete(excluded);
-  if ([...terms].some((term) => term.includes('\n'))) throw commandFailure('terms', 'newline-path');
+  if ([...terms].some((term) => term.includes('\n') || term.endsWith('\r'))) throw commandFailure('terms', 'newline-path');
   return [...terms].sort();
 }
 
 export function docGuardFailureFix(result: Extract<DocGuardResult, { result: 'command-failed' }>): string {
-  const [, step] = result.context.split(' ');
+  const [, step, cause] = result.context.split(' ');
   const route = result.retry === 'after-fix'
     ? 'After correcting the input, retry once in a fresh --evidence directory or decline the merge.'
     : 'Decline this merge without retrying.';
   let inspect: string;
-  if (step === 'contracts') inspect = 'Correct --contracts per doc-guard --help, including the disposition of every changed non-doc path.';
+  if (cause === 'write-failed') inspect = 'Inspect --evidence. The helper could not write the ' + step + ' evidence.';
+  else if (step === 'contracts') inspect = 'Correct --contracts per doc-guard --help, including the disposition of every changed non-doc path.';
   else if (step === 'evidence') inspect = 'Supply a fresh, writable real directory as --evidence.';
-  else if (step === 'terms') inspect = 'A changed path contains LF and cannot be searched as one literal term.';
+  else if (step === 'terms') inspect = 'A changed path contains LF or ends in CR and cannot be searched as one literal term.';
   else if (result.stderr_file) inspect = 'Inspect ' + result.stderr_file + ' in --evidence.';
   else inspect = 'Inspect the ' + step + ' capture in --evidence.';
   return inspect + ' ' + route;

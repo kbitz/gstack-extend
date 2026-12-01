@@ -1337,6 +1337,9 @@ Forward has no contract terms. The searches can miss relative links to
 non-documentation files from nested documents, and URL-encoded links.
 Literal substring matching can over-match. Symlinks, gitlinks and filtered
 files in the searched documentation count as hits when the leg has terms.
+The helper reads tracked filter attributes from a temporary index of
+`--head`. Paths containing LF or ending in CR decline because the term file
+cannot preserve them as one pattern.
 
 For a receipt with `command-failed doc-guard grep-reverse exit 128` and
 `evidence=inv-1/doc-guard-9f8e7d6c5b4a-1/`, start with that directory's

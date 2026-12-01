@@ -7,7 +7,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { PART_KEYS, PARTS } from '../src/review-delegate/delegate.ts';
 import { ADVISORY_REFUSALS, BUILD_COMMANDS, buildHelp, buildRequest, checkAdvisoryOnlyWarnRecord, FLAG_TABLES, NARROWED_PREGATE_FIXES, parseDelegationLine, PASS_STATE_FLAGS, PASS_STATES, PREGATE_ADVISORY_PAIRS, rubricForPart, type AdvisoryRefusal } from '../src/review-state/build.ts';
 import { main } from '../src/review-state/cli.ts';
-import { docGuardCaptureNames, docGuardFailureContexts, docGuardHistoryNames, docGuardTermExclusions, runDocGuard } from '../src/review-state/doc-guard.ts';
+import { docGuardCaptureNames, docGuardFailureContexts, docGuardFailureFix, docGuardHistoryNames, docGuardTermExclusions, runDocGuard } from '../src/review-state/doc-guard.ts';
 import { EXPORT_SCHEMA, NAMESPACE, projectState, uuidv5, type ReviewStateExport } from '../src/review-state/export.ts';
 import { allocateExclusiveFile, FIELD_FMT, isFreshForBinding, makeCtx, RENDER_EXAMPLES, RENDER_SCHEMA, RENDER_SHAPES, renderDelegationPolicyLine, tilde, unresolvedFindings, wirePart, type RenderCtx } from '../src/review-state/render.ts';
 import { isReadDecline, LANE_MAP_CAUSES, LANE_MAP_FLAGS, LANE_MAP_KEYS, LANE_MAP_USAGE, runLaneMap } from '../src/review-state/lane-map.ts';
@@ -10431,11 +10431,12 @@ describe('review-state doc-guard', () => {
 
   test('excludes searched history without withholding live docs or full history paths as terms', () => {
     const excluded = [
-      'CHANGELOG.md', 'CHANGES', 'docs/HISTORY.txt', 'docs/NEWS.adoc', 'docs/ROADMAP.md', 'docs/roadmap-future.md',
+      'CHANGELOG.md', 'CHANGES', 'docs/NEWS.adoc', 'docs/ROADMAP.md', 'docs/roadmap-future.md',
       'roadmap-shipped.md', 'docs/TODO.rst', 'docs/TODOS.md', 'docs/backlog.md', 'docs/todos/wi-123abc.md', 'docs/archive/guide.md',
     ];
     const merge = fixture({
       ...Object.fromEntries(excluded.map(path => [path, 'src/base.ts'])),
+      'docs/HISTORY.txt': 'src/base.ts',
       'docs/commands/history.md': 'src/base.ts',
       'pkg/archive/guide.md': 'src/base.ts',
       'pkg/CHANGES.md': 'src/base.ts',
@@ -10447,7 +10448,7 @@ describe('review-state doc-guard', () => {
     });
     const { dir, args } = attempt(merge, { roots: 'docs\nCHANGES\n', contracts: '' });
     expect(run(merge.cwd, args)).toMatchObject({ result: 'fail', guard: ['forward'] });
-    expect(hits(dir, 'forward').toString()).toBe('docs/commands/history.md\0full-name.md\0pkg/CHANGES.md\0pkg/archive/guide.md\0');
+    expect(hits(dir, 'forward').toString()).toBe('docs/HISTORY.txt\0docs/commands/history.md\0full-name.md\0pkg/CHANGES.md\0pkg/archive/guide.md\0');
     expect(readFileSync(join(dir, 'forward-terms.txt'), 'utf8')).toBe('docs/roadmap-future.md\nsrc/base.ts\n');
   });
 
@@ -10475,12 +10476,20 @@ describe('review-state doc-guard', () => {
       'docs/café.md': 'guide[.md',
       'docs/a;bad.md': 'guide[.md',
       'sub/docs/good.md': 'same name, no mention',
-    }, { 'manual/guide[.md': 'added guide' }, {
-      prEdit(cwd) {
-        const writeRaw = spawnSync('sh', ['-c', "printf 'guide[.md\\n' >\"$(printf 'docs/undecodable-\\377.md')\""], { cwd, env: GIT_ENV });
-        expect(writeRaw.status).toBe(0);
-      },
-    });
+    }, { 'manual/guide[.md': 'added guide' });
+    // Build the raw path in Git so filesystems that reject invalid UTF-8 can run the fixture.
+    const indexEnv = { ...GIT_ENV, GIT_INDEX_FILE: join(newDir(), 'index') };
+    const indexGit = (args: string[], input?: Buffer) => {
+      const result = spawnSync('git', args, { cwd: merge.cwd, env: indexEnv, input, encoding: 'utf8' });
+      expect(result.status, result.stderr).toBe(0);
+      return result.stdout.trim();
+    };
+    const blob = indexGit(['hash-object', '-w', '--stdin'], Buffer.from('guide[.md\n'));
+    indexGit(['read-tree', merge.head]);
+    indexGit(['update-index', '-z', '--index-info'], Buffer.concat([
+      Buffer.from(`100644 ${blob}\t`), rawPath, Buffer.from([0]),
+    ]));
+    merge.head = indexGit(['commit-tree', indexGit(['write-tree']), '-p', merge.head, '-m', 'add raw path']);
     git(merge.cwd, ['config', 'grep.patternType', 'perl']);
     // The tracked tree still names the guide even when the working copy no longer does.
     put(merge.cwd, 'docs/good.md', 'working copy only');
@@ -10507,6 +10516,21 @@ describe('review-state doc-guard', () => {
     expect(hits(dir, 'forward').toString()).toBe('docs/filter.md\0docs/gitlink\0docs/link.md\0');
   });
 
+  test('reads committed filter attributes at the supplied head without changing the checkout index', () => {
+    const merge = fixture(undefined, {
+      'docs/.gitattributes': 'guide.md filter=fixture\n',
+      'docs/guide.md': 'pointer data only',
+    });
+    git(merge.cwd, ['checkout', '--detach', merge.pr]);
+    const before = git(merge.cwd, ['write-tree']);
+    const { dir, args } = attempt(merge);
+    expect(run(merge.cwd, args)).toMatchObject({ result: 'fail', guard: ['reverse'], reverse: ['docs/guide.md'] });
+    expect(hits(dir, 'reverse').toString()).toBe('docs/guide.md\0');
+    expect(git(merge.cwd, ['write-tree'])).toBe(before);
+    expect(git(merge.cwd, ['status', '--porcelain'])).toBe('');
+    expect(readdirSync(dir).filter(name => name.startsWith('.attributes-'))).toEqual([]);
+  });
+
   test('declines both kinds of non-unique merge base', () => {
     const merge = fixture();
     const tree = sha(merge.cwd, `${merge.merge}^{tree}`);
@@ -10529,6 +10553,7 @@ describe('review-state doc-guard', () => {
       ['roots', 'missing', null],
       ['roots', 'unreadable', undefined],
       ['roots', 'malformed', '../docs\n'],
+      ['roots', 'malformed', './.'],
       ['roots', 'malformed', 'a//b'],
       ['roots', 'malformed', 'docs\r\n'],
       ['roots', 'malformed', Buffer.from([0xff])],
@@ -10565,6 +10590,7 @@ describe('review-state doc-guard', () => {
       [undefined, 'unreadable'],
       ['', 'uncovered src/pr.ts'],
       ['src/wrong.ts\t-\n', 'unknown-path src/wrong.ts'],
+      ['\t-\n', 'malformed line 1 whitespace'],
       ['\n \n', 'malformed line 2 whitespace'],
       ['src/pr.ts\t term\n', 'malformed line 1 whitespace'],
       ['src/pr.ts\tterm\r\n', 'malformed line 1 control'],
@@ -10611,8 +10637,18 @@ describe('review-state doc-guard', () => {
       return real(args, opts);
     })).toMatchObject(failed('toplevel write-failed'));
     expect(readFileSync(join(contested.dir, 'toplevel.out'), 'utf8')).toBe('competing capture');
+    const terms = attempt(merge);
+    const termsFailure = run(merge.cwd, terms.args, (args, opts) => {
+      if (args.includes('ls-tree')) put(terms.dir, 'forward-terms.txt', 'competing terms');
+      return real(args, opts);
+    });
+    expect(termsFailure).toMatchObject(failed('terms write-failed'));
+    if (termsFailure.result !== 'command-failed') throw new Error('expected a terms write failure');
+    expect(docGuardFailureFix(termsFailure)).toContain('--evidence');
     const newline = fixture(undefined, { 'src/new\nline.ts': 'unsafe term' });
     expect(run(newline.cwd, attempt(newline).args)).toMatchObject(failed('terms newline-path'));
+    const trailingCR = fixture(undefined, { 'src/line\r': 'truncated term' });
+    expect(run(trailingCR.cwd, attempt(trailingCR).args)).toMatchObject(failed('terms newline-path'));
   });
 
   test('captures Git failures and treats only exit 1 with empty streams as a clean grep', () => {
@@ -10623,6 +10659,7 @@ describe('review-state doc-guard', () => {
     const real = createMergeCheckGitRunner(merge.cwd);
     for (const [find, mocked, context, capture] of [
       [(args: string[]) => args.includes('--show-toplevel'), gitOutput('', 128, 'fatal: not a repository\n'), 'toplevel exit 128', 'toplevel'],
+      [(args: string[]) => args.includes('--is-ancestor'), gitOutput('', 128, 'fatal: bad object\n'), 'merge-in-head exit 128', 'merge-in-head'],
       [(args: string[]) => args.includes('--name-only'), gitOutput('no trailing nul'), 'base-paths unparsable', 'base-paths'],
       [(args: string[]) => args.includes('grep'), { ...gitOutput('', 0), status: null, error: Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }) }, 'grep-forward spawn-failed timeout', 'grep-forward'],
       [(args: string[]) => args.includes('grep'), gitOutput('', 1, 'warning\n'), 'grep-forward exit 1', 'grep-forward'],

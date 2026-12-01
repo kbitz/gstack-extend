@@ -1036,6 +1036,7 @@ const MERGE_CHECK_OUTCOME_RULES = {
   'current attempt directory': 'Read only the directory printed by the named-risk call.',
   'guard attempt binding': 'Require `guard_dir` from the latest guard call for this evaluation, a bound `fail`, byte-identical `inputs.txt` in both directories and the same product spec choice. Otherwise decline as `command-failed doc-guard binding-mismatch`.',
   'missing guard hits': 'Failed copy: `command-failed merge-check guard-hits missing`.',
+  'construction failure takes precedence': '(except the identified copy or `mkdir` failures above).',
   verdict: MERGE_CHECK_VERDICT,
   'acceptance evidence': MERGE_CHECK_EVIDENCE,
   'command failure': MERGE_CHECK_COMMAND_FAILED,
@@ -1050,7 +1051,7 @@ const DOC_GUARD_ROUTE = 'Run `bin/review-state doc-guard` through **Guard call a
 const DOC_GUARD_RUN_STATE = '`doc-guard` is likewise outside run state: its failures decline the merge under **Guard call and outcome**, without taking the Degraded path.';
 const DOC_GUARD_OUTCOME_RULES = {
   call: DOC_GUARD_CALL,
-  'doubt stops both calls': 'An unnameable contract or unrepresentable path is `merge-guard-failed doubt <path>` with `[unsafe path]` as below. Skip both helpers and point `evidence=` at a copy `doc-guard-doubt-<12-char merge SHA>-<n>.txt`',
+  'doubt stops both calls': 'An unnameable contract or unrepresentable path is `merge-guard-failed doubt <path>` with `[unsafe path]` as below. Skip both helpers and point `evidence=` at a copy of the contracts file named `doc-guard-doubt-<12-char merge SHA>-<n>.txt`',
   'current evaluation': 'Match all five `inputs.txt` lines and the result\'s `merge`, `head`, `baseTip`, `auditId` and `productSpec` to the live call.',
   'verdict routing': 'A bound `pass` qualifies; `fail` is `merge-guard-failed <context>` unless named risk qualifies. A bound `decline` keeps `<token> <context>` and allows null hashes for unread inputs.',
   'file binding': 'Check `contractsSha256` against the printed hash, `docRootsSha256` against the retained Prepare roots hash and `snapshotSha256` against the verified post-child hash. Mismatch: `command-failed doc-guard binding-mismatch`.',
@@ -3070,6 +3071,15 @@ describe('review-and-prep blocking=shown and post-audit=classify', () => {
         expect(riskRefusal.stderr).toContain('merge-check guard-hits missing');
         expect(readdirSync(fakeRoot)).toEqual(['bin']);
         expect(readdirSync(env.evidence_parent).filter((path) => /^doc-guard-[a-f0-9]{12}-\d+$/.test(path))).toHaveLength(2);
+
+        const missingContracts = runFence(cwd, guardFence!.body, { ...env, contracts: missing }, shell);
+        expect(missingContracts.status).toBe(1);
+        const failedDir = join(env.evidence_parent, `doc-guard-${opts.merge.slice(0, 12)}-3`);
+        expect(missingContracts.stdout).toBe(`${failedDir}\n`);
+        expect(readFileSync(join(failedDir, 'doc-guard.status'), 'utf8')).toBe('1\n');
+        expect(JSON.parse(readFileSync(join(failedDir, 'doc-guard.out'), 'utf8'))).toMatchObject({
+          result: 'command-failed', context: 'doc-guard contracts missing', contractsSha256: null, retry: 'after-fix',
+        });
       },
     );
 

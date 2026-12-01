@@ -101,11 +101,11 @@ TAB, term (or `-` for a contract-free non-doc path, including tests). An
 empty file alone proves nothing. An unnameable contract or unrepresentable
 path is `merge-guard-failed doubt <path>`
 with `[unsafe path]` as below. Skip both helpers and point `evidence=` at a
-copy `doc-guard-doubt-<12-char merge SHA>-<n>.txt` (lowest unused n).
+copy of the contracts file named `doc-guard-doubt-<12-char merge SHA>-<n>.txt`
+(lowest unused n).
 
 Run one POSIX `sh` command from the checkout (allow 300 seconds). Use the
-verified root, live trigger, audit and SHAs, absolute evidence and input
-paths (`doc-roots-<audit_id>.txt` and verified post-child `<audit_id>-post.json`),
+verified root, live IDs and SHAs, absolute evidence and verified input paths,
 and the product spec and quoting rules below.
 
 ```sh
@@ -179,7 +179,7 @@ Only for `retry: after-fix`, correct the input and make exactly one more
 attempt in a fresh `<n+1>` directory. Exit 0 or 1 without one JSON
 object of the documented shape, or a call without `merge-check.status`,
 declines as `command-failed` with context `merge-check output unparsable`
-(except a failed `mkdir` as above). Any other exit, including an older
+(except the identified copy or `mkdir` failures above). Any other exit, including an older
 helper's `unknown command "merge-check"` or a launcher prerequisite failure,
 declines as `command-failed` with context `merge-check exit <n>`. A decline
 never takes the calls document's Degraded path, whatever a `FIX:` line
