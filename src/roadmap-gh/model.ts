@@ -417,13 +417,17 @@ export function loadFilesPlan(repoRoot: string): LoadFilesPlanResult {
   }
 
   let parsed: ReturnType<typeof parseRoadmap>;
+  let mainTracks: ParsedRoadmap['tracks'] = [];
+  let archiveTracks: ParsedRoadmap['tracks'] = [];
   let roadmapRaw = '';
   try {
     roadmapRaw = readFileSync(roadmapPath, 'utf8');
     parsed = parseRoadmap(roadmapRaw);
+    mainTracks = parsed.value.tracks;
     const shippedPath = findDoc(repoRoot, 'roadmap-shipped.md');
     if (shippedPath !== null) {
       const shippedParsed = parseRoadmap(readFileSync(shippedPath, 'utf8'), { fromShippedArchive: true });
+      archiveTracks = shippedParsed.value.tracks;
       parsed = mergeShippedArchive(parsed, shippedParsed);
     }
     const futurePath = findDoc(repoRoot, 'roadmap-future.md');
@@ -450,13 +454,15 @@ export function loadFilesPlan(repoRoot: string): LoadFilesPlanResult {
     };
   }
 
-  return projectFilesPlan(roadmapPath, parsed.value, roadmapRaw);
+  return projectFilesPlan(roadmapPath, parsed.value, roadmapRaw, mainTracks, archiveTracks);
 }
 
 function projectFilesPlan(
   roadmapPath: string,
   roadmap: ParsedRoadmap,
   roadmapRaw = '',
+  mainTracks: ParsedRoadmap['tracks'] = roadmap.tracks,
+  archiveTracks: ParsedRoadmap['tracks'] = [],
 ): LoadFilesPlanResult {
   const groups: FilesPlanGroup[] = [];
   const groupByNum = new Map<string, FilesPlanGroup>();
@@ -504,22 +510,25 @@ function projectFilesPlan(
   const roadmapLines = roadmapRaw ? roadmapRaw.split('\n') : [];
   const shippedHeadingIdx = roadmapLines.findIndex((l) => /^##\s+Shipped\b/i.test(l.trim()));
   const shippedHeadingLine = shippedHeadingIdx >= 0 ? shippedHeadingIdx + 1 : -1;
-  const isTrackInActiveRegion = (t: { line: number; state: string; groupNum: string }): boolean => {
-    if (t.state !== 'shipped' || groupByNum.has(t.groupNum)) return true;
-    if (shippedHeadingLine > 0 && t.line > 0 && t.line < shippedHeadingLine) {
+  const isMainTrackActive = (t: { line?: number; state: string }): boolean => {
+    if (t.state !== 'shipped') return true;
+    if (shippedHeadingLine > 0 && t.line !== undefined && t.line > 0 && t.line < shippedHeadingLine) {
       const headingLine = roadmapLines[t.line - 1] ?? '';
       if (!/✓\s*(?:Complete|Shipped)\b/i.test(headingLine)) return true;
     }
     return false;
   };
   const activeTrackLabels = new Set(
-    roadmap.tracks.filter(isTrackInActiveRegion).map((t) => t.id.toUpperCase()),
+    mainTracks.filter(isMainTrackActive).map((t) => t.id.toUpperCase()),
   );
   const shippedTrackLabels = new Set<string>();
-  for (const t of roadmap.tracks) {
-    if (!isTrackInActiveRegion(t)) {
+  for (const t of mainTracks) {
+    if (!isMainTrackActive(t)) {
       shippedTrackLabels.add(t.id.toUpperCase());
     }
+  }
+  for (const t of archiveTracks) {
+    shippedTrackLabels.add(t.id.toUpperCase());
   }
   for (const legacy of roadmap.legacyShippedTracks ?? []) {
     shippedTrackLabels.add(legacy.label.toUpperCase());
@@ -813,7 +822,7 @@ function sanitizeOpenTrackTitle(raw: string): string {
 function sanitizeFutureBulletTitle(raw: string): string {
   return sanitizeHeadingText(raw)
     .replace(/\*\*/g, '')
-    .replace(/(?<![A-Za-z0-9])[_*]*id[_*]*:\s*[*_]*wi-[A-Za-z0-9-]+[*_]*/gi, '[id-removed]')
+    .replace(/(?<![A-Za-z0-9])[_*]*id[_*]*:[\s*_]*wi-[A-Za-z0-9-]+[*_]*/gi, '[id-removed]')
     .trim();
 }
 

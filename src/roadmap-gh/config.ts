@@ -100,18 +100,63 @@ function advanceLine(line: number, raw: string): number {
  * either ignore them or fail closed on ambiguous indented directives.
  */
 const RAW_TEXT_HTML_TAGS = new Set(['script', 'style', 'textarea', 'pre']);
+const HTML_TAG_START_RE = /<(\/?)([A-Za-z][A-Za-z0-9:-]*)/y;
 
-function extractHtmlCommentsPreservingLines(raw: string): string {
-  // Linear single-pass scanner: skips raw-text elements (<script>, <style>, <textarea>, <pre>)
-  // and HTML element tags, preserving only real `<!-- ... -->` comment spans and replacing all
-  // other non-newline characters with spaces so line numbers stay exact.
+function findRawTextCloseEnd(lowerRaw: string, tagName: string, fromIdx: number): number {
+  const closePrefix = `</${tagName}`;
+  let pos = fromIdx;
+  while (pos < lowerRaw.length) {
+    const idx = lowerRaw.indexOf(closePrefix, pos);
+    if (idx === -1) return -1;
+    let end = idx + closePrefix.length;
+    while (end < lowerRaw.length && (lowerRaw[end] === ' ' || lowerRaw[end] === '\t' || lowerRaw[end] === '\n')) {
+      end += 1;
+    }
+    if (lowerRaw[end] === '>') {
+      return end + 1;
+    }
+    pos = idx + closePrefix.length;
+  }
+  return -1;
+}
+
+function extractHtmlCommentsPreservingLines(
+  raw: string,
+  state: { openRawTextTag: string | null },
+): string {
+  // Linear O(n) single-pass scanner: skips raw-text elements (<script>, <style>, <textarea>, <pre>)
+  // across sibling tokens via `state.openRawTextTag` and skips HTML element tags, preserving only
+  // real `<!-- ... -->` comment spans and replacing all other non-newline chars with spaces.
   const out: string[] = [];
   const maskToSpaces = (s: string): string => s.replace(/[^\n]/g, ' ');
+  const lowerRaw = raw.toLowerCase();
   let i = 0;
   const n = raw.length;
 
   while (i < n) {
+    if (state.openRawTextTag !== null) {
+      const closeEnd = findRawTextCloseEnd(lowerRaw, state.openRawTextTag, i);
+      if (closeEnd === -1) {
+        out.push(maskToSpaces(raw.slice(i)));
+        break;
+      }
+      out.push(maskToSpaces(raw.slice(i, closeEnd)));
+      state.openRawTextTag = null;
+      i = closeEnd;
+      continue;
+    }
+
     if (raw.startsWith('<!--', i)) {
+      if (raw[i + 4] === '>') {
+        out.push('<!-->');
+        i += 5;
+        continue;
+      }
+      if (raw.startsWith('->', i + 4)) {
+        out.push('<!--->');
+        i += 6;
+        continue;
+      }
       const end = raw.indexOf('-->', i + 4);
       if (end === -1) {
         out.push(maskToSpaces(raw.slice(i)));
@@ -123,11 +168,11 @@ function extractHtmlCommentsPreservingLines(raw: string): string {
     }
 
     if (raw[i] === '<') {
-      const tagMatch = /^<(\/?)([A-Za-z][A-Za-z0-9:-]*)/.exec(raw.slice(i));
+      HTML_TAG_START_RE.lastIndex = i;
+      const tagMatch = HTML_TAG_START_RE.exec(raw);
       if (tagMatch) {
         const isClosing = tagMatch[1] === '/';
         const tagName = tagMatch[2]!.toLowerCase();
-        // Advance to closing '>' respecting quoted attribute values, stopping at unclosed '<'
         let j = i + tagMatch[0].length;
         let quote: string | null = null;
         let closed = false;
@@ -149,19 +194,8 @@ function extractHtmlCommentsPreservingLines(raw: string): string {
         out.push(maskToSpaces(raw.slice(i, j)));
         i = j;
 
-        // If this was an opening raw-text tag, skip until its matching closing tag (or EOF).
         if (closed && !isClosing && RAW_TEXT_HTML_TAGS.has(tagName)) {
-          const closeRe = new RegExp(`</${tagName}\\s*>`, 'i');
-          const rest = raw.slice(i);
-          const closeMatch = closeRe.exec(rest);
-          if (closeMatch) {
-            const skipLen = closeMatch.index + closeMatch[0].length;
-            out.push(maskToSpaces(rest.slice(0, skipLen)));
-            i += skipLen;
-          } else {
-            out.push(maskToSpaces(rest));
-            i = n;
-          }
+          state.openRawTextTag = tagName;
         }
         continue;
       }
@@ -185,6 +219,7 @@ export function collectMarkdownHtmlTokens(content: string): ActiveHtmlToken[] {
 
   const walk = (list: Token[], startLine: number): void => {
     let line = startLine;
+    const htmlState: { openRawTextTag: string | null } = { openRawTextTag: null };
     for (const token of list) {
       if (token.type === 'code') {
         const codeToken = token as Tokens.Code;
@@ -194,7 +229,7 @@ export function collectMarkdownHtmlTokens(content: string): ActiveHtmlToken[] {
       } else if (token.type === 'blockquote' || token.type === 'codespan' || token.type === 'space') {
         // Skip quoted examples and inline code spans.
       } else if (token.type === 'html') {
-        const commentOnly = extractHtmlCommentsPreservingLines(token.raw);
+        const commentOnly = extractHtmlCommentsPreservingLines(token.raw, htmlState);
         if (commentOnly.includes('<!--')) {
           results.push({ line: line + 1, text: commentOnly, indentedCode: false });
         }

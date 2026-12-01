@@ -1510,11 +1510,28 @@ describe('review regressions (safety, boundaries, and correctness)', () => {
     const attrDoc = '<span title="<!-- roadmap:plan_backend=github -->">example</span>\n';
     expect(readPlanBackend(attrDoc)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
     expect(extractWorkItemMarker('<span title="<!-- roadmap-gh:id=wi-a1b2c3 -->">x</span>').id).toBeNull();
-    // E4: raw-text HTML elements (<textarea>/<script>/<pre>) do not activate markers; unclosed <word before real comment does not swallow it
-    expect(readPlanBackend('<textarea><!-- roadmap:plan_backend=github --></textarea>\n').backend).toBe('files');
+    // E4 & G3: raw-text HTML elements (block and inline <textarea>), empty HTML5 comments (<!-->), and unclosed <word
+    const rawBlockRes = readPlanBackend('<textarea><!-- roadmap:plan_backend=github --></textarea>\n');
+    expect(rawBlockRes).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+    const rawInlineRes = readPlanBackend('Note: <textarea><!-- roadmap:plan_backend=github --></textarea>\n');
+    expect(rawInlineRes).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+    const emptyCommentRes = readPlanBackend('<div><!--><span title="<!-- roadmap:plan_backend=github -->">x</span></div>\n');
+    expect(emptyCommentRes).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
     expect(extractWorkItemMarker('<details><summary>Notes</summary>\nx <n\n<!-- roadmap-gh:id=wi-a1b2c3 -->\n</details>').id).toBe('wi-a1b2c3');
     // Tag-like text inside a comment does not get stripped to turn invalid value valid
     expect(readPlanBackend('<!-- roadmap:plan_backend=github<example> -->\n').ok).toBe(false);
+
+    // G1: query/fragment containing '@' is stripped before userinfo redaction
+    const queryLeakDet = detectRepoFromGit('/tmp', () => ({
+      ok: true,
+      exitCode: 0,
+      stdout: 'https://git.example.test?token=a\x40secret_tail\n',
+      stderr: '',
+    }));
+    expect(queryLeakDet.ok).toBe(false);
+    if (!queryLeakDet.ok) {
+      expect(queryLeakDet.detail).not.toContain('secret_tail');
+    }
 
     // D3 & E2: Future bullet title containing _id: wi-..._ or malformed ID: wi-zzzz round-trips cleanly
     const futureSnap: RemotePlanSnapshot = {
@@ -1552,7 +1569,10 @@ describe('review regressions (safety, boundaries, and correctness)', () => {
       fingerprint: '0'.repeat(64),
     };
     const stagedFutureRepo = freshDir('d3-future-roundtrip');
-    writeFileSync(join(stagedFutureRepo, 'ROADMAP.md'), renderStagedRoadmap(futureSnap));
+    const renderedFutureMd = renderStagedRoadmap(futureSnap);
+    expect(renderedFutureMd).not.toContain('wi-deadbeef');
+    expect(renderedFutureMd).not.toContain('wi-zzzz');
+    writeFileSync(join(stagedFutureRepo, 'ROADMAP.md'), renderedFutureMd);
     const roundTripped = loadFilesPlan(stagedFutureRepo);
     expect(roundTripped.ok).toBe(true);
     if (roundTripped.ok) {
@@ -1609,12 +1629,13 @@ describe('review regressions (safety, boundaries, and correctness)', () => {
     expect(() => writeStagingFiles(sharedDir, futureSnap)).toThrow(/group- or world-writable/);
     chmodSync(sharedDir, 0o700);
 
-    // D9 & E3: Group rename preserves unrelated option positions AND new Groups interleave in ROADMAP.md order
+    // D9, E3 & G5: Group rename preserves unrelated option positions AND new Groups interleave in ROADMAP.md order
     const filesPlanForRename: FilesPlan = {
+      roadmapPath: '/tmp/ROADMAP.md',
       groups: [
-        { groupNum: '1', label: 'Group 1: Renamed' },
-        { groupNum: '2', label: 'Group 2: Inserted' },
-        { groupNum: '3', label: 'Group 3: Tail' },
+        { num: '1', name: 'Renamed', label: 'Group 1: Renamed', state: 'current-plan' },
+        { num: '2', name: 'Inserted', label: 'Group 2: Inserted', state: 'current-plan' },
+        { num: '3', name: 'Tail', label: 'Group 3: Tail', state: 'current-plan' },
       ],
       items: [],
     };

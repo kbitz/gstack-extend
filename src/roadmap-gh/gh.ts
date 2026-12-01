@@ -316,9 +316,9 @@ export function parseRepoSlug(slug: string): RepoRef | null {
 /** Redact any embedded URL/SCP userinfo credentials, query parameters, and fragments before diagnostic output. */
 function redactRemoteUrl(remoteUrl: string): string {
   return remoteUrl
+    .replace(/[?#][\s\S]*$/, '')
     .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\r\n/]+\x40/gi, '$1<redacted>@')
-    .replace(/^([^\r\n/]+)\x40([^/\s:@]+:|\[[^/\s\]@]+\]:)/, '<redacted>@$2')
-    .replace(/[?#][\s\S]*$/, '');
+    .replace(/^([^\r\n/]+)\x40([^/\s:@]+:|\[[^/\s\]@]+\]:)/, '<redacted>@$2');
 }
 
 /** Detect the GitHub `owner/repo` from `git -C <repoRoot> remote get-url origin`. */
