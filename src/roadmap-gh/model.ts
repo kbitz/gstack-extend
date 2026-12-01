@@ -973,6 +973,9 @@ export function writeStagingFiles(
   snapshot: RemotePlanSnapshot,
   options?: { verifyContainment?: () => void },
 ): WriteStagingResult {
+  if (stagingDir.trim() === '') {
+    throw new Error('Staging path cannot be empty.');
+  }
   stagingDir = resolve(stagingDir);
   // Render both payloads completely before touching the filesystem.
   const snapshotContent = `${JSON.stringify(snapshot, null, 2)}\n`;

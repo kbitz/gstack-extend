@@ -323,18 +323,19 @@ function redactRemoteUrl(remoteUrl: string): string {
   const schemeMatch = /^([A-Za-z][A-Za-z0-9+.-]*:\/\/)([\s\S]*)$/.exec(target);
   if (schemeMatch) {
     const scheme = schemeMatch[1]!;
+    const failClosed = helperPrefix && target.includes('@') ? '<redacted>' : `${helperPrefix}${scheme}<redacted>`;
     const preQuery = schemeMatch[2]!.split(/[?#]/, 1)[0] ?? '';
-    if (preQuery.includes('\\')) return `${helperPrefix}${scheme}<redacted>`;
+    if (preQuery.includes('\\')) return failClosed;
     try {
       const parsed = new URL(target);
       if (parsed.pathname.includes('@') || parsed.search.includes('@') || parsed.hash.includes('@')) {
-        return `${helperPrefix}${scheme}<redacted>`;
+        return failClosed;
       }
       const authority = preQuery.split('/', 1)[0] ?? '';
       const hasAuth = Boolean(parsed.username || parsed.password || authority.includes('@'));
       return `${helperPrefix}${parsed.protocol}//${hasAuth ? '<redacted>@' : ''}${parsed.host}${parsed.pathname}`;
     } catch {
-      return `${helperPrefix}${scheme}<redacted>`;
+      return failClosed;
     }
   }
   if (helperPrefix) return target.includes('@') ? '<redacted>' : `${helperPrefix}<redacted>`;

@@ -1195,4 +1195,25 @@ describe('parseRoadmap — record line coordinates', () => {
     expect(parsed.tracks[0]?.line).toBe(3);
     expect(parsed.futureBulletLines).toEqual([6]);
   });
+
+  test('duplicate shipped Track heading does not mutate earlier active Track group or state', () => {
+    const md = [
+      '# Roadmap',
+      '## Current Plan',
+      '### Group 1: Active',
+      '#### Track 1A: Active',
+      '_id: wi-aaaaaa_',
+      '## Shipped',
+      '### Group 2: Earlier',
+      '#### Track 1A: Earlier ✓ Complete',
+      '_id: wi-bbbbbb_',
+    ].join('\n');
+    const parsed = parseRoadmap(md, deps()).value;
+    expect(parsed.tracks).toHaveLength(1);
+    expect(parsed.tracks[0]?.groupNum).toBe('1');
+    expect(parsed.tracks[0]?.state).toBe('current-plan');
+    expect(parsed.extraTrackWorkItems).toHaveLength(1);
+    expect(parsed.extraTrackWorkItems?.[0]?.workItemId).toBe('wi-bbbbbb');
+    expect(parsed.extraTrackWorkItems?.[0]?.shipped).toBe(true);
+  });
 });

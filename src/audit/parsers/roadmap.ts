@@ -373,6 +373,7 @@ export function parseRoadmap(
   let inShipped = false;
   let groupIsShipped = false;
   let trackId = '';
+  let inDuplicateTrack = false;
   let futurePointer: { declaredCount: number } | null = null;
   let shippedPointer = false;
 
@@ -524,13 +525,14 @@ export function parseRoadmap(
     const trackHeading = line.match(TRACK_HEADING_RE);
     if (trackHeading) {
       trackId = trackHeading[1]!;
+      const regionState = stateAtLine(regions, lineNo);
       currentTrackWorkItem = {
         label: trackId,
         workItemId: null,
         workItemIdRaw: null,
         workItemIdError: null,
-        shipped: COMPLETE_SUFFIX_RE.test(line) || stateAtLine(regions, lineNo) === 'shipped'
-          || groupInlineComplete.has(groupNum),
+        shipped: COMPLETE_SUFFIX_RE.test(line) || regionState === 'shipped'
+          || (regionState === null && groupInlineComplete.has(groupNum)),
         line: lineNo,
       };
       let headingTitle = trim(line.replace(TRACK_HEADING_RE, ''));
@@ -539,38 +541,53 @@ export function parseRoadmap(
       }
       if (!trackTitles.has(trackId)) trackTitles.set(trackId, headingTitle);
       if (trackOrder.includes(trackId)) {
+        inDuplicateTrack = true;
         extraTrackWorkItems.push(currentTrackWorkItem);
         styleLintWarnings.push(
           `${trackId}: duplicate track ID (another track earlier in ROADMAP.md also uses '${trackId}') — rename one; track IDs must be globally unique`,
         );
       } else {
+        inDuplicateTrack = false;
         if (COMPLETE_SUFFIX_RE.test(line)) {
           trackInlineComplete.add(trackId);
         }
         trackWorkItems.set(trackId, currentTrackWorkItem);
         trackOrder.push(trackId);
         trackHeadingLine.set(trackId, lineNo);
-      }
-      trackGroup.set(trackId, groupNum || '0');
-      trackTouches.set(trackId, []);
-      trackTasks.set(trackId, 0);
-      trackLoc.set(trackId, 0);
-      trackWeight.set(trackId, 0);
-      trackDeleteTasks.set(trackId, 0);
-      trackOut.set(trackId, []);
-      trackReadFirst.set(trackId, []);
-      trackFilesCount.set(trackId, 0);
-      trackLegacy.set(trackId, true);
-      if (groupNum !== '') {
-        const cur = groupTracks.get(groupNum) ?? [];
-        cur.push(trackId);
-        groupTracks.set(groupNum, cur);
+        trackGroup.set(trackId, groupNum || '0');
+        trackTouches.set(trackId, []);
+        trackTasks.set(trackId, 0);
+        trackLoc.set(trackId, 0);
+        trackWeight.set(trackId, 0);
+        trackDeleteTasks.set(trackId, 0);
+        trackOut.set(trackId, []);
+        trackReadFirst.set(trackId, []);
+        trackFilesCount.set(trackId, 0);
+        trackLegacy.set(trackId, true);
+        if (groupNum !== '') {
+          const cur = groupTracks.get(groupNum) ?? [];
+          cur.push(trackId);
+          groupTracks.set(groupNum, cur);
+        }
       }
       section = 'track';
       continue;
     }
 
     if (trackId !== '' && section === 'track') {
+      if (inDuplicateTrack) {
+        const parsedTrackId = parseTrackIdLine(line);
+        if (parsedTrackId !== null && currentTrackWorkItem !== null) {
+          if (currentTrackWorkItem.workItemIdRaw !== null) {
+            currentTrackWorkItem.workItemIdError = 'duplicate';
+          } else {
+            currentTrackWorkItem.workItemIdRaw = parsedTrackId.raw;
+            currentTrackWorkItem.workItemId = parsedTrackId.id;
+            currentTrackWorkItem.workItemIdError = parsedTrackId.id === null ? 'malformed' : null;
+          }
+        }
+        continue;
+      }
       // _touches:_ line.
       if (/^_touches:/.test(line)) {
         let raw = line.replace(/^_touches:[ \t\v\f\r]*/, '');

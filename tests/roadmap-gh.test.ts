@@ -1726,13 +1726,27 @@ describe('Track 116B input-parsing hardening', () => {
     const nonAsciiRawText = '<textarea>İ<!-- roadmap:plan_backend=github --></textarea foo>\n<!-- roadmap:plan_backend=mirror -->\n';
     expect(readPlanBackend(nonAsciiRawText)).toEqual({ ok: true, backend: 'mirror', explicit: true, line: 2 });
 
-    // Split raw-text and comment HTML blocks across blank lines must not activate inner markers.
+    // Split raw-text and comment HTML blocks across blank lines (including lists/tables/indented code) stay suppressed.
     const splitTextarea = '<textarea/>\n\n<!-- roadmap:plan_backend=github -->\n\n</textarea>\n';
     expect(readPlanBackend(splitTextarea)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+    const splitListTextarea = '<textarea/>\n\n- <!-- roadmap:plan_backend=github -->\n\n</textarea>\n';
+    expect(readPlanBackend(splitListTextarea)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
     const inlineRawText = 'Example <script>\n<!-- roadmap:plan_backend=github -->\n</script>\n';
     expect(readPlanBackend(inlineRawText)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
     const splitComment = '<div><!--\n\n<!-- roadmap:plan_backend=github -->\n\n--></div>\n';
     expect(readPlanBackend(splitComment)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+    const multilineDoctype = '<!DOCTYPE html [\n<!-- roadmap:plan_backend=github -->\n]>\n';
+    expect(readPlanBackend(multilineDoctype)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+
+    // A closer inside a fenced code block does not mask a real marker after unclosed prose <pre>.
+    const closerInFence = 'Avoid raw <pre> in docs.\n\n<!-- roadmap:plan_backend=github -->\n\n```html\n<pre>x</pre>\n```\n';
+    expect(readPlanBackend(closerInFence)).toEqual({ ok: true, backend: 'github', explicit: true, line: 3 });
+
+    // Indented multi-line plan_backend marker fails closed as ambiguous.
+    expect(readPlanBackend('    <!--\n    roadmap:plan_backend=mirror\n    -->\n')).toMatchObject({
+      ok: false,
+      code: 'invalid_config',
+    });
 
     // Stray single-line `<!Note` prose must not swallow a marker on the next line.
     const strayDecl = '<div><!Note\n<!-- roadmap:plan_backend=mirror -->\n</div>\n';
@@ -1865,6 +1879,18 @@ describe('Track 116B input-parsing hardening', () => {
       explicit: true,
     });
 
+    // Symlink chain with `..` after a symlink (`to-sub/..`) resolves physically, not lexically.
+    const repoSub = join(repo, 'sub');
+    mkdirSync(repoSub);
+    const toSub = join(ext, 'to-sub');
+    const repoAlias = join(ext, 'repo-alias');
+    symlinkSync(repoSub, toSub);
+    symlinkSync('to-sub/..', repoAlias);
+    expect(resolveStagingDir(repoAlias, { stagingDir: join(repo, 'staging') })).toMatchObject({
+      ok: false,
+      code: 'invalid_staging_dir',
+    });
+
     // readIdMap returns invalid_map (instead of throwing) on a symlink-loop repoRoot.
     expect(readIdMap(loopA)).toMatchObject({ ok: false, code: 'invalid_map' });
 
@@ -1892,6 +1918,7 @@ describe('Track 116B input-parsing hardening', () => {
       { url: `https://tok_secretToken?x${at}git.example.test/org/repo.git`, forbidden: ['tok_secretToken', 'tok_secrettoken'] },
       { url: `${sshPrefix}tok_SecretToken#x${at}git.example.test/org/repo.git`, forbidden: ['tok_SecretToken'] },
       { url: `tok_secret::pass${at}github.com:example-org/example-repo.git`, forbidden: ['tok_secret', 'pass'] },
+      { url: `tok_secret::https://a/b${at}git.example.test/org/repo.git`, forbidden: ['tok_secret'] },
     ];
 
     for (const { url, forbidden } of cases) {
@@ -2034,7 +2061,16 @@ describe('Track 116B input-parsing hardening', () => {
     );
     expect(loadFilesPlan(recycledActiveGroupRepo)).toMatchObject({ ok: true });
 
-    // writeStagingFiles(`${symlinkToDir}/.`, snapshot) refuses the symlink instead of following it.
+    // Active Track in ## Current Plan / ### Group 1 colliding with a duplicate in ## Shipped / ### Group 2 is rejected.
+    const dupGroupRepo = freshDir('dup-active-vs-shipped-group');
+    writeFileSync(
+      join(dupGroupRepo, 'ROADMAP.md'),
+      '# Roadmap\n\n## Current Plan\n\n### Group 1: Active\n\n#### Track 1A: Active\n_id: wi-aaaaaa_\n\n## Shipped\n\n### Group 2: Earlier\n\n#### Track 1A: Earlier ✓ Shipped\n_id: wi-bbbbbb_\n',
+    );
+    expect(loadFilesPlan(dupGroupRepo)).toMatchObject({ ok: false, code: 'duplicate_track_heading' });
+
+    // writeStagingFiles rejects empty string and `${symlinkToDir}/.` instead of following them.
+    expect(() => writeStagingFiles('', snap)).toThrow(/cannot be empty/);
     const realTarget = freshDir('real-staging');
     const symlinkDir = join(freshDir('symlink-parent'), 'staging-link');
     symlinkSync(realTarget, symlinkDir);
