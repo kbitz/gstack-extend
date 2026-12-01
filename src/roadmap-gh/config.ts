@@ -72,23 +72,57 @@ export type ActiveHtmlToken = {
 
 const RAW_TEXT_HTML_TAGS = new Set(['script', 'style', 'textarea', 'pre']);
 const HTML_TAG_START_RE = /<(\/?)([A-Za-z][A-Za-z0-9:-]*)(?=[\s/>])/y;
-const MARKUP_DECL_RE = /<!(?:DOCTYPE\b(?:[^[>]|\[[^\]]*\])*|[A-Za-z][^>\n]*)>/iy;
+const DOCTYPE_CLOSE_RE = /\]\s*>/;
 const BLANK_LIST_ITEM_PREFIX_RE = /^[ \t]*(?:[-+*]|\d+[.)])[ \t]*\n(?:[ \t]*\n)*/;
+
+function errMsg(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
 
 type HtmlScanState = {
   openRawTextTag: string | null;
   openConstruct: 'comment' | 'cdata' | 'pi' | 'doctype' | null;
 };
 
+function scanDoctypeEnd(raw: string, start: number): { end: number; openSubset: boolean } {
+  let j = start + 9;
+  const n = raw.length;
+  let inSubset = false;
+  let quote: string | null = null;
+  while (j < n) {
+    if (quote !== null) {
+      if (raw[j] === quote) quote = null;
+      j += 1;
+      continue;
+    }
+    if (inSubset && raw.startsWith('<!--', j)) {
+      const cEnd = raw.indexOf('-->', j + 4);
+      if (cEnd === -1) return { end: -1, openSubset: true };
+      j = cEnd + 3;
+      continue;
+    }
+    const ch = raw[j]!;
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '[') inSubset = true;
+    else if (ch === ']' && inSubset) inSubset = false;
+    else if (ch === '>' && !inSubset) return { end: j + 1, openSubset: false };
+    j += 1;
+  }
+  return { end: -1, openSubset: inSubset };
+}
+
 function extractHtmlComments(
   raw: string,
   startLine: number,
   state: HtmlScanState,
   out: ActiveHtmlToken[],
+  closerOnly = false,
 ): void {
   let i = 0;
   let line = startLine;
   const n = raw.length;
+  let nextGt = -1;
+  let nextNl = -1;
   const step = (nextI: number): void => {
     line = advanceLine(line, raw.slice(i, nextI));
     i = nextI;
@@ -96,11 +130,20 @@ function extractHtmlComments(
 
   while (i < n) {
     if (state.openConstruct !== null) {
-      const term = state.openConstruct === 'comment' ? '-->' : state.openConstruct === 'cdata' ? ']]>' : state.openConstruct === 'pi' ? '?>' : ']>';
+      if (state.openConstruct === 'doctype') {
+        const m = DOCTYPE_CLOSE_RE.exec(raw.slice(i));
+        if (!m) break;
+        state.openConstruct = null;
+        step(i + m.index + m[0].length);
+        if (closerOnly) break;
+        continue;
+      }
+      const term = state.openConstruct === 'comment' ? '-->' : state.openConstruct === 'cdata' ? ']]>' : '?>';
       const end = raw.indexOf(term, i);
       if (end === -1) break;
       state.openConstruct = null;
       step(end + term.length);
+      if (closerOnly) break;
       continue;
     }
 
@@ -113,8 +156,10 @@ function extractHtmlComments(
       if (gt === -1) break;
       state.openRawTextTag = null;
       step(gt + 1);
+      if (closerOnly) break;
       continue;
     }
+    if (closerOnly) break;
 
     if (raw.startsWith('<!--', i)) {
       if (raw[i + 4] === '>') { step(i + 5); continue; }
@@ -141,10 +186,18 @@ function extractHtmlComments(
     }
 
     if (raw[i] === '<') {
-      MARKUP_DECL_RE.lastIndex = i;
-      const decl = MARKUP_DECL_RE.exec(raw);
-      if (decl) { step(i + decl[0].length); continue; }
-      if (/^<!DOCTYPE\b[^>\n]*\[/i.test(raw.slice(i))) { state.openConstruct = 'doctype'; break; }
+      if (raw[i + 1] === '!' && /[A-Za-z]/.test(raw[i + 2] ?? '')) {
+        if (raw.slice(i, i + 9).toLowerCase() === '<!doctype' && /[\s[>]/.test(raw[i + 9] ?? '')) {
+          const d = scanDoctypeEnd(raw, i);
+          if (d.end !== -1) { step(d.end); continue; }
+          if (d.openSubset) { state.openConstruct = 'doctype'; break; }
+        }
+        if (nextGt < i) nextGt = raw.indexOf('>', i + 2);
+        if (nextNl < i) nextNl = raw.indexOf('\n', i + 2);
+        if (nextGt !== -1 && (nextNl === -1 || nextGt < nextNl)) { step(nextGt + 1); continue; }
+        step(i + 1);
+        continue;
+      }
 
       HTML_TAG_START_RE.lastIndex = i;
       const tagMatch = HTML_TAG_START_RE.exec(raw);
@@ -203,20 +256,19 @@ function extractHtmlComments(
 export function collectMarkdownHtmlTokens(content: string): ActiveHtmlToken[] {
   if (content === '') return [];
   const { tokens } = lexPlanningMarkdown(content);
-  const chunks: Array<{ line: number; raw: string; indentedCode: boolean }> = [];
+  const chunks: Array<{ line: number; raw: string; kind: 'html' | 'indentedCode' | 'text' }> = [];
 
   const collect = (list: Token[], startLine: number): void => {
     let line = startLine;
     for (const token of list) {
       if (token.type === 'code') {
-        const codeToken = token as Tokens.Code;
-        if (codeToken.codeBlockStyle === 'indented') {
-          chunks.push({ line: line + 1, raw: codeToken.raw, indentedCode: true });
+        if ((token as Tokens.Code).codeBlockStyle === 'indented') {
+          chunks.push({ line: line + 1, raw: token.raw, kind: 'indentedCode' });
         }
       } else if (token.type === 'blockquote' || token.type === 'codespan' || token.type === 'space') {
         // Skip quoted examples and inline code spans.
       } else if (token.type === 'html') {
-        chunks.push({ line: line + 1, raw: token.raw, indentedCode: false });
+        chunks.push({ line: line + 1, raw: token.raw, kind: 'html' });
       } else if (token.type === 'list') {
         let itemLine = line;
         for (const item of (token as Tokens.List).items) {
@@ -236,22 +288,24 @@ export function collectMarkdownHtmlTokens(content: string): ActiveHtmlToken[] {
         }
       } else if ('tokens' in token && Array.isArray((token as { tokens?: Token[] }).tokens)) {
         collect((token as { tokens: Token[] }).tokens, line);
+      } else if (token.type === 'text') {
+        chunks.push({ line: line + 1, raw: token.raw, kind: 'text' });
       }
       line = advanceLine(line, token.raw);
     }
   };
   collect(tokens, 0);
 
-  const lastCloser: Record<string, number> = { comment: -1, cdata: -1, pi: -1, doctype: -1, script: -1, style: -1, textarea: -1, pre: -1 };
-  const closeTags: Array<[string, RegExp]> = [...RAW_TEXT_HTML_TAGS].map((t) => [t, new RegExp(`</${t}(?=[\\s/>])`, 'i')]);
+  const lastCloser: Record<string, number> = { comment: -1, cdata: -1, pi: -1, doctype: -1, script: -1, style: -1, textarea: -1 };
+  const closeTags: Array<[string, RegExp]> = ['script', 'style', 'textarea'].map((t) => [t, new RegExp(`</${t}(?=[\\s/>])`, 'i')]);
   for (let i = chunks.length - 1; i >= 0; i--) {
     const chunk = chunks[i]!;
-    if (chunk.indentedCode) continue;
+    if (chunk.kind === 'indentedCode') continue;
     const raw = chunk.raw;
     if (lastCloser.comment === -1 && raw.includes('-->')) lastCloser.comment = i;
     if (lastCloser.cdata === -1 && raw.includes(']]>')) lastCloser.cdata = i;
     if (lastCloser.pi === -1 && raw.includes('?>')) lastCloser.pi = i;
-    if (lastCloser.doctype === -1 && raw.includes(']>')) lastCloser.doctype = i;
+    if (lastCloser.doctype === -1 && DOCTYPE_CLOSE_RE.test(raw)) lastCloser.doctype = i;
     for (const [tag, re] of closeTags) {
       if (lastCloser[tag] === -1) {
         const m = re.exec(raw);
@@ -264,15 +318,23 @@ export function collectMarkdownHtmlTokens(content: string): ActiveHtmlToken[] {
   const htmlState: HtmlScanState = { openRawTextTag: null, openConstruct: null };
   for (let i = 0; i < chunks.length; i++) {
     const chunk = chunks[i]!;
-    if (chunk.indentedCode) {
+    if (chunk.kind === 'indentedCode') {
       if (htmlState.openConstruct === null && htmlState.openRawTextTag === null) {
         results.push({ line: chunk.line, text: chunk.raw, indentedCode: true });
       }
       continue;
     }
-    extractHtmlComments(chunk.raw, chunk.line, htmlState, results);
+    if (chunk.kind === 'text') {
+      if (htmlState.openConstruct !== null || htmlState.openRawTextTag !== null) {
+        extractHtmlComments(chunk.raw, chunk.line, htmlState, results, true);
+      }
+    } else {
+      extractHtmlComments(chunk.raw, chunk.line, htmlState, results);
+    }
     if (htmlState.openConstruct !== null && lastCloser[htmlState.openConstruct]! <= i) htmlState.openConstruct = null;
-    if (htmlState.openRawTextTag !== null && lastCloser[htmlState.openRawTextTag]! <= i) htmlState.openRawTextTag = null;
+    if (htmlState.openRawTextTag !== null && (htmlState.openRawTextTag === 'pre' || lastCloser[htmlState.openRawTextTag]! <= i)) {
+      htmlState.openRawTextTag = null;
+    }
   }
   return results;
 }
@@ -391,16 +453,12 @@ export function planBackendForRepo(repoRoot: string): RepoPlanBackendResult {
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
-
 export function isValidRepoSlug(value: string): boolean {
   if (!REPO_SLUG_RE.test(value)) return false;
   const [owner, name] = value.split('/');
   return owner !== '.' && owner !== '..' && name !== '.' && name !== '..';
 }
-
-export function isValidGitHubLogin(value: string): boolean {
-  return GITHUB_LOGIN_RE.test(value);
-}
+export function isValidGitHubLogin(value: string): boolean { return GITHUB_LOGIN_RE.test(value); }
 
 /**
  * Load and validate the sync ID map (default `.gstack/roadmap-gh-map.json`).
@@ -419,13 +477,8 @@ export function readIdMap(
     ? resolve(options?.cwd ?? repoRoot, mapPath)
     : join(repoRoot, DEFAULT_ID_MAP_REL);
   const failMap = (detail: string, fix: string, path = resolvedPath): ReadIdMapResult => ({
-    ok: false,
-    code: 'invalid_map',
-    path,
-    detail,
-    fix,
+    ok: false, code: 'invalid_map', path, detail, fix,
   });
-  const errMsg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
   let lstat: ReturnType<typeof lstatSync> | null = null;
   try {
@@ -515,36 +568,18 @@ export function readIdMap(
   try {
     parsed = JSON.parse(rawText);
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return {
-      ok: false,
-      code: 'invalid_map',
-      path: resolvedPath,
-      detail: `Malformed JSON in ${resolvedPath}: ${message}`,
-      fix: `Fix JSON syntax in ${resolvedPath} so it matches schema "${ID_MAP_SCHEMA}".`,
-    };
+    return failMap(`Malformed JSON in ${resolvedPath}: ${errMsg(error)}`, `Fix JSON syntax in ${resolvedPath} so it matches schema "${ID_MAP_SCHEMA}".`);
   }
 
-  const fail = (detail: string): ReadIdMapResult => ({
-    ok: false,
-    code: 'invalid_map',
-    path: resolvedPath,
-    detail: `${resolvedPath}: ${detail}`,
-    fix: `Ensure ${resolvedPath} conforms to schema "${ID_MAP_SCHEMA}" (see docs/plan-backends.md).`,
-  });
+  const fail = (detail: string): ReadIdMapResult =>
+    failMap(`${resolvedPath}: ${detail}`, `Ensure ${resolvedPath} conforms to schema "${ID_MAP_SCHEMA}" (see docs/plan-backends.md).`);
+  const isPosInt32 = (v: unknown): v is number =>
+    typeof v === 'number' && Number.isInteger(v) && v > 0 && v <= MAX_GRAPHQL_INT32;
 
-  if (!isPlainObject(parsed)) {
-    return fail('root value must be a JSON object');
-  }
+  if (!isPlainObject(parsed)) return fail('root value must be a JSON object');
+  if (parsed.schema !== ID_MAP_SCHEMA) return fail(`expected schema "${ID_MAP_SCHEMA}", got ${JSON.stringify(parsed.schema)}`);
 
-  if (parsed.schema !== ID_MAP_SCHEMA) {
-    return fail(`expected schema "${ID_MAP_SCHEMA}", got ${JSON.stringify(parsed.schema)}`);
-  }
-
-  const map: SyncIdMap = {
-    schema: ID_MAP_SCHEMA,
-    items: {},
-  };
+  const map: SyncIdMap = { schema: ID_MAP_SCHEMA, items: {} };
 
   if (parsed.repo !== undefined) {
     if (typeof parsed.repo !== 'string' || !isValidRepoSlug(parsed.repo)) {
@@ -554,21 +589,14 @@ export function readIdMap(
   }
 
   if (parsed.projectNumber !== undefined) {
-    if (
-      typeof parsed.projectNumber !== 'number' ||
-      !Number.isInteger(parsed.projectNumber) ||
-      parsed.projectNumber <= 0 ||
-      parsed.projectNumber > MAX_GRAPHQL_INT32
-    ) {
+    if (!isPosInt32(parsed.projectNumber)) {
       return fail(`projectNumber must be a positive 32-bit integer, got ${JSON.stringify(parsed.projectNumber)}`);
     }
     map.projectNumber = parsed.projectNumber;
   }
 
   if (parsed.trustedLogins !== undefined) {
-    if (!Array.isArray(parsed.trustedLogins)) {
-      return fail('trustedLogins must be an array of GitHub login strings');
-    }
+    if (!Array.isArray(parsed.trustedLogins)) return fail('trustedLogins must be an array of GitHub login strings');
     const logins: string[] = [];
     for (const entry of parsed.trustedLogins) {
       if (typeof entry !== 'string' || !isValidGitHubLogin(entry)) {
@@ -579,28 +607,15 @@ export function readIdMap(
     map.trustedLogins = logins;
   }
 
-  if (!isPlainObject(parsed.items)) {
-    return fail('items must be an object keyed by wi-<hex> work-item IDs');
-  }
+  if (!isPlainObject(parsed.items)) return fail('items must be an object keyed by wi-<hex> work-item IDs');
 
   const seenIssueNumbers = new Map<number, string>();
   for (const [workItemId, rawEntry] of Object.entries(parsed.items)) {
-    if (!isValidWorkItemId(workItemId)) {
-      return fail(`invalid work-item ID key "${workItemId}"`);
-    }
-    if (!isPlainObject(rawEntry)) {
-      return fail(`items["${workItemId}"] must be an object`);
-    }
+    if (!isValidWorkItemId(workItemId)) return fail(`invalid work-item ID key "${workItemId}"`);
+    if (!isPlainObject(rawEntry)) return fail(`items["${workItemId}"] must be an object`);
 
     const issueNumber = rawEntry.issueNumber;
-    if (
-      typeof issueNumber !== 'number' ||
-      !Number.isInteger(issueNumber) ||
-      issueNumber <= 0 ||
-      issueNumber > MAX_GRAPHQL_INT32
-    ) {
-      return fail(`items["${workItemId}"].issueNumber must be a positive 32-bit integer`);
-    }
+    if (!isPosInt32(issueNumber)) return fail(`items["${workItemId}"].issueNumber must be a positive 32-bit integer`);
 
     const existingOwner = seenIssueNumbers.get(issueNumber);
     if (existingOwner !== undefined) {
@@ -609,28 +624,18 @@ export function readIdMap(
     seenIssueNumbers.set(issueNumber, workItemId);
 
     const item: IdMapItem = { issueNumber };
-
-    if (rawEntry.issueNodeId !== undefined) {
-      if (typeof rawEntry.issueNodeId !== 'string' || rawEntry.issueNodeId.trim() === '') {
-        return fail(`items["${workItemId}"].issueNodeId must be a non-empty string`);
+    for (const key of ['issueNodeId', 'projectItemId'] as const) {
+      if (rawEntry[key] !== undefined) {
+        if (typeof rawEntry[key] !== 'string' || rawEntry[key].trim() === '') {
+          return fail(`items["${workItemId}"].${key} must be a non-empty string`);
+        }
+        item[key] = rawEntry[key];
       }
-      item.issueNodeId = rawEntry.issueNodeId;
     }
-
-    if (rawEntry.projectItemId !== undefined) {
-      if (typeof rawEntry.projectItemId !== 'string' || rawEntry.projectItemId.trim() === '') {
-        return fail(`items["${workItemId}"].projectItemId must be a non-empty string`);
-      }
-      item.projectItemId = rawEntry.projectItemId;
-    }
-
     if (rawEntry.kind !== undefined) {
-      if (rawEntry.kind !== 'track' && rawEntry.kind !== 'future') {
-        return fail(`items["${workItemId}"].kind must be "track" or "future"`);
-      }
+      if (rawEntry.kind !== 'track' && rawEntry.kind !== 'future') return fail(`items["${workItemId}"].kind must be "track" or "future"`);
       item.kind = rawEntry.kind;
     }
-
     map.items[workItemId] = item;
   }
 
@@ -725,7 +730,6 @@ export function resolveStagingDir(
   const failStaging = (detail: string, fix: string): ResolveStagingDirResult => ({
     ok: false, code: 'invalid_staging_dir', detail, fix,
   });
-  const errMsg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
   let canonicalRepo: string;
   try {
@@ -788,29 +792,22 @@ export function resolveStagingDir(
         ? env.GSTACK_HOME.trim()
         : join(home, '.gstack');
 
-  let defaultPath: string;
+  let defaultPath = join(home, 'scratch', 'gstack-roadmap-gh', slug, 'staging');
   if (isAbsolute(rawStateRoot)) {
     const projectDir = join(rawStateRoot, 'projects', slug);
-    let isDir = false;
     try {
-      isDir = existsSync(projectDir) && statSync(projectDir).isDirectory();
-    } catch {
-      isDir = false;
-    }
-    defaultPath = isDir
-      ? join(projectDir, 'roadmap-gh', 'staging')
-      : join(home, 'scratch', 'gstack-roadmap-gh', slug, 'staging');
-  } else {
-    defaultPath = join(home, 'scratch', 'gstack-roadmap-gh', slug, 'staging');
+      if (existsSync(projectDir) && statSync(projectDir).isDirectory()) {
+        defaultPath = join(projectDir, 'roadmap-gh', 'staging');
+      }
+    } catch { /* fallback */ }
   }
 
   let canonicalDefault: string;
   try {
     canonicalDefault = canonicalizePath(defaultPath);
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
     return failStaging(
-      `Unable to resolve default staging directory "${defaultPath}": ${message}`,
+      `Unable to resolve default staging directory "${defaultPath}": ${errMsg(error)}`,
       'Pass --staging-dir <path> pointing to a directory outside the repository work tree.',
     );
   }

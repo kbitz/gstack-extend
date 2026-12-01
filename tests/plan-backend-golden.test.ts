@@ -30,7 +30,7 @@ const FORGE_HOSTS = new Set(['github.com', 'gitlab.com', 'bitbucket.org', 'codeb
 const EXAMPLE_HOST_RE = /^(?:(?:[a-z\d-]+\.)*example\.(?:com|org|net)|(?:[a-z\d-]+\.)*(?:example|invalid|test))$/i;
 const BARE_HOSTNAME_RE =
   /(?<![\w@/-])\b([a-z\d](?:[a-z\d-]*[a-z\d])?(?:\.[a-z\d](?:[a-z\d-]*[a-z\d])?)*\.(?:com|net|org|io|dev|app|cloud|arpa|edu|gov|mil|info|biz|xyz|tech|site|online|uk|ca|de|fr|au|jp|eu|localdomain|private))(?![\w-]|\.[a-z\d])/gi;
-const URL_HOST_RE = /[a-z][a-z\d+.-]*:\/\/(?:[^/\s?#@]+@)?(\[[0-9a-f:]+\]|[a-z\d](?:[a-z\d.-]*[a-z\d])?)(?![\w-]|\.[a-z\d])/gi;
+const URL_HOST_RE = /(?:[a-z][a-z\d+.-]*:)?\/\/(?:[^/\s?#@]+@)?(\[[0-9a-z:.%_-]+\]|[a-z\d_](?:[a-z\d._-]*[a-z\d_])?)(?![\w-]|\.[a-z\d_])/gi;
 
 function isAllowedHostname(host: string): boolean {
   const lower = host.toLowerCase();
@@ -49,7 +49,7 @@ function findPersonalIdentifiers(text: string): string[] {
     findings.push('hostname');
   }
 
-  const forgeOwners = text.matchAll(/\b(?:github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)(?::\d+)?\/([\w-]+(?:\.[\w-]+)*)(?:\/[\w.-]+)?/gi);
+  const forgeOwners = text.matchAll(/\b(?:github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)\.?(?:(?::\d+)?\/+|:)([\w-]+(?:\.[\w-]+)*)(?:\/[\w.-]+)?/gi);
   const exampleOwners = new Set(['example', 'example-org', 'example-owner']);
   if (Array.from(forgeOwners).some(([, owner]) => !exampleOwners.has(owner.toLowerCase()))) {
     findings.push('forge repository');
@@ -282,7 +282,13 @@ describe('planning fixture identifier guard', () => {
     ['hostname', 'http://[::1]:8080'],
     ['hostname', 'git://build.fixture-corp.com/x'],
     ['hostname', 'https://devbox?next=a@example'],
+    ['hostname', 'http://my_corp_api:8080'],
+    ['hostname', '//my-company.com/api'],
+    ['hostname', 'http://[fe80::1%25en0]:8080'],
     ['forge repository', 'https://github.com:443/fixture-owner/sample'],
+    ['forge repository', 'https://github.com./fixture-owner/sample'],
+    ['forge repository', 'https://github.com//fixture-owner/sample'],
+    ['forge repository', 'github.com:fixture-owner/sample'],
     ...['10.1.2.3', '172.31.5.6', '192.168.3.4', '127.0.0.1'].map((ip) => ['private IPv4 address', ip]),
     ['SSH address', 'git@fixture.invalid:sample/repo.git'],
     ['SSH address', 'ssh://fixture.invalid/sample/repo'],

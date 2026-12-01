@@ -319,11 +319,12 @@ function redactRemoteUrl(remoteUrl: string): string {
   const helperMatch = /^([A-Za-z0-9_.+-]+::)([\s\S]*)$/.exec(trimmed);
   const helperPrefix = helperMatch ? helperMatch[1]! : '';
   const target = helperMatch ? helperMatch[2]! : trimmed;
+  if (helperPrefix && target.includes('@')) return '<redacted>';
 
   const schemeMatch = /^([A-Za-z][A-Za-z0-9+.-]*:\/\/)([\s\S]*)$/.exec(target);
   if (schemeMatch) {
     const scheme = schemeMatch[1]!;
-    const failClosed = helperPrefix && target.includes('@') ? '<redacted>' : `${helperPrefix}${scheme}<redacted>`;
+    const failClosed = `${helperPrefix}${scheme}<redacted>`;
     const preQuery = schemeMatch[2]!.split(/[?#]/, 1)[0] ?? '';
     if (preQuery.includes('\\')) return failClosed;
     try {
@@ -338,7 +339,7 @@ function redactRemoteUrl(remoteUrl: string): string {
       return failClosed;
     }
   }
-  if (helperPrefix) return target.includes('@') ? '<redacted>' : `${helperPrefix}<redacted>`;
+  if (helperPrefix) return `${helperPrefix}<redacted>`;
 
   const scpMatch = /^([^/\s?#]*@)?([A-Za-z0-9._-]+(?::\d+)?[:/][^?#\s@]*)(?:[?#][^@]*)?$/.exec(target);
   if (!scpMatch) return '<redacted>';

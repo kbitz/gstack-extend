@@ -1737,10 +1737,18 @@ describe('Track 116B input-parsing hardening', () => {
     expect(readPlanBackend(splitComment)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
     const multilineDoctype = '<!DOCTYPE html [\n<!-- roadmap:plan_backend=github -->\n]>\n';
     expect(readPlanBackend(multilineDoctype)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+    const doctypeWithBracket = '<!DOCTYPE html [ <!ENTITY x "]"> <!-- roadmap:plan_backend=github --> ]>\n';
+    expect(readPlanBackend(doctypeWithBracket)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+    const splitCdata = '<div><![CDATA[\n\n<!-- roadmap:plan_backend=github -->\n\n]]></div>\n';
+    expect(readPlanBackend(splitCdata)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+    const closedSplitComment = '<div><!--\n\nnotes\n\n-->\n\n<!-- roadmap:plan_backend=mirror -->\n';
+    expect(readPlanBackend(closedSplitComment)).toEqual({ ok: true, backend: 'mirror', explicit: true, line: 7 });
 
-    // A closer inside a fenced code block does not mask a real marker after unclosed prose <pre>.
+    // A closer inside a fenced code block or a later unfenced <pre> does not mask a real marker after unclosed prose <pre>.
     const closerInFence = 'Avoid raw <pre> in docs.\n\n<!-- roadmap:plan_backend=github -->\n\n```html\n<pre>x</pre>\n```\n';
     expect(readPlanBackend(closerInFence)).toEqual({ ok: true, backend: 'github', explicit: true, line: 3 });
+    const laterPre = 'Avoid raw <pre> in docs.\n\n<!-- roadmap:plan_backend=github -->\n\n<pre>x</pre>\n';
+    expect(readPlanBackend(laterPre)).toEqual({ ok: true, backend: 'github', explicit: true, line: 3 });
 
     // Indented multi-line plan_backend marker fails closed as ambiguous.
     expect(readPlanBackend('    <!--\n    roadmap:plan_backend=mirror\n    -->\n')).toMatchObject({
@@ -1919,6 +1927,7 @@ describe('Track 116B input-parsing hardening', () => {
       { url: `${sshPrefix}tok_SecretToken#x${at}git.example.test/org/repo.git`, forbidden: ['tok_SecretToken'] },
       { url: `tok_secret::pass${at}github.com:example-org/example-repo.git`, forbidden: ['tok_secret', 'pass'] },
       { url: `tok_secret::https://a/b${at}git.example.test/org/repo.git`, forbidden: ['tok_secret'] },
+      { url: `tok_secret::https://pass${at}git.example.test/org/repo.git`, forbidden: ['tok_secret', 'pass'] },
     ];
 
     for (const { url, forbidden } of cases) {
@@ -2068,6 +2077,14 @@ describe('Track 116B input-parsing hardening', () => {
       '# Roadmap\n\n## Current Plan\n\n### Group 1: Active\n\n#### Track 1A: Active\n_id: wi-aaaaaa_\n\n## Shipped\n\n### Group 2: Earlier\n\n#### Track 1A: Earlier ✓ Shipped\n_id: wi-bbbbbb_\n',
     );
     expect(loadFilesPlan(dupGroupRepo)).toMatchObject({ ok: false, code: 'duplicate_track_heading' });
+
+    // Ungrouped recycled Tracks under ## Shipped without inline ✓ Shipped suffix remain accepted.
+    const ungroupedShippedRepo = freshDir('ungrouped-shipped-recycled');
+    writeFileSync(
+      join(ungroupedShippedRepo, 'ROADMAP.md'),
+      '# Roadmap\n\n## Shipped\n\n#### Track 1B: First\n_id: wi-222222_\n\n#### Track 1B: Recycled\n_id: wi-333333_\n',
+    );
+    expect(loadFilesPlan(ungroupedShippedRepo)).toMatchObject({ ok: true });
 
     // writeStagingFiles rejects empty string and `${symlinkToDir}/.` instead of following them.
     expect(() => writeStagingFiles('', snap)).toThrow(/cannot be empty/);

@@ -817,11 +817,9 @@ export function parseRoadmap(
   const trackState = new Map<string, LifecycleState>();
   for (const tid of trackOrder) {
     const gnum = trackGroupForResolve.get(tid) ?? '';
-    const gState = groupState.get(gnum) ?? 'current-plan';
-    if (trackInlineCompleteSet.has(tid)) {
-      trackState.set(tid, 'shipped');
-    } else if (gState === 'shipped') {
-      // Group is shipped → all Tracks shipped, even without inline marker.
+    const enclosing = stateAtLine(regions, trackHeadingLine.get(tid) ?? 1);
+    const gState = groupState.get(gnum) ?? (enclosing !== null && enclosing !== 'future' ? enclosing : 'current-plan');
+    if (trackInlineCompleteSet.has(tid) || enclosing === 'shipped' || gState === 'shipped') {
       trackState.set(tid, 'shipped');
     } else {
       trackState.set(tid, gState);
