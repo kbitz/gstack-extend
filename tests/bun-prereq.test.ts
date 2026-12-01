@@ -195,9 +195,10 @@ const ALL_LAUNCHERS: LauncherSpec[] = [
   { name: 'upstream-check', family: 'hardened', srcRel: 'src/upstream-check/cli.ts', okArgs: ['--help'] },
   { name: 'merge-gate', family: 'merge-gate', srcRel: 'src/merge-gate/cli.ts', okArgs: ['--version', '--json'] },
   { name: 'review-state', family: 'review-state', srcRel: 'src/review-state/cli.ts', okArgs: ['--help'] },
+  { name: 'roadmap-gh', family: 'bare', srcRel: 'src/roadmap-gh/cli.ts', okArgs: ['--help'] },
 ];
 
-describe('all 16 gated bin/ launchers', () => {
+describe('all 17 gated bin/ launchers', () => {
   const oldBunDir = freshDir('old-bun');
   makeDelegatingShim(oldBunDir, '1.2.0');
   const badBunDir = freshDir('bad-bun');
@@ -729,7 +730,7 @@ if [ "$1" = --help ]; then printf '%s\\n' '  --no-env-file'; exit 0; fi
 touch "$TEST_RUNTIME_HIT"
 exit 97
 `);
-  for (const file of ['gstack-extend', 'roadmap-audit', 'roadmap-pack', 'roadmap-touches', 'todo-file']) {
+  for (const file of ['gstack-extend', 'roadmap-audit', 'roadmap-pack', 'roadmap-touches', 'todo-file', 'roadmap-gh']) {
     mkdirSync(join(mirror, 'bin'), { recursive: true });
     copyFileSync(join(REPO_ROOT, 'bin', file), join(mirror, 'bin', file));
   }
@@ -767,7 +768,7 @@ exit 97
 
     // Refusal formatting must work even when the caller's PATH contains only Bun.
     const launcherOptions = found === null ? { ...options, env: { ...env, PATH: shim } } : options;
-    for (const launcher of ['roadmap-audit', 'roadmap-pack', 'roadmap-touches', 'todo-file']) {
+    for (const launcher of ['roadmap-audit', 'roadmap-pack', 'roadmap-touches', 'todo-file', 'roadmap-gh']) {
       const result = spawnSync('/bin/sh', [join(mirror, 'bin', launcher), '--help'], launcherOptions);
       expect(result.status).toBe(1);
       expect(result.stdout).toBe('');
@@ -796,8 +797,8 @@ exit 97
   }
 });
 
-describe('--help and -h for roadmap-audit, roadmap-id, roadmap-pack, and outside-review', () => {
-  for (const binName of ['roadmap-audit', 'roadmap-id', 'roadmap-pack', 'outside-review']) {
+describe('--help and -h for roadmap-audit, roadmap-id, roadmap-pack, outside-review, and roadmap-gh', () => {
+  for (const binName of ['roadmap-audit', 'roadmap-id', 'roadmap-pack', 'outside-review', 'roadmap-gh']) {
     for (const flag of ['--help', '-h']) {
       test(`${binName} ${flag} prints usage on stdout, exits 0, and writes nothing`, () => {
         const scratch = freshDir(`help-${binName}`);

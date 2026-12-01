@@ -1,0 +1,136 @@
+# Plan backends
+
+Status: **Experimental (New/Beta)** — live-GitHub qualification is **qualification unknown** (automated tests run offline against recorded, scrubbed fixtures only).
+
+By default, every project uses the `files` plan backend (`ROADMAP.md`, `docs/roadmap-shipped.md`, `docs/roadmap-future.md`). With no setting, every existing command and skill behaves unchanged.
+
+## Per-project backend setting
+
+Projects may opt into a backend by placing an HTML comment marker at the top level of `CLAUDE.md` (root `CLAUDE.md` takes precedence when it is a regular file, even if empty; otherwise `docs/CLAUDE.md` is read):
+
+```markdown
+<!-- roadmap:plan_backend=files -->
+```
+
+Allowed values:
+
+- `files` (default when unset) — local Markdown planning documents only.
+- `mirror` — files remain authoritative; GitHub Issues and a Project v2 mirror the plan.
+- `github` — GitHub Issues and a Project v2 act as the plan backend.
+
+Parsing rules:
+
+- Markers inside fenced code blocks (backtick or tilde fences) and inline code spans are ignored as examples.
+- Indented markers (4+ leading spaces or a leading tab), empty or unknown values, and conflicting duplicate markers fail closed with `invalid_config`.
+
+## Sync ID map (`.gstack/roadmap-gh-map.json`)
+
+Plan membership is tracked in a repo-local JSON map (default `.gstack/roadmap-gh-map.json`, overridable with `--map <path>`) using schema `roadmap-gh-map/v1`:
+
+```json
+{
+  "schema": "roadmap-gh-map/v1",
+  "repo": "example-org/example-repo",
+  "projectNumber": 1,
+  "trustedLogins": ["example-maintainer"],
+  "items": {
+    "wi-a1b2c3": {
+      "issueNumber": 101,
+      "issueNodeId": "I_kwDOExample01",
+      "kind": "track"
+    }
+  }
+}
+```
+
+Validation rules:
+
+- Every key in `items` must be a valid `wi-<4..8 lowercase hex>` work-item ID (`work-item-id/v1`).
+- Every `issueNumber` must be a positive integer, and no two `wi-` IDs may map to the same `issueNumber`.
+- `repo` (optional) must match `owner/repo`.
+- `projectNumber` (optional) must be a positive integer.
+- `trustedLogins` (optional) must be non-empty ASCII GitHub login strings (without a leading symbol).
+- An absent default map file is treated as an empty map (`items: {}`). An explicit `--map <path>` that does not exist, malformed JSON, or schema violations fail closed with `invalid_map`.
+
+## Plan membership and hidden markers
+
+`bin/roadmap-gh` applies strict fail-closed membership filtering:
+
+1. An issue is admitted into the plan **if and only if** its `issueNumber` is present in the sync ID map **and** its `author.login` matches a configured trusted login (case-insensitive ASCII).
+2. When `trustedLogins` is not configured in the map or via `--trusted-login`, the authenticated `gh` `viewer.login` is used as the sole trusted login. If no trusted login can be resolved, the command fails closed (`no_trusted_logins`).
+3. Unmapped issues (even from a trusted author and even with a hidden marker) and mapped issues authored by an untrusted login are excluded and reported in `excluded`.
+4. Each plan issue carries an invisible HTML comment marker in its body:
+
+```markdown
+<!-- roadmap-gh:id=wi-a1b2c3 -->
+```
+
+Missing, duplicate, malformed, or mismatched markers on admitted issues are surfaced in `markerMismatches` and scheduled for repair in `plan`.
+
+## GitHub Project v2 mapping
+
+`bin/roadmap-gh` expects **one selected Project v2 per repository** with:
+
+- **`Group`** (single-select field): maps active Roadmap Groups (`Group <num>: <name>`) in option order.
+- **`Seq`** (number field): 1-based sequence within each Group.
+- **Native `blocked-by` issue relationships**: maps Track `_blocked-by:` dependencies (resolving both `wi-<hex>` and `Track <id>` references).
+- **GitHub due-date / Date fields**: **left completely untouched** for their usual purpose. `bin/roadmap-gh` never reads due-date values for planning logic and never emits any diff operation touching a Date/due-date field.
+
+## CLI: `bin/roadmap-gh` (read-only)
+
+`bin/roadmap-gh` is strictly read-only. It never mutates GitHub Issues or Projects, never modifies files in the repository work tree, and never opens token or credential files directly. Every GitHub read executes through the `gh` CLI using the user's own authentication (and never passes `--show-token`). Write subcommands such as `apply` and `migrate` are rejected with exit `2`.
+
+### Subcommands
+
+- `bin/roadmap-gh pull [options] [repo-path]`
+  - Fetches repository Project v2 metadata, paginated Project items (up to 50 pages), and batched aliased issue reads for any mapped issues removed from the Project.
+  - Filters members strictly by ID map and trusted logins.
+  - Atomically writes `snapshot.json` (`roadmap-gh-snapshot/v1`, with a deterministic SHA-256 `fingerprint`) and a parseable staged `ROADMAP.md` to an **external staging directory** outside the repository.
+- `bin/roadmap-gh plan [options] [repo-path]`
+  - Loads the local files plan (`ROADMAP.md` plus optional `docs/roadmap-shipped.md` and `docs/roadmap-future.md`) and computes the minimal diff (`roadmap-gh-plan/v1`) against the live remote GitHub snapshot (using the repository's ID map).
+  - Fails closed (`missing_work_item_id`) if any active Track lacks a valid `_id: wi-<hex>_` line.
+  - Emits `STATUS: in-sync` (0 operations) when state matches, or `STATUS: changes` with only the minimal required operations (`groupFieldOptions`, `issuesCreate`, `issuesUpdate`, `issuesClose`, `issuesReopen`, `projectItemsAdd`, `fieldUpdates`, `blockedByAdd`, `blockedByRemove`).
+- `bin/roadmap-gh doctor [options] [repo-path]`
+  - Checks `backend`, `gh-cli`, `gh-auth`, `id-map`, `repo`, `project`, `project-fields`, and `trusted-logins`.
+  - Reports `OK`, `WARN`, or `FAIL` per check and `STATUS: ok | warn | fail` (or `roadmap-gh-doctor/v1` with `--json`).
+
+### Options
+
+- `--repo <owner/repo>` — GitHub repository slug (must match ID map `repo` if set; default: ID map `repo`, else `git remote get-url origin`).
+- `--project <number>` — select Project v2 number (default: ID map `projectNumber`, else unique linked Project).
+- `--map <path>` — path to the sync ID map (default `.gstack/roadmap-gh-map.json`).
+- `--trusted-login <login>` — trusted GitHub author login (repeatable).
+- `--staging-dir <path>` — external staging directory for `pull`. Any path resolving inside the repository work tree is refused (`invalid_staging_dir`).
+- `--json` — emit machine-readable JSON.
+- `-h`, `--help` — print usage contract and exit `0`.
+
+### External staging directory default
+
+When `--staging-dir` is omitted, `pull` writes to:
+
+1. `<state-root>/projects/<slug>/roadmap-gh/staging` when `<state-root>/projects/<slug>/` already exists (where `<state-root>` is absolute `GSTACK_STATE_ROOT`, else `GSTACK_HOME`, else `$HOME/.gstack`), or
+2. `$HOME/scratch/gstack-roadmap-gh/<slug>/staging` otherwise.
+
+### Exit codes
+
+- `0` — success (including valid `plan` output with `STATUS: in-sync` or `STATUS: changes`, and healthy/warn `doctor`).
+- `1` — failing `doctor` check, or Bun prerequisite / runtime dependency refusal from `bin/roadmap-gh`.
+- `2` — usage, configuration, authentication, or GitHub API refusal (`ERROR <code>:` and `FIX:` on stderr).
+
+## Unresolved probes (required before write-path qualification)
+
+No live-GitHub qualification has run yet. The following five GitHub API and Project v2 behaviors remain unresolved probes and must be verified against live GitHub before write-path (`apply` / `migrate`) work lands:
+
+1. **Project v2 single-select option order:** whether the GraphQL API order of `Group` single-select options matches Group display order across all Project views.
+2. **Updating a single-select option by ID:** whether renaming or reordering a single-select option while preserving its option ID preserves existing item field values on all linked issues.
+3. **Project v2 field-value writer attribution (`creator`):** whether `creator { login }` on Project v2 field values is reliably populated by GitHub's GraphQL API (current reader treats it defensively as nullable/unknown).
+4. **GitHub's due-date field grouping behavior:** confirming how GitHub's built-in due-date / Date field groups and renders items so the sync never interferes with it.
+5. **Parent-issue behavior when all sub-issues close:** whether GitHub automatically closes or alters parent issues when all child sub-issues are closed.
+
+## Troubleshooting and recovery
+
+- **`PREREQ_BUN_MISSING` / `PREREQ_BUN_TOO_OLD` / `PREREQ_DEPS_MISSING`:** ensure Bun 1.3.3+ is on `PATH` and run `./setup --host auto` (or `bun install --production --frozen-lockfile`) in the gstack-extend checkout.
+- **`ERROR gh_auth_failed` or GraphQL permission errors:** run `gh auth status` and `gh auth refresh -s read:project`.
+- **`ERROR invalid_staging_dir`:** pass `--staging-dir` pointing outside the repository work tree, or omit it to use the external default.
+- **`ERROR missing_work_item_id`:** run `bin/roadmap-id migrate <repo>` to assign canonical `wi-<hex>` IDs to active Tracks.
+- **`ERROR unsupported_subcommand`:** `bin/roadmap-gh` is read-only; write operations are not implemented in this command.

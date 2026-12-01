@@ -1,0 +1,124 @@
+{
+  "repoProjects": {
+    "data": {
+      "viewer": {
+        "login": "example-maintainer"
+      },
+      "repository": {
+        "projectsV2": {
+          "nodes": [
+            {
+              "id": "PVT_kwDOExample01",
+              "number": 1,
+              "title": "Example Roadmap",
+              "url": "https://github.com/orgs/example-org/projects/1",
+              "closed": false,
+              "fields": {
+                "nodes": [
+                  {
+                    "id": "PVTF_lADOExampleTitle",
+                    "name": "Title",
+                    "dataType": "TITLE"
+                  },
+                  {
+                    "id": "PVTSSF_lADOExampleGroup",
+                    "name": "Group",
+                    "dataType": "SINGLE_SELECT",
+                    "options": [
+                      { "id": "opt_group_1", "name": "Group 1: Core foundation" },
+                      { "id": "opt_group_2", "name": "Group 2: Follow-up polish" }
+                    ]
+                  },
+                  {
+                    "id": "PVTF_lADOExampleSeq",
+                    "name": "Seq",
+                    "dataType": "NUMBER"
+                  },
+                  {
+                    "id": "PVTF_lADOExampleDueDate",
+                    "name": "Due Date",
+                    "dataType": "DATE"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "itemsPage1": {
+    "data": {
+      "node": {
+        "items": {
+          "pageInfo": {
+            "hasNextPage": true,
+            "endCursor": "cursor-page-1"
+          },
+          "nodes": [
+            {
+              "id": "PVTI_lADOExampleItem01",
+              "fieldValues": {
+                "nodes": [
+                  {
+                    "optionId": "opt_group_1",
+                    "name": "Group 1: Core foundation",
+                    "field": { "id": "PVTSSF_lADOExampleGroup", "name": "Group" },
+                    "creator": { "login": "example-maintainer" }
+                  },
+                  {
+                    "number": 1,
+                    "field": { "id": "PVTF_lADOExampleSeq", "name": "Seq" },
+                    "creator": null
+                  }
+                ]
+              },
+              "content": {
+                "id": "I_kwDOExample01",
+                "number": 101,
+                "title": "Track 1A: Add baseline parser",
+                "body": "Baseline parser implementation.\n\n<!-- roadmap-gh:id=wi-a1b2c3 -->",
+                "state": "OPEN",
+                "url": "https://github.com/example-org/example-repo/issues/101",
+                "updatedAt": "2026-01-15T12:00:00Z",
+                "repository": { "nameWithOwner": "example-org/example-repo" },
+                "author": { "login": "Example-Maintainer" },
+                "blockedBy": { "nodes": [] }
+              }
+            },
+            {
+              "id": "PVTI_lADOExampleItemUnmapped",
+              "fieldValues": {
+                "nodes": [
+                  {
+                    "optionId": "opt_group_1",
+                    "name": "Group 1: Core foundation",
+                    "field": { "id": "PVTSSF_lADOExampleGroup", "name": "Group" },
+                    "creator": null
+                  },
+                  {
+                    "number": 9,
+                    "field": { "id": "PVTF_lADOExampleSeq", "name": "Seq" },
+                    "creator": null
+                  }
+                ]
+              },
+              "content": {
+                "id": "I_kwDOExample99",
+                "number": 199,
+                "title": "Unmapped maintainer issue",
+                "body": "Even with a hidden marker, unmapped issues stay excluded.\n\n<!-- roadmap-gh:id=wi-f0f0f0 -->",
+                "state": "OPEN",
+                "url": "https://github.com/example-org/example-repo/issues/199",
+                "updatedAt": "2026-01-15T12:05:00Z",
+                "repository": { "nameWithOwner": "example-org/example-repo" },
+                "author": { "login": "example-maintainer" },
+                "blockedBy": { "nodes": [] }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

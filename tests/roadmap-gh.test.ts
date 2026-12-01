@@ -1,0 +1,1700 @@
+import { afterAll, describe, expect, test } from 'bun:test';
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { isIP } from 'node:net';
+import { join, relative, resolve } from 'node:path';
+import { parseRoadmap } from '../src/audit/parsers/roadmap.ts';
+import {
+  DEFAULT_PLAN_BACKEND,
+  ID_MAP_SCHEMA,
+  PLAN_BACKENDS,
+  planBackendForRepo,
+  readIdMap,
+  readPlanBackend,
+  resolveStagingDir,
+  type SyncIdMap,
+} from '../src/roadmap-gh/config.ts';
+import { runCli } from '../src/roadmap-gh/cli.ts';
+import { DOCTOR_SCHEMA, runDoctor } from '../src/roadmap-gh/doctor.ts';
+import {
+  assertReadOnlyGraphQL,
+  checkGhAuth,
+  detectRepoFromGit,
+  fetchRemotePlanState,
+  parseGitHubRemote,
+  runGraphQLRead,
+  type GhRunner,
+  type GitRunner,
+} from '../src/roadmap-gh/gh.ts';
+import {
+  computePlanDiff,
+  extractWorkItemMarker,
+  filterPlanMembers,
+  formatWorkItemMarker,
+  loadFilesPlan,
+  type FilesPlan,
+  PLAN_SCHEMA,
+  renderStagedRoadmap,
+  SNAPSHOT_SCHEMA,
+  writeStagingFiles,
+  type RemotePlanSnapshot,
+} from '../src/roadmap-gh/model.ts';
+import { makeBaseTmp } from './helpers/fixture-repo.ts';
+import { runBin } from './helpers/run-bin.ts';
+
+const ROOT = resolve(import.meta.dir, '..');
+const FIXTURES = join(import.meta.dir, 'fixtures', 'roadmap-gh');
+
+const AUTH_STATUS_TXT = readFileSync(join(FIXTURES, 'auth-status.txt'), 'utf8');
+const PROJECT_PULL = JSON.parse(readFileSync(join(FIXTURES, 'project-pull.json'), 'utf8')) as {
+  repoProjects: unknown;
+  itemsPage1: unknown;
+};
+const PROJECT_PULL_PAGE2 = JSON.parse(readFileSync(join(FIXTURES, 'project-pull-page2.json'), 'utf8'));
+const MAPPED_ISSUES = JSON.parse(readFileSync(join(FIXTURES, 'mapped-issues.json'), 'utf8'));
+
+const baseTmp = makeBaseTmp('roadmap-gh-test-');
+afterAll(() => rmSync(baseTmp, { recursive: true, force: true }));
+
+function freshDir(prefix: string): string {
+  return mkdtempSync(join(baseTmp, `${prefix}-`));
+}
+
+function makeFixtureGhRunner(recordedArgs?: string[][]): GhRunner {
+  return (args) => {
+    recordedArgs?.push([...args]);
+    if (args[0] === '--version') {
+      return { ok: true, exitCode: 0, stdout: 'gh version 2.65.0 (2026-01-10)\n', stderr: '' };
+    }
+    if (args[0] === 'auth' && args[1] === 'status') {
+      if (args.includes('--show-token')) {
+        return { ok: false, exitCode: 1, stdout: '', stderr: 'forbidden --show-token' };
+      }
+      return { ok: true, exitCode: 0, stdout: AUTH_STATUS_TXT, stderr: '' };
+    }
+    if (args[0] === 'api' && args[1] === 'graphql') {
+      const queryArg = args.find((a) => a.startsWith('query=')) ?? '';
+      if (queryArg.includes('RoadmapGhRepoProjectByNumber')) {
+        const repoProjects = PROJECT_PULL.repoProjects as {
+          data: { viewer: unknown; repository: { projectsV2: { nodes: unknown[] } } };
+        };
+        return {
+          ok: true,
+          exitCode: 0,
+          stdout: JSON.stringify({
+            data: {
+              viewer: repoProjects.data.viewer,
+              repository: { projectV2: repoProjects.data.repository.projectsV2.nodes[0] ?? null },
+            },
+          }),
+          stderr: '',
+        };
+      }
+      if (queryArg.includes('RoadmapGhRepoProjects')) {
+        return { ok: true, exitCode: 0, stdout: JSON.stringify(PROJECT_PULL.repoProjects), stderr: '' };
+      }
+      if (queryArg.includes('RoadmapGhProjectItems')) {
+        const hasCursor = args.some((a) => a === 'cursor=cursor-page-1');
+        return {
+          ok: true,
+          exitCode: 0,
+          stdout: JSON.stringify(hasCursor ? PROJECT_PULL_PAGE2 : PROJECT_PULL.itemsPage1),
+          stderr: '',
+        };
+      }
+      if (queryArg.includes('RoadmapGhMappedIssues')) {
+        return { ok: true, exitCode: 0, stdout: JSON.stringify(MAPPED_ISSUES), stderr: '' };
+      }
+    }
+    return { ok: false, exitCode: 1, stdout: '', stderr: `unexpected gh call: ${args.join(' ')}` };
+  };
+}
+
+function makeBaseIdMap(): SyncIdMap {
+  return {
+    schema: ID_MAP_SCHEMA,
+    repo: 'example-org/example-repo',
+    projectNumber: 1,
+    trustedLogins: ['example-maintainer'],
+    items: {
+      'wi-a1b2c3': { issueNumber: 101, issueNodeId: 'I_kwDOExample01', kind: 'track' },
+      'wi-d4e5f6': { issueNumber: 102, issueNodeId: 'I_kwDOExample02', kind: 'track' },
+      'wi-112233': { issueNumber: 103, issueNodeId: 'I_kwDOExample03', kind: 'track' },
+      'wi-445566': { issueNumber: 104, issueNodeId: 'I_kwDOExample04', kind: 'track' },
+      'wi-998877': { issueNumber: 105, issueNodeId: 'I_kwDOExample05', kind: 'track' },
+    },
+  };
+}
+
+function treeSnapshot(dir: string): Array<{ path: string; bytes: Buffer }> {
+  const entries = readdirSync(dir, { withFileTypes: true, recursive: true })
+    .filter((e) => !e.isDirectory())
+    .map((e) => relative(dir, join(e.parentPath, e.name)))
+    .sort();
+  return entries.map((rel) => ({ path: rel, bytes: readFileSync(join(dir, rel)) }));
+}
+
+// ─── 1. Backend setting resolution ──────────────────────────────────────
+
+describe('plan_backend configuration', () => {
+  test('defaults to files when absent or empty', () => {
+    expect(PLAN_BACKENDS).toEqual(['files', 'mirror', 'github']);
+    expect(DEFAULT_PLAN_BACKEND).toBe('files');
+    expect(readPlanBackend('')).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+    expect(readPlanBackend('# Project\nNo marker here.\n')).toEqual({
+      ok: true,
+      backend: 'files',
+      explicit: false,
+      line: null,
+    });
+  });
+
+  test.each(['files', 'mirror', 'github'] as const)('parses explicit %s marker', (backend) => {
+    const res = readPlanBackend(`# Project\n<!-- roadmap:plan_backend=${backend} -->\n`);
+    expect(res).toEqual({ ok: true, backend, explicit: true, line: 2 });
+  });
+
+  test('ignores markers in fenced code blocks and inline code spans', () => {
+    const content = [
+      '# Docs',
+      'Example inline: `<!-- roadmap:plan_backend=github -->`',
+      '```markdown',
+      '<!-- roadmap:plan_backend=mirror -->',
+      '```',
+      '~~~html',
+      '<!-- roadmap:plan_backend=invalid -->',
+      '~~~',
+    ].join('\n');
+    expect(readPlanBackend(content)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+  });
+
+  test('fails closed on unknown, empty, indented, or conflicting markers', () => {
+    expect(readPlanBackend('<!-- roadmap:plan_backend=jira -->').ok).toBe(false);
+    expect(readPlanBackend('<!-- roadmap:plan_backend= -->').ok).toBe(false);
+    expect(readPlanBackend('    <!-- roadmap:plan_backend=github -->').ok).toBe(false);
+    expect(readPlanBackend('\t<!-- roadmap:plan_backend=github -->').ok).toBe(false);
+    const conflict = readPlanBackend(
+      '<!-- roadmap:plan_backend=files -->\n<!-- roadmap:plan_backend=github -->\n',
+    );
+    expect(conflict.ok).toBe(false);
+    if (!conflict.ok) expect(conflict.code).toBe('invalid_config');
+  });
+
+  test('root CLAUDE.md takes precedence over docs/CLAUDE.md even when empty', () => {
+    const repo = freshDir('claude-precedence');
+    mkdirSync(join(repo, 'docs'), { recursive: true });
+    writeFileSync(join(repo, 'docs', 'CLAUDE.md'), '<!-- roadmap:plan_backend=github -->\n');
+    expect(planBackendForRepo(repo)).toMatchObject({ ok: true, backend: 'github', explicit: true });
+
+    // Empty root CLAUDE.md shadows docs/CLAUDE.md, matching findDoc().
+    writeFileSync(join(repo, 'CLAUDE.md'), '');
+    expect(planBackendForRepo(repo)).toMatchObject({ ok: true, backend: 'files', explicit: false });
+  });
+});
+
+// ─── 2. Sync ID map & staging path ──────────────────────────────────────
+
+describe('sync ID map and staging directory', () => {
+  test('returns empty default map when absent and validates valid map', () => {
+    const repo = freshDir('id-map');
+    const absent = readIdMap(repo);
+    expect(absent).toMatchObject({ ok: true, exists: false, map: { schema: ID_MAP_SCHEMA, items: {} } });
+
+    mkdirSync(join(repo, '.gstack'), { recursive: true });
+    writeFileSync(join(repo, '.gstack', 'roadmap-gh-map.json'), JSON.stringify(makeBaseIdMap(), null, 2));
+    const valid = readIdMap(repo);
+    expect(valid.ok).toBe(true);
+    if (valid.ok) {
+      expect(valid.exists).toBe(true);
+      expect(Object.keys(valid.map.items)).toHaveLength(5);
+    }
+  });
+
+  test('fails closed on malformed JSON, bad schema, bad wi- ID, or duplicate issue numbers', () => {
+    const repo = freshDir('id-map-bad');
+    mkdirSync(join(repo, '.gstack'), { recursive: true });
+    const mapFile = join(repo, '.gstack', 'roadmap-gh-map.json');
+
+    writeFileSync(mapFile, '{not json');
+    expect(readIdMap(repo)).toMatchObject({ ok: false, code: 'invalid_map' });
+
+    writeFileSync(mapFile, JSON.stringify({ schema: 'wrong/v1', items: {} }));
+    expect(readIdMap(repo)).toMatchObject({ ok: false, code: 'invalid_map' });
+
+    writeFileSync(mapFile, JSON.stringify({ schema: ID_MAP_SCHEMA, items: { 'bad-id': { issueNumber: 1 } } }));
+    expect(readIdMap(repo)).toMatchObject({ ok: false, code: 'invalid_map' });
+
+    writeFileSync(
+      mapFile,
+      JSON.stringify({
+        schema: ID_MAP_SCHEMA,
+        items: {
+          'wi-a1b2c3': { issueNumber: 42 },
+          'wi-d4e5f6': { issueNumber: 42 },
+        },
+      }),
+    );
+    expect(readIdMap(repo)).toMatchObject({ ok: false, code: 'invalid_map' });
+  });
+
+  test('resolves staging outside repo and refuses in-repo --staging-dir', () => {
+    const repo = freshDir('staging-repo');
+    const stateRoot = freshDir('staging-state');
+    const home = freshDir('staging-home');
+
+    // Without state-root project dir -> fallback under ~/scratch/gstack-roadmap-gh/<slug>/staging
+    const fallback = resolveStagingDir(repo, {
+      env: { HOME: home, GSTACK_STATE_ROOT: stateRoot },
+      slug: 'sample-slug',
+    });
+    expect(fallback).toEqual({
+      ok: true,
+      path: join(home, 'scratch', 'gstack-roadmap-gh', 'sample-slug', 'staging'),
+      explicit: false,
+    });
+
+    // With state-root project dir present -> uses state-root/projects/<slug>/roadmap-gh/staging
+    mkdirSync(join(stateRoot, 'projects', 'sample-slug'), { recursive: true });
+    const stateBacked = resolveStagingDir(repo, {
+      env: { HOME: home, GSTACK_STATE_ROOT: stateRoot },
+      slug: 'sample-slug',
+    });
+    expect(stateBacked).toEqual({
+      ok: true,
+      path: join(stateRoot, 'projects', 'sample-slug', 'roadmap-gh', 'staging'),
+      explicit: false,
+    });
+
+    // Explicit --staging-dir inside repo is refused
+    const refused = resolveStagingDir(repo, { stagingDir: join(repo, 'nested', 'staging') });
+    expect(refused).toMatchObject({ ok: false, code: 'invalid_staging_dir' });
+    expect(resolveStagingDir(repo, { stagingDir: repo })).toMatchObject({ ok: false, code: 'invalid_staging_dir' });
+  });
+});
+
+// ─── 3. Gateway, GraphQL guard, and membership filtering ────────────────
+
+describe('gh gateway and plan membership', () => {
+  test('refuses GraphQL mutations and non-query operations before invoking gh', () => {
+    let called = false;
+    const runner: GhRunner = () => {
+      called = true;
+      return { ok: true, exitCode: 0, stdout: '{}', stderr: '' };
+    };
+
+    expect(assertReadOnlyGraphQL('mutation { closeIssue(input: {}) { clientMutationId } }').ok).toBe(false);
+    expect(assertReadOnlyGraphQL('query { viewer { login } } mutation { x }').ok).toBe(false);
+    expect(assertReadOnlyGraphQL('{ viewer { login } }').ok).toBe(false);
+    expect(assertReadOnlyGraphQL('query { viewer { login } }').ok).toBe(true);
+
+    const res = runGraphQLRead(runner, 'mutation Update { deleteProjectV2Item(input: {}) { deletedItemId } }');
+    expect(res).toMatchObject({ ok: false, code: 'mutation_refused' });
+    expect(called).toBe(false);
+  });
+
+  test('parses GitHub HTTPS and SSH remotes and detects origin via git', () => {
+    const at = '\x40';
+    const sshScheme = ['ssh', '://'].join('');
+    const sshScp = `git${at}github.com:example-org/example-repo.git`;
+    const sshUrl = `${sshScheme}git${at}github.com/example-org/example-repo.git`;
+    expect(parseGitHubRemote('https://github.com/example-org/example-repo.git')).toEqual({
+      owner: 'example-org',
+      name: 'example-repo',
+      slug: 'example-org/example-repo',
+    });
+    expect(parseGitHubRemote(sshScp)).toEqual({
+      owner: 'example-org',
+      name: 'example-repo',
+      slug: 'example-org/example-repo',
+    });
+    expect(parseGitHubRemote(sshUrl)).toEqual({
+      owner: 'example-org',
+      name: 'example-repo',
+      slug: 'example-org/example-repo',
+    });
+    expect(parseGitHubRemote('https://example.com/not-github/repo')).toBeNull();
+
+    const gitRunner: GitRunner = () => ({
+      ok: true,
+      exitCode: 0,
+      stdout: 'https://github.com/example-org/example-repo.git\n',
+      stderr: '',
+    });
+    expect(detectRepoFromGit('/nonexistent', gitRunner)).toMatchObject({
+      ok: true,
+      repo: { slug: 'example-org/example-repo' },
+    });
+  });
+
+  test('admits only mapped + trusted issues, flags marker mismatches, and fails closed on empty trusted logins', () => {
+    const ghRunner = makeFixtureGhRunner();
+    const idMap = makeBaseIdMap();
+    const remoteRes = fetchRemotePlanState(ghRunner, {
+      owner: 'example-org',
+      name: 'example-repo',
+      mappedIssueNumbers: Object.values(idMap.items).map((i) => i.issueNumber),
+    });
+    expect(remoteRes.ok).toBe(true);
+    if (!remoteRes.ok) return;
+    expect(remoteRes.state.pagesFetched).toBe(2);
+
+    const filtered = filterPlanMembers(remoteRes.state, idMap);
+    expect(filtered.ok).toBe(true);
+    if (!filtered.ok) return;
+
+    // Issue 101 (Example-Maintainer, case-insensitive), 102, 104 admitted.
+    // Issue 199 unmapped (excluded even with valid marker), 103 untrusted author (excluded), 105 missingFromGitHub.
+    expect(filtered.snapshot.members.map((m) => m.workItemId)).toEqual(['wi-a1b2c3', 'wi-d4e5f6', 'wi-445566']);
+    expect(filtered.snapshot.excluded.unmapped.map((u) => u.issueNumber)).toEqual([199]);
+    expect(filtered.snapshot.excluded.untrustedAuthor.map((u) => u.issueNumber)).toEqual([103]);
+    expect(filtered.snapshot.excluded.missingFromGitHub.map((u) => u.workItemId)).toEqual(['wi-998877']);
+    expect(filtered.snapshot.markerMismatches).toEqual([]);
+
+    // Marker mismatch detection
+    const mutatedRemote = structuredClone(remoteRes.state);
+    mutatedRemote.issues[0]!.body = 'Missing marker body';
+    const mismatchRes = filterPlanMembers(mutatedRemote, idMap);
+    expect(mismatchRes.ok).toBe(true);
+    if (mismatchRes.ok) {
+      expect(mismatchRes.snapshot.markerMismatches).toHaveLength(1);
+      expect(mismatchRes.snapshot.markerMismatches[0]!.expected).toBe('wi-a1b2c3');
+    }
+
+    // Empty trusted logins fails closed
+    const noViewer = { ...remoteRes.state, viewerLogin: null };
+    const noLoginsMap = { ...idMap, trustedLogins: undefined };
+    expect(filterPlanMembers(noViewer, noLoginsMap)).toMatchObject({ ok: false, code: 'no_trusted_logins' });
+  });
+
+  test('extractWorkItemMarker handles valid, duplicate, and malformed markers', () => {
+    expect(extractWorkItemMarker(formatWorkItemMarker('wi-a1b2c3'))).toEqual({
+      id: 'wi-a1b2c3',
+      duplicate: false,
+      malformed: [],
+    });
+    expect(
+      extractWorkItemMarker(`${formatWorkItemMarker('wi-a1b2c3')}\n${formatWorkItemMarker('wi-d4e5f6')}`),
+    ).toEqual({
+      id: null,
+      duplicate: true,
+      malformed: [],
+    });
+    expect(extractWorkItemMarker('<!-- roadmap-gh:id=not-a-wi -->')).toEqual({
+      id: null,
+      duplicate: false,
+      malformed: ['not-a-wi'],
+    });
+  });
+});
+
+// ─── 4. pull, staging, and plan minimal diff ────────────────────────────
+
+describe('pull and plan', () => {
+  test('pull writes snapshot.json and parseable ROADMAP.md outside repo without touching repo files', () => {
+    const repo = freshDir('pull-repo');
+    const staging = freshDir('pull-staging');
+    mkdirSync(join(repo, '.gstack'), { recursive: true });
+    writeFileSync(join(repo, '.gstack', 'roadmap-gh-map.json'), JSON.stringify(makeBaseIdMap(), null, 2));
+    const before = treeSnapshot(repo);
+
+    const res = runCli(['pull', '--staging-dir', staging, repo], { ghRunner: makeFixtureGhRunner() });
+    expect(res.exitCode, res.stderr).toBe(0);
+    expect(res.stdout).toContain('STATUS: ok');
+
+    // Repo tree byte-identical before and after pull.
+    const after = treeSnapshot(repo);
+    expect(after.map((f) => f.path)).toEqual(before.map((f) => f.path));
+    for (let i = 0; i < before.length; i++) {
+      expect(after[i]!.bytes.equals(before[i]!.bytes)).toBe(true);
+    }
+
+    const snap = JSON.parse(readFileSync(join(staging, 'snapshot.json'), 'utf8')) as RemotePlanSnapshot;
+    expect(snap.schema).toBe(SNAPSHOT_SCHEMA);
+    expect(snap.fingerprint).toMatch(/^[0-9a-f]{64}$/);
+    expect(snap.project?.dueDateFieldsUntouched).toEqual(['Due Date']);
+
+    const stagedRoadmap = readFileSync(join(staging, 'ROADMAP.md'), 'utf8');
+    const parsed = parseRoadmap(stagedRoadmap);
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.value.tracks.map((t) => t.workItemId)).toEqual(['wi-a1b2c3', 'wi-d4e5f6', 'wi-445566']);
+    expect(parsed.value.tracks[1]!.blockedBy).toEqual(['wi-a1b2c3']);
+  });
+
+  test('pull fails closed on GraphQL error and leaves staging untouched', () => {
+    const repo = freshDir('pull-fail-repo');
+    const staging = freshDir('pull-fail-staging');
+    mkdirSync(join(repo, '.gstack'), { recursive: true });
+    writeFileSync(join(repo, '.gstack', 'roadmap-gh-map.json'), JSON.stringify(makeBaseIdMap(), null, 2));
+    const failingGh: GhRunner = () => ({
+      ok: true,
+      exitCode: 0,
+      stdout: JSON.stringify({ errors: [{ message: 'Resource not accessible' }] }),
+      stderr: '',
+    });
+
+    const res = runCli(['pull', '--staging-dir', staging, repo], { ghRunner: failingGh });
+    expect(res.exitCode).toBe(2);
+    expect(res.stderr).toContain('ERROR graphql_error:');
+    expect(existsSync(join(staging, 'snapshot.json'))).toBe(false);
+  });
+
+  test('plan computes zero-op in-sync diff and minimal diffs for creates, updates, closes, reorders, and blocked-by', () => {
+    const repo = freshDir('plan-repo');
+    const staging = freshDir('plan-staging');
+    mkdirSync(join(repo, 'docs'), { recursive: true });
+    mkdirSync(join(repo, '.gstack'), { recursive: true });
+    writeFileSync(join(repo, '.gstack', 'roadmap-gh-map.json'), JSON.stringify(makeBaseIdMap(), null, 2));
+
+    // In-sync roadmap matching issues 101 and 102 (and leaving 104 unmentioned or matched)
+    const inSyncRoadmap = [
+      '# Roadmap',
+      '',
+      '## Current Plan',
+      '',
+      '### Group 1: Core foundation',
+      '',
+      '#### Track 1A: Add baseline parser',
+      '_id: wi-a1b2c3_',
+      '',
+      '### Group 2: Follow-up polish',
+      '',
+      '#### Track 2A: Add follow-up CLI',
+      '_id: wi-d4e5f6_',
+      '_blocked-by: Track 1A_',
+      '',
+    ].join('\n');
+    writeFileSync(join(repo, 'docs', 'ROADMAP.md'), inSyncRoadmap);
+
+    const pullRes = runCli(['pull', '--staging-dir', staging, repo], { ghRunner: makeFixtureGhRunner() });
+    expect(pullRes.exitCode, pullRes.stderr).toBe(0);
+
+    // Live plan against mock gh runner -> in-sync!
+    const inSyncRes = runCli(
+      ['plan', '--json', repo],
+      { ghRunner: makeFixtureGhRunner() },
+    );
+    expect(inSyncRes.exitCode, inSyncRes.stderr).toBe(0);
+    const inSyncPlan = JSON.parse(inSyncRes.stdout);
+    expect(inSyncPlan.schema).toBe(PLAN_SCHEMA);
+    expect(inSyncPlan.status).toBe('in-sync');
+    expect(inSyncPlan.totalOperations).toBe(0);
+    expect(inSyncPlan.dueDateFieldsUntouched).toEqual(['Due Date']);
+
+    // Now test minimal diff: reorder groups, rename Group 2, change title of 101,
+    // add new Track 3A, close 104 (in Shipped), remove blocker on 102, add blocker on 101.
+    const changedRoadmap = [
+      '# Roadmap',
+      '',
+      '## Current Plan',
+      '',
+      '### Group 2: Follow-up polish renamed',
+      '',
+      '#### Track 2A: Add follow-up CLI',
+      '_id: wi-d4e5f6_',
+      '',
+      '### Group 1: Core foundation',
+      '',
+      '#### Track 1A: Add baseline parser v2',
+      '_id: wi-a1b2c3_',
+      '_blocked-by: wi-d4e5f6_',
+      '',
+      '#### Track 1B: Brand new track',
+      '_id: wi-abcdef_',
+      '',
+      '## Shipped',
+      '',
+      '### Group 90: Done',
+      '',
+      '#### Track 2B: Removed from project ✓ Shipped',
+      '_id: wi-445566_',
+      '',
+    ].join('\n');
+    writeFileSync(join(repo, 'docs', 'ROADMAP.md'), changedRoadmap);
+
+    const diffRes = runCli(
+      ['plan', '--json', repo],
+      { ghRunner: makeFixtureGhRunner() },
+    );
+    expect(diffRes.exitCode, diffRes.stderr).toBe(0);
+    const diff = JSON.parse(diffRes.stdout);
+    expect(diff.status).toBe('changes');
+    expect(diff.operations.groupFieldOptions.changed).toBe(true);
+    expect(diff.operations.groupFieldOptions.reordered).toBe(true);
+    // Group 2 kept its existing option ID on rename/reorder.
+    expect(diff.operations.groupFieldOptions.options[0]).toEqual({
+      id: 'opt_group_2',
+      name: 'Group 2: Follow-up polish renamed',
+      action: 'rename',
+      previousName: 'Group 2: Follow-up polish',
+    });
+    expect(diff.operations.issuesCreate.map((c: { workItemId: string }) => c.workItemId)).toEqual(['wi-abcdef']);
+    expect(diff.operations.issuesUpdate.map((u: { issueNumber: number }) => u.issueNumber)).toEqual([101]);
+    expect(diff.operations.issuesClose.map((c: { issueNumber: number }) => c.issueNumber)).toEqual([104]);
+    expect(diff.operations.blockedByAdd).toEqual([
+      { workItemId: 'wi-a1b2c3', issueNumber: 101, blockerWorkItemId: 'wi-d4e5f6' },
+    ]);
+    expect(diff.operations.blockedByRemove).toEqual([
+      { workItemId: 'wi-d4e5f6', issueNumber: 102, blockerWorkItemId: 'wi-a1b2c3' },
+    ]);
+    // Due-date field is never mutated; unmapped #199 and untrusted #103 never appear in operations.
+    const serializedOps = JSON.stringify(diff.operations);
+    expect(serializedOps).not.toContain('Due Date');
+    expect(serializedOps).not.toContain('199');
+    expect(serializedOps).not.toContain('103');
+  });
+
+  test('plan fails closed if an active Track lacks a valid _id:', () => {
+    const repo = freshDir('plan-missing-id');
+    mkdirSync(join(repo, 'docs'), { recursive: true });
+    writeFileSync(
+      join(repo, 'docs', 'ROADMAP.md'),
+      '# Roadmap\n\n## Current Plan\n\n### Group 1: Core\n\n#### Track 1A: No ID yet\n',
+    );
+    expect(loadFilesPlan(repo)).toMatchObject({ ok: false, code: 'missing_work_item_id' });
+  });
+});
+
+// ─── 5. doctor diagnostics ──────────────────────────────────────────────
+
+describe('doctor diagnostics', () => {
+  test('reports healthy ok and never passes --show-token', () => {
+    const repo = freshDir('doctor-ok');
+    mkdirSync(join(repo, '.gstack'), { recursive: true });
+    writeFileSync(join(repo, '.gstack', 'roadmap-gh-map.json'), JSON.stringify(makeBaseIdMap(), null, 2));
+
+    const calls: string[][] = [];
+    const report = runDoctor({ repoRoot: repo, ghRunner: makeFixtureGhRunner(calls) });
+    expect(report.schema).toBe(DOCTOR_SCHEMA);
+    expect(report.status).toBe('ok');
+    expect(report.dueDatePolicy).toBe('untouched');
+    expect(calls.some((args) => args.includes('--show-token'))).toBe(false);
+    const fieldsCheck = report.checks.find((c) => c.name === 'project-fields');
+    expect(fieldsCheck?.status).toBe('ok');
+    expect(fieldsCheck?.detail).toContain('left untouched');
+  });
+
+  test('fails on missing gh, unauthenticated gh, 0 or >1 projects, missing fields, bad backend, bad map', () => {
+    const repo = freshDir('doctor-fail');
+    writeFileSync(join(repo, 'CLAUDE.md'), '<!-- roadmap:plan_backend=bogus -->\n');
+    mkdirSync(join(repo, '.gstack'), { recursive: true });
+    writeFileSync(join(repo, '.gstack', 'roadmap-gh-map.json'), '{bad');
+
+    const missingGh: GhRunner = () => ({ ok: false, exitCode: null, stdout: '', stderr: 'spawn gh ENOENT' });
+    const r1 = runDoctor({ repoRoot: repo, repoSlug: 'example-org/example-repo', ghRunner: missingGh });
+    expect(r1.status).toBe('fail');
+    expect(r1.checks.find((c) => c.name === 'backend')?.status).toBe('fail');
+    expect(r1.checks.find((c) => c.name === 'gh-cli')?.status).toBe('fail');
+    expect(r1.checks.find((c) => c.name === 'id-map')?.status).toBe('fail');
+
+    // Unauthenticated gh
+    const unauthGh: GhRunner = (args) => {
+      if (args[0] === '--version') return { ok: true, exitCode: 0, stdout: 'gh version 2.65.0\n', stderr: '' };
+      return { ok: false, exitCode: 1, stdout: '', stderr: 'You are not logged into any GitHub hosts.' };
+    };
+    const r2 = runDoctor({ repoRoot: freshDir('doctor-unauth'), repoSlug: 'example-org/example-repo', ghRunner: unauthGh });
+    expect(r2.status).toBe('fail');
+    expect(r2.checks.find((c) => c.name === 'gh-auth')?.status).toBe('fail');
+
+    // 0 projects and >1 projects and missing Group/Seq fields
+    for (const nodes of [
+      [],
+      [
+        { id: 'PVT_1', number: 1, title: 'One', closed: false, fields: { nodes: [] } },
+        { id: 'PVT_2', number: 2, title: 'Two', closed: false, fields: { nodes: [] } },
+      ],
+      [{ id: 'PVT_1', number: 1, title: 'Missing Fields', closed: false, fields: { nodes: [] } }],
+    ]) {
+      const gh: GhRunner = (args) => {
+        if (args[0] === '--version') return { ok: true, exitCode: 0, stdout: 'gh version 2.65.0\n', stderr: '' };
+        if (args[0] === 'auth') return { ok: true, exitCode: 0, stdout: AUTH_STATUS_TXT, stderr: '' };
+        return {
+          ok: true,
+          exitCode: 0,
+          stdout: JSON.stringify({
+            data: { viewer: { login: 'example-maintainer' }, repository: { projectsV2: { nodes } } },
+          }),
+          stderr: '',
+        };
+      };
+      const r = runDoctor({ repoRoot: freshDir('doctor-proj'), repoSlug: 'example-org/example-repo', ghRunner: gh });
+      expect(r.status).toBe('fail');
+    }
+  });
+});
+
+// ─── 6. End-to-end bin/roadmap-gh subprocess tests (mock gh on PATH) ────
+
+describe('bin/roadmap-gh end-to-end subprocess', () => {
+  const home = freshDir('e2e-home');
+  const state = freshDir('e2e-state');
+  const mockBin = freshDir('e2e-mock-bin');
+  const repo = freshDir('e2e-repo');
+  const staging = freshDir('e2e-staging');
+
+  // Create a mock `gh` executable serving our scrubbed fixture files (zero network).
+  const mockGhScript = `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  printf 'gh version 2.65.0 (2026-01-10)\\n'
+  exit 0
+fi
+if [ "$1" = "auth" ] && [ "$2" = "status" ]; then
+  cat '${join(FIXTURES, 'auth-status.txt')}'
+  exit 0
+fi
+if [ "$1" = "api" ] && [ "$2" = "graphql" ]; then
+  case "$*" in
+    *RoadmapGhRepoProjectByNumber*)
+      jq -c '{ data: { viewer: .repoProjects.data.viewer, repository: { projectV2: .repoProjects.data.repository.projectsV2.nodes[0] } } }' '${join(FIXTURES, 'project-pull.json')}'
+      exit 0
+      ;;
+    *RoadmapGhRepoProjects*)
+      jq -c '.repoProjects' '${join(FIXTURES, 'project-pull.json')}'
+      exit 0
+      ;;
+    *RoadmapGhProjectItems*cursor=cursor-page-1*)
+      cat '${join(FIXTURES, 'project-pull-page2.json')}'
+      exit 0
+      ;;
+    *RoadmapGhProjectItems*)
+      jq -c '.itemsPage1' '${join(FIXTURES, 'project-pull.json')}'
+      exit 0
+      ;;
+    *RoadmapGhMappedIssues*)
+      cat '${join(FIXTURES, 'mapped-issues.json')}'
+      exit 0
+      ;;
+  esac
+fi
+printf 'unexpected mock gh args: %s\\n' "$*" >&2
+exit 1
+`;
+  writeFileSync(join(mockBin, 'gh'), mockGhScript, { mode: 0o755 });
+  chmodSync(join(mockBin, 'gh'), 0o755);
+
+  mkdirSync(join(repo, 'docs'), { recursive: true });
+  mkdirSync(join(repo, '.gstack'), { recursive: true });
+  writeFileSync(join(repo, '.gstack', 'roadmap-gh-map.json'), JSON.stringify(makeBaseIdMap(), null, 2));
+  writeFileSync(
+    join(repo, 'docs', 'ROADMAP.md'),
+    [
+      '# Roadmap',
+      '',
+      '## Current Plan',
+      '',
+      '### Group 1: Core foundation',
+      '',
+      '#### Track 1A: Add baseline parser',
+      '_id: wi-a1b2c3_',
+      '',
+      '### Group 2: Follow-up polish',
+      '',
+      '#### Track 2A: Add follow-up CLI',
+      '_id: wi-d4e5f6_',
+      '_blocked-by: wi-a1b2c3_',
+      '',
+    ].join('\n'),
+  );
+
+  const runOpts = {
+    home,
+    gstackExtendDir: ROOT,
+    gstackExtendStateDir: state,
+    extraEnv: { PATH: `${mockBin}:${process.env.PATH ?? '/usr/bin:/bin'}` },
+  };
+  const binPath = join(ROOT, 'bin', 'roadmap-gh');
+
+  test('--help and -h exit 0 with Usage: roadmap-gh', () => {
+    for (const flag of ['--help', '-h']) {
+      const r = runBin(binPath, [flag], runOpts);
+      expect(r.exitCode, r.stderr).toBe(0);
+      expect(r.stderr).toBe('');
+      expect(r.stdout).toContain('Usage: roadmap-gh');
+    }
+  });
+
+  test('pull, plan, and doctor succeed offline via mock gh', () => {
+    const pull = runBin(binPath, ['pull', '--staging-dir', staging, repo], runOpts);
+    expect(pull.exitCode, pull.stderr).toBe(0);
+    expect(pull.stdout).toContain('STATUS: ok');
+    expect(existsSync(join(staging, 'snapshot.json'))).toBe(true);
+    expect(existsSync(join(staging, 'ROADMAP.md'))).toBe(true);
+
+    const plan = runBin(binPath, ['plan', repo], runOpts);
+    expect(plan.exitCode, plan.stderr).toBe(0);
+    expect(plan.stdout).toContain('STATUS: in-sync');
+
+    const doctor = runBin(binPath, ['doctor', repo], runOpts);
+    expect(doctor.exitCode, doctor.stderr).toBe(0);
+    expect(doctor.stdout).toContain('STATUS: ok');
+  });
+
+  test.each(['apply', 'migrate'])('rejects write subcommand %s with exit 2 and read-only FIX:', (sub) => {
+    const r = runBin(binPath, [sub, repo], runOpts);
+    expect(r.exitCode).toBe(2);
+    expect(r.stderr).toContain('ERROR unsupported_subcommand:');
+    expect(r.stderr).toContain('FIX:');
+    expect(r.stderr).toContain('read-only');
+  });
+});
+
+// ─── 7. Documentation and identifier scrubbing guard ────────────────────
+
+const IDENTIFIER_PATTERNS: Record<string, RegExp> = {
+  email: /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/,
+  'home path': new RegExp('/(?:Users|home)/[^\\s/`]+|\\b[A-Z]:\\\\Users\\\\[^\\s\\\\`]+', 'i'),
+  'private hostname': new RegExp('\\b(?:[a-z\\d-]+\\.(?:local|internal|corp|lan|home)(?![\\w.-])|local' + 'host\\b)', 'i'),
+  'SSH address': new RegExp('\\b(?:git' + '@[^\\s:]+:|ssh' + '://)', 'i'),
+  login: /(?<![\w@])@[a-z\d][a-z\d_-]*/i,
+  UUID: /\b[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\b/i,
+  'store or external item ID': /\b(?:store(?:[-_\s]+message)?|work[-_\s]+item)\s*(?:ID\s*)?[:=#]?\s*`?[\da-f]{8}\b/i,
+  'token prefix': /\b(?:gh[pousr]_\w+|github_pat_\w+|eyJ[\w-]+|sk-[\w-]+)/,
+};
+
+function findPersonalIdentifiers(text: string): string[] {
+  const findings = Object.entries(IDENTIFIER_PATTERNS)
+    .filter(([, pattern]) => pattern.test(text))
+    .map(([kind]) => kind);
+
+  const forgeOwners = text.matchAll(/\b(?:github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)\/([\w.-]+)\/[\w.-]+/gi);
+  const exampleOwners = new Set(['example', 'example-org', 'example-owner', 'orgs']);
+  if (Array.from(forgeOwners).some(([, owner]) => !exampleOwners.has(owner.toLowerCase()))) {
+    findings.push('forge repository');
+  }
+
+  const addresses = text.match(/(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?!\d|\.\d)/g) ?? [];
+  if (
+    addresses.some((address) => {
+      if (isIP(address) !== 4) return false;
+      const [first, second] = address.split('.').map(Number);
+      return (
+        first === 10 ||
+        first === 127 ||
+        (first === 172 && second! >= 16 && second! <= 31) ||
+        (first === 192 && second === 168)
+      );
+    })
+  ) {
+    findings.push('private IPv4 address');
+  }
+  return findings;
+}
+
+describe('documentation and scrubbing guard', () => {
+  test('docs/plan-backends.md documents the setting, CLI, and all five unresolved probes', () => {
+    const doc = readFileSync(join(ROOT, 'docs', 'plan-backends.md'), 'utf8');
+    expect(doc).toContain('roadmap:plan_backend=');
+    expect(doc).toContain('bin/roadmap-gh');
+    expect(doc).toContain('pull');
+    expect(doc).toContain('plan');
+    expect(doc).toContain('doctor');
+    expect(doc).toContain('roadmap-gh-map/v1');
+    expect(doc).toContain('roadmap-gh-snapshot/v1');
+    expect(doc).toContain('roadmap-gh-plan/v1');
+    expect(doc).toContain('roadmap-gh-doctor/v1');
+    expect(doc).toMatch(/unresolved probes/i);
+    // All 5 unresolved probes documented
+    expect(doc).toMatch(/single-select option order/i);
+    expect(doc).toMatch(/option by ID|updating a single-select option/i);
+    expect(doc).toMatch(/writer attribution|creator/i);
+    expect(doc).toMatch(/due-date/i);
+    expect(doc).toMatch(/parent-issue|sub-issues/i);
+  });
+
+  test('docs/compatibility.md lists both surfaces under Experimental exclusions as New/Beta', () => {
+    const compat = readFileSync(join(ROOT, 'docs', 'compatibility.md'), 'utf8');
+    const expSection = compat.split('## Experimental exclusions')[1]?.split('\n## ')[0] ?? '';
+    expect(expSection).toContain('roadmap:plan_backend');
+    expect(expSection).toContain('bin/roadmap-gh');
+    expect(expSection).toContain('New/Beta');
+    expect(expSection).toContain('plan-backends.md');
+  });
+
+  test('all roadmap-gh code, fixtures, tests, and docs are free of personal identifiers', () => {
+    const filesToScan: string[] = [
+      join(ROOT, 'bin', 'roadmap-gh'),
+      join(ROOT, 'docs', 'plan-backends.md'),
+      join(ROOT, 'tests', 'roadmap-gh.test.ts'),
+    ];
+    for (const dir of [join(ROOT, 'src', 'roadmap-gh'), FIXTURES]) {
+      for (const entry of readdirSync(dir, { withFileTypes: true, recursive: true })) {
+        if (!entry.isDirectory()) filesToScan.push(join(entry.parentPath, entry.name));
+      }
+    }
+
+    for (const file of filesToScan) {
+      const content = readFileSync(file, 'utf8');
+      const findings = findPersonalIdentifiers(content);
+      expect(findings, `${relative(ROOT, file)} contained: ${findings.join(', ')}`).toEqual([]);
+    }
+  });
+});
+
+// ─── 8. Review regression tests ─────────────────────────────────────────
+
+describe('review regressions (safety, boundaries, and correctness)', () => {
+  test('renderStagedRoadmap terminates and allocates unique Track IDs on open and closed collisions', () => {
+    const remote = fetchRemotePlanState(makeFixtureGhRunner(), {
+      owner: 'example-org',
+      name: 'example-repo',
+      mappedIssueNumbers: [101],
+    });
+    expect(remote.ok).toBe(true);
+    if (!remote.ok) return;
+    const filtered = filterPlanMembers(remote.state, makeBaseIdMap());
+    expect(filtered.ok).toBe(true);
+    if (!filtered.ok) return;
+    const base = filtered.snapshot.members[0]!;
+    const openCollisions = [
+      { ...base, workItemId: 'wi-111111', title: 'Track 1C: Third', seq: 1 },
+      { ...base, workItemId: 'wi-222222', title: 'Track 1E: Fifth', seq: 2 },
+      { ...base, workItemId: 'wi-333333', title: 'Untitled open', seq: 3 },
+      { ...base, workItemId: 'wi-444444', title: 'Track 1A: First', seq: 4 },
+    ];
+    const closedCollisions = [
+      { ...base, workItemId: 'wi-555555', state: 'CLOSED', title: 'Track 900B: Done', seq: 1 },
+      { ...base, workItemId: 'wi-666666', state: 'CLOSED', title: 'Closed no prefix', seq: 2 },
+      { ...base, workItemId: 'wi-777777', state: 'CLOSED', title: 'Closed no prefix two', seq: 3 },
+    ];
+    const rendered = renderStagedRoadmap({
+      ...filtered.snapshot,
+      members: [...openCollisions, ...closedCollisions],
+    });
+    const headings = rendered.match(/^#### Track [^:]+:/gm) ?? [];
+    expect(headings.length).toBe(7);
+    expect(new Set(headings).size).toBe(7);
+    expect(rendered).toContain('Untitled open');
+  });
+
+  test('GraphQL read-only guard refuses comment/CR bypasses and reserved variables', () => {
+    expect(assertReadOnlyGraphQL('# """\nmutation M { deleteIssue }\n# """\nquery Q { viewer { login } }').ok).toBe(false);
+    expect(assertReadOnlyGraphQL('query Q { viewer { login } }\r# c\rmutation M { deleteIssue }').ok).toBe(false);
+    let called = false;
+    const res = runGraphQLRead(
+      () => {
+        called = true;
+        return { ok: true, exitCode: 0, stdout: '{"data":{}}', stderr: '' };
+      },
+      'query Q { viewer { login } }',
+      { query: 'mutation M { deleteIssue }' },
+    );
+    expect(res.ok).toBe(false);
+    expect(called).toBe(false);
+    if (!res.ok) expect(res.code).toBe('mutation_refused');
+  });
+
+  test('resolveStagingDir refuses ..staging inside repo and parent git root from subdirectory', () => {
+    const repo = freshDir('stage-sub');
+    mkdirSync(join(repo, '.git'), { recursive: true });
+    const sub = join(repo, 'docs');
+    mkdirSync(sub, { recursive: true });
+
+    expect(resolveStagingDir(repo, { stagingDir: join(repo, '..staging') })).toMatchObject({
+      ok: false,
+      code: 'invalid_staging_dir',
+    });
+    expect(resolveStagingDir(sub, { stagingDir: repo })).toMatchObject({
+      ok: false,
+      code: 'invalid_staging_dir',
+    });
+  });
+
+  test('detectRepoFromGit redacts embedded credentials in diagnostics', () => {
+    const repo = freshDir('cred-remote');
+    const credUrl = 'https://example-user:example-secret-placeholder\x40example.invalid/example-org/example-repo.git';
+    const res = detectRepoFromGit(repo, () => ({ ok: true, exitCode: 0, stdout: credUrl, stderr: '' }));
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.detail).not.toContain('example-secret-placeholder');
+      expect(res.detail).toContain('<redacted>');
+    }
+  });
+
+  test('readIdMap fails closed on explicit missing --map and resolves relative to cwd', () => {
+    const repo = freshDir('explicit-map-repo');
+    const otherCwd = freshDir('explicit-map-cwd');
+    expect(readIdMap(repo, 'missing.json', { cwd: otherCwd })).toMatchObject({
+      ok: false,
+      code: 'invalid_map',
+    });
+    const mapFile = join(otherCwd, 'custom-map.json');
+    writeFileSync(mapFile, JSON.stringify({ schema: ID_MAP_SCHEMA, items: {} }));
+    const loaded = readIdMap(repo, 'custom-map.json', { cwd: otherCwd });
+    expect(loaded.ok).toBe(true);
+  });
+
+  test('readPlanBackend ignores single-line triple-backtick spans and multiline code spans', () => {
+    const singleLine = '```<!-- roadmap:plan_backend=files -->```\n<!-- roadmap:plan_backend=mirror -->\n';
+    expect(readPlanBackend(singleLine)).toEqual({ ok: true, backend: 'mirror', explicit: true, line: 2 });
+
+    const multiLine = 'Example: `start\nexample <!-- roadmap:plan_backend=github -->\nend`\n';
+    expect(readPlanBackend(multiLine)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+  });
+
+  test('extractWorkItemMarker ignores markers in fenced and inline code', () => {
+    const body = [
+      'Example: `<!-- roadmap-gh:id=wi-000000 -->`',
+      '```markdown',
+      '<!-- roadmap-gh:id=wi-bad -->',
+      '```',
+      '<!-- roadmap-gh:id=wi-a1b2c3 -->',
+    ].join('\n');
+    expect(extractWorkItemMarker(body)).toEqual({ id: 'wi-a1b2c3', duplicate: false, malformed: [] });
+  });
+
+  test('explicit empty trustedLogins fails closed in filterPlanMembers and runDoctor', () => {
+    const remote = fetchRemotePlanState(makeFixtureGhRunner(), {
+      owner: 'example-org',
+      name: 'example-repo',
+      mappedIssueNumbers: [101],
+    });
+    expect(remote.ok).toBe(true);
+    if (!remote.ok) return;
+    const emptyTrustMap: SyncIdMap = { ...makeBaseIdMap(), trustedLogins: [] };
+    expect(filterPlanMembers(remote.state, emptyTrustMap)).toMatchObject({
+      ok: false,
+      code: 'no_trusted_logins',
+    });
+
+    const repo = freshDir('doc-empty-trust');
+    mkdirSync(join(repo, '.gstack'), { recursive: true });
+    writeFileSync(join(repo, '.gstack', 'roadmap-gh-map.json'), JSON.stringify(emptyTrustMap));
+    const doc = runDoctor({ repoRoot: repo, ghRunner: makeFixtureGhRunner() });
+    expect(doc.status).toBe('fail');
+    expect(doc.checks.find((c) => c.name === 'trusted-logins')?.status).toBe('fail');
+  });
+
+  test('cross-repo Project items are ignored, NOT_FOUND mapped issues degrade to missingFromGitHub, and doctor skips item pages', () => {
+    const recorded: string[][] = [];
+    const baseRunner = makeFixtureGhRunner(recorded);
+    const repo = freshDir('doc-no-items');
+    mkdirSync(join(repo, '.gstack'), { recursive: true });
+    writeFileSync(join(repo, '.gstack', 'roadmap-gh-map.json'), JSON.stringify(makeBaseIdMap()));
+    const doc = runDoctor({ repoRoot: repo, ghRunner: baseRunner });
+    expect(doc.status).toBe('ok');
+    expect(recorded.some((args) => args.some((a) => a.includes('RoadmapGhProjectItems')))).toBe(false);
+
+    const crossRepoRunner: GhRunner = (args) => {
+      const q = args.find((a) => a.startsWith('query=')) ?? '';
+      if (q.includes('RoadmapGhProjectItems') && !args.some((a) => a.startsWith('cursor='))) {
+        const clone = structuredClone(PROJECT_PULL.itemsPage1) as {
+          data: { node: { items: { nodes: Array<{ content: { repository: { nameWithOwner: string }; title: string } }> } } };
+        };
+        clone.data.node.items.nodes[0]!.content.repository = { nameWithOwner: 'other-org/other-repo' };
+        clone.data.node.items.nodes[0]!.content.title = 'Foreign spoofed issue';
+        return { ok: true, exitCode: 0, stdout: JSON.stringify(clone), stderr: '' };
+      }
+      if (q.includes('RoadmapGhMappedIssues')) {
+        return {
+          ok: true,
+          exitCode: 0,
+          stdout: JSON.stringify({
+            data: { repository: { issue_0: null } },
+            errors: [{ type: 'NOT_FOUND', path: ['repository', 'issue_0'], message: 'Could not resolve to an Issue with the number of 999.' }],
+          }),
+          stderr: '',
+        };
+      }
+      return baseRunner(args);
+    };
+    const res = fetchRemotePlanState(crossRepoRunner, {
+      owner: 'example-org',
+      name: 'example-repo',
+      mappedIssueNumbers: [999],
+    });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.state.issues.every((i) => i.title !== 'Foreign spoofed issue')).toBe(true);
+  });
+
+  test('plan rejects unknown/inapplicable flags, duplicate IDs, and avoids duplicate creates or redundant rename updates', () => {
+    const repo = freshDir('plan-reg');
+    writeFileSync(
+      join(repo, 'ROADMAP.md'),
+      [
+        '# Roadmap',
+        '',
+        '## Current Plan',
+        '',
+        '### Group 1: Renamed foundation',
+        '',
+        '#### Track 1A: Add baseline parser',
+        '_id: wi-a1b2c3_',
+        '',
+      ].join('\n'),
+    );
+
+    // Removed --from-snapshot flag is rejected with invalid_usage (exit 2)
+    const removedFlag = runCli(['plan', '--from-snapshot', 'snap.json', repo], { ghRunner: makeFixtureGhRunner() });
+    expect(removedFlag.exitCode).toBe(2);
+    expect(removedFlag.stderr).toContain('ERROR invalid_usage:');
+
+    // Inapplicable flag --staging-dir on plan -> exit 2
+    const badFlag = runCli(['plan', '--staging-dir', '/tmp/x', repo], { ghRunner: makeFixtureGhRunner() });
+    expect(badFlag.exitCode).toBe(2);
+    expect(badFlag.stderr).toContain('ERROR invalid_usage:');
+
+    // Renamed Group option preserves option ID without redundant fieldUpdate, preserves extra non-roadmap option,
+    // and excluded untrustedAuthor item does not trigger issuesCreate.
+    const remote = fetchRemotePlanState(makeFixtureGhRunner(), {
+      owner: 'example-org',
+      name: 'example-repo',
+      mappedIssueNumbers: [101],
+    });
+    expect(remote.ok).toBe(true);
+    if (!remote.ok) return;
+    remote.state.selectedProject!.groupField!.options.push({ id: 'opt_custom', name: 'Triage' });
+    const filtered = filterPlanMembers(remote.state, makeBaseIdMap());
+    expect(filtered.ok).toBe(true);
+    if (!filtered.ok) return;
+
+    const filesPlan = loadFilesPlan(repo);
+    expect(filesPlan.ok).toBe(true);
+    if (!filesPlan.ok) return;
+
+    const diff = computePlanDiff(filesPlan.plan, filtered.snapshot);
+    expect(diff.operations.groupFieldOptions.changed).toBe(true);
+    expect(diff.operations.groupFieldOptions.options.some((o) => o.id === 'opt_custom')).toBe(true);
+    expect(diff.operations.fieldUpdates).toEqual([]);
+
+    const excludedSnap: RemotePlanSnapshot = {
+      ...filtered.snapshot,
+      members: [],
+      excluded: {
+        ...filtered.snapshot.excluded,
+        untrustedAuthor: [{ workItemId: 'wi-a1b2c3', issueNumber: 101, authorLogin: 'untrusted-contributor' }],
+      },
+    };
+    const diffExcluded = computePlanDiff(filesPlan.plan, excludedSnap);
+    expect(diffExcluded.operations.issuesCreate).toEqual([]);
+  });
+
+  test('Cycle 2 regressions: non-zero partial NOT_FOUND, --hostname pinning, multi-account auth, and URL redaction', () => {
+    const seenArgs: string[][] = [];
+    const partialRunner: GhRunner = (args) => {
+      seenArgs.push(args);
+      const q = args.find((a) => a.startsWith('query=')) ?? '';
+      if (q.includes('RoadmapGhMappedIssues')) {
+        // Real gh exits 1 on partial GraphQL errors
+        return {
+          ok: false,
+          exitCode: 1,
+          stdout: JSON.stringify({
+            data: { repository: { issue_0: null } },
+            errors: [{ type: 'NOT_FOUND', path: ['repository', 'issue_0'], message: 'Could not resolve to an issue with the number of 999.' }],
+          }),
+          stderr: 'gh: Could not resolve to an issue with the number of 999.',
+        };
+      }
+      return makeFixtureGhRunner()(args);
+    };
+
+    const res = fetchRemotePlanState(partialRunner, {
+      owner: 'example-org',
+      name: 'example-repo',
+      mappedIssueNumbers: [999],
+    });
+    expect(res.ok).toBe(true);
+    expect(seenArgs.every((a) => a.includes('--hostname') && a.includes('github.com'))).toBe(true);
+
+    // Repository-level NOT_FOUND must NOT be swallowed by allowNotFoundErrors
+    const repoNotFoundRunner: GhRunner = () => ({
+      ok: false,
+      exitCode: 1,
+      stdout: JSON.stringify({
+        data: { repository: null },
+        errors: [{ type: 'NOT_FOUND', path: ['repository'], message: 'Could not resolve to a Repository.' }],
+      }),
+      stderr: 'gh: Could not resolve to a Repository.',
+    });
+    const repoFail = runGraphQLRead(
+      repoNotFoundRunner,
+      'query Q { repository(owner: "o", name: "n") { id } }',
+      {},
+      { allowNotFoundErrors: true },
+    );
+    expect(repoFail.ok).toBe(false);
+
+    // Multi-account gh auth status picks Active account: true
+    const multiAuthRunner: GhRunner = () => ({
+      ok: true,
+      exitCode: 0,
+      stdout: [
+        'github.com',
+        '  ✓ Logged in to github.com account inactive-user (keyring)',
+        '  - Active account: false',
+        '  - Token scopes: \'repo\'',
+        '  ✓ Logged in to github.com account active-user (keyring)',
+        '  - Active account: true',
+        '  - Token scopes: \'repo\', \'read:project\'',
+      ].join('\n'),
+      stderr: '',
+    });
+    const auth = checkGhAuth(multiAuthRunner);
+    expect(auth).toMatchObject({ ok: true, account: 'active-user', scopes: ['repo', 'read:project'] });
+
+    // detectRepoFromGit redacts passwords containing @ and strips query strings
+    const leakyGit: GitRunner = () => ({
+      ok: true,
+      exitCode: 0,
+      stdout: `https://user:p\x40ssword\x40git.internal.example/org/repo.git?token=secret123#frag\n`,
+      stderr: '',
+    });
+    const det = detectRepoFromGit('/tmp', leakyGit);
+    expect(det.ok).toBe(false);
+    if (!det.ok) {
+      expect(det.detail).not.toContain('p\x40ssword');
+      expect(det.detail).not.toContain('secret123');
+      expect(det.detail).toContain('<redacted>@');
+    }
+  });
+
+  test('Cycle 2 regressions: POSIX containment, map symlink refusal, blockquoted fences, and Int32 bounds', () => {
+    const repo = freshDir('c2-config');
+    // POSIX directory literally starting with ..\ inside repo must be refused
+    if (process.platform !== 'win32') {
+      const weirdDir = join(repo, '..\\evil');
+      expect(resolveStagingDir(repo, { stagingDir: weirdDir })).toMatchObject({
+        ok: false,
+        code: 'invalid_staging_dir',
+      });
+    }
+
+    // Repo-discovered .gstack/roadmap-gh-map.json symlink outside repo is refused
+    const outside = freshDir('c2-outside');
+    const outsideFile = join(outside, 'secret.json');
+    writeFileSync(outsideFile, JSON.stringify({ schema: ID_MAP_SCHEMA, items: {} }));
+    mkdirSync(join(repo, '.gstack'), { recursive: true });
+    symlinkSync(outsideFile, join(repo, '.gstack', 'roadmap-gh-map.json'));
+    const mapRes = readIdMap(repo);
+    expect(mapRes).toMatchObject({ ok: false, code: 'invalid_map' });
+
+    // Blockquoted fenced example must not activate backend
+    const quotedExample = [
+      '# Rules',
+      '',
+      '> ~~~html',
+      '> <!-- roadmap:plan_backend=github -->',
+      '> ~~~',
+      '',
+    ].join('\n');
+    expect(readPlanBackend(quotedExample)).toEqual({
+      ok: true,
+      backend: 'files',
+      explicit: false,
+      line: null,
+    });
+
+    // Int32 overflow in projectNumber or issueNumber fails closed
+    const badIntPath = join(outside, 'big-int.json');
+    writeFileSync(
+      badIntPath,
+      JSON.stringify({ schema: ID_MAP_SCHEMA, projectNumber: 3_000_000_000, items: {} }),
+    );
+    expect(readIdMap(repo, badIntPath)).toMatchObject({ ok: false, code: 'invalid_map' });
+  });
+
+  test('Cycle 2 regressions: nodeIdMismatch, excluded blocker filtering, staging permissions, and title sanitization', () => {
+    const remote = fetchRemotePlanState(makeFixtureGhRunner(), {
+      owner: 'example-org',
+      name: 'example-repo',
+      mappedIssueNumbers: [101, 102],
+    });
+    expect(remote.ok).toBe(true);
+    if (!remote.ok) return;
+
+    const map = makeBaseIdMap();
+    map.items['wi-a1b2c3']!.issueNodeId = 'I_WRONG_NODE_ID';
+    const filtered = filterPlanMembers(remote.state, map);
+    expect(filtered.ok).toBe(true);
+    if (!filtered.ok) return;
+
+    // Mismatched node ID goes to excluded.nodeIdMismatch (not missingFromGitHub)
+    expect(filtered.snapshot.excluded.nodeIdMismatch).toEqual([
+      {
+        workItemId: 'wi-a1b2c3',
+        issueNumber: 101,
+        expectedNodeId: 'I_WRONG_NODE_ID',
+        actualNodeId: 'I_kwDOExample01',
+      },
+    ]);
+    expect(filtered.snapshot.excluded.missingFromGitHub.some((m) => m.workItemId === 'wi-a1b2c3')).toBe(false);
+
+    // computePlanDiff suppresses both duplicate create AND blockedByAdd targeting excluded ID
+    const repo = freshDir('c2-model');
+    writeFileSync(
+      join(repo, 'ROADMAP.md'),
+      [
+        '# Roadmap',
+        '',
+        '## Current Plan',
+        '',
+        '### Group 1: Foundation',
+        '',
+        '#### Track 1A: Add baseline parser',
+        '_id: wi-a1b2c3_',
+        '',
+        '#### Track 1B: Add diff engine',
+        '_id: wi-d4e5f6_',
+        '_blocked-by: Track 1A_',
+        '',
+      ].join('\n'),
+    );
+    const filesPlan = loadFilesPlan(repo);
+    expect(filesPlan.ok).toBe(true);
+    if (!filesPlan.ok) return;
+    const diff = computePlanDiff(filesPlan.plan, filtered.snapshot);
+    expect(diff.operations.issuesCreate).toEqual([]);
+    expect(diff.operations.blockedByAdd).toEqual([]);
+
+    // Staging writes plain 0600 files inside 0700 dir (no symlinks, no generations dir)
+    const staging = freshDir('c2-staging');
+    const written = writeStagingFiles(staging, filtered.snapshot);
+    expect(lstatSync(written.snapshotPath).isFile()).toBe(true);
+    expect(lstatSync(written.snapshotPath).isSymbolicLink()).toBe(false);
+    expect(lstatSync(written.roadmapPath).isFile()).toBe(true);
+    expect(lstatSync(written.roadmapPath).isSymbolicLink()).toBe(false);
+    expect(existsSync(join(staging, 'generations'))).toBe(false);
+    expect(existsSync(join(staging, 'current'))).toBe(false);
+    expect(statSync(staging).mode & 0o777).toBe(0o700);
+    expect(statSync(written.snapshotPath).mode & 0o777).toBe(0o600);
+    expect(diff.excludedSummary.nodeIdMismatch).toBe(1);
+
+    // Refuses a symlinked target file in stagingDir
+    const symlinkStaging = freshDir('c2-sym-staging');
+    symlinkSync(join(staging, 'snapshot.json'), join(symlinkStaging, 'snapshot.json'));
+    expect(() => writeStagingFiles(symlinkStaging, filtered.snapshot)).toThrow(/symlinked staging target/i);
+
+    // renderStagedRoadmap sanitizes newlines and prevents open issues ending in ✓ Shipped / ✓ Complete (v2) from parsing as shipped
+    const nastySnap: RemotePlanSnapshot = {
+      ...filtered.snapshot,
+      members: [
+        {
+          ...filtered.snapshot.members[0]!,
+          workItemId: 'wi-d4e5f6',
+          title: 'Track 1B: Migration\n## Shipped\n✓ Complete (v2)',
+          state: 'OPEN',
+        },
+      ],
+    };
+    const stagedMd = renderStagedRoadmap(nastySnap);
+    const parsedMd = parseRoadmap(stagedMd);
+    expect(parsedMd.errors).toEqual([]);
+    expect(parsedMd.value.tracks).toHaveLength(1);
+    expect(parsedMd.value.tracks[0]!.state).not.toBe('shipped');
+  });
+
+  test('Cycle 2/3 regressions: shipped archive flag, malformed/unresolved blockers, dangling map symlink, repo rename, and marked lexer masking', () => {
+    // Legacy shipped archive parsed with fromShippedArchive: true + Future bullet preserved
+    const repo = freshDir('c2-files');
+    writeFileSync(
+      join(repo, 'ROADMAP.md'),
+      [
+        '# Roadmap',
+        '',
+        '## Current Plan',
+        '',
+        '### Group 1: Active',
+        '',
+        '#### Track 1A: Active work',
+        '_id: wi-a1b2c3_',
+        '',
+        '## Future',
+        '',
+        '- **Deferred idea** — **ID:** wi-f00123',
+        '',
+      ].join('\n'),
+    );
+    writeFileSync(
+      join(repo, 'roadmap-shipped.md'),
+      [
+        '# Shipped',
+        '',
+        '#### Group 0: Early',
+        '- Track 0A — **ID:** wi-0a0a0a — Early work',
+        '',
+      ].join('\n'),
+    );
+    const planRes = loadFilesPlan(repo);
+    expect(planRes.ok).toBe(true);
+    if (!planRes.ok) return;
+    expect(planRes.plan.items.some((i) => i.workItemId === 'wi-0a0a0a' && i.state === 'CLOSED')).toBe(true);
+    expect(planRes.plan.items.some((i) => i.workItemId === 'wi-f00123' && i.kind === 'future')).toBe(true);
+
+    // Unresolved and malformed _blocked-by: fail closed
+    const badBlockerRepo = freshDir('c2-bad-blocker');
+    writeFileSync(
+      join(badBlockerRepo, 'ROADMAP.md'),
+      [
+        '# Roadmap',
+        '',
+        '## Current Plan',
+        '',
+        '### Group 1: Active',
+        '',
+        '#### Track 1A: Active work',
+        '_id: wi-a1b2c3_',
+        '_blocked-by: Track 99Z_',
+        '',
+      ].join('\n'),
+    );
+    expect(loadFilesPlan(badBlockerRepo)).toMatchObject({ ok: false, code: 'unresolved_blocker' });
+
+    const malformedBlockerRepo = freshDir('c3-malformed-blocker');
+    writeFileSync(
+      join(malformedBlockerRepo, 'ROADMAP.md'),
+      [
+        '# Roadmap',
+        '',
+        '## Current Plan',
+        '',
+        '### Group 1: Active',
+        '',
+        '#### Track 1A: Active work',
+        '_id: wi-a1b2c3_',
+        '_blocked-by: wi-ZZZZ_',
+        '',
+      ].join('\n'),
+    );
+    expect(loadFilesPlan(malformedBlockerRepo)).toMatchObject({ ok: false, code: 'unresolved_blocker' });
+
+    // Empty-string CLI flags fail closed
+    const emptyRepoFlag = runCli(['plan', '--repo', '', repo], { ghRunner: makeFixtureGhRunner() });
+    expect(emptyRepoFlag.exitCode).toBe(2);
+    expect(emptyRepoFlag.stderr).toContain('ERROR invalid_usage:');
+
+    // Dangling symlink at default .gstack/roadmap-gh-map.json fails closed with invalid_map (not empty map)
+    const danglingRepo = freshDir('c3-dangling-map');
+    mkdirSync(join(danglingRepo, '.gstack'), { recursive: true });
+    symlinkSync(join(danglingRepo, 'does-not-exist.json'), join(danglingRepo, '.gstack', 'roadmap-gh-map.json'));
+    expect(readIdMap(danglingRepo)).toMatchObject({ ok: false, code: 'invalid_map' });
+
+    // --repo conflicting with idMap.repo fails closed
+    mkdirSync(join(repo, '.gstack'), { recursive: true });
+    writeFileSync(
+      join(repo, '.gstack', 'roadmap-gh-map.json'),
+      JSON.stringify({ schema: ID_MAP_SCHEMA, repo: 'example-org/example-repo', items: {} }),
+    );
+    const conflictRes = runCli(['pull', '--repo', 'other-org/other-repo', repo], {
+      ghRunner: makeFixtureGhRunner(),
+    });
+    expect(conflictRes.exitCode).toBe(2);
+    expect(conflictRes.stderr).toContain('ERROR repo_mismatch:');
+
+    // marked lexer handles escaped backticks before inline code span without activating example marker
+    const escapedBacktickMd = 'Use \\` to escape `<!-- roadmap:plan_backend=github -->` in docs.\n';
+    expect(readPlanBackend(escapedBacktickMd)).toEqual({
+      ok: true,
+      backend: 'files',
+      explicit: false,
+      line: null,
+    });
+
+    // Repository rename: issues returned under canonical repository.id / renamed nameWithOwner are admitted
+    const renamedRunner: GhRunner = (args) => {
+      const baseRes = makeFixtureGhRunner()(args);
+      if (!baseRes.ok) return baseRes;
+      const body = JSON.parse(baseRes.stdout);
+      if (body?.data?.repository) {
+        body.data.repository.id = 'R_kgDORenamed01';
+        body.data.repository.nameWithOwner = 'example-org/renamed-repo';
+      }
+      const str = JSON.stringify(body).replaceAll('"example-org/example-repo"', '"example-org/renamed-repo"');
+      return { ...baseRes, stdout: str };
+    };
+    const renamedRes = fetchRemotePlanState(renamedRunner, {
+      owner: 'example-org',
+      name: 'example-repo',
+      mappedIssueNumbers: [101, 102],
+    });
+    expect(renamedRes.ok).toBe(true);
+    if (renamedRes.ok) {
+      expect(renamedRes.state.issues.some((i) => i.number === 101)).toBe(true);
+    }
+
+    // Continuation regressions: 4-space indented marker after paragraph, repeated ✓ Shipped, unknown wi- blocker, SCP redaction
+    expect(readPlanBackend('Example:\n    <!-- roadmap:plan_backend=github -->\n')).toMatchObject({
+      ok: false,
+      code: 'invalid_config',
+    });
+    const repeatedSuffixSnap: RemotePlanSnapshot = {
+      schema: SNAPSHOT_SCHEMA,
+      repo: 'example-org/example-repo',
+      project: null,
+      trustedLogins: ['example-maintainer'],
+      groupOptions: [{ id: 'opt_1', name: 'Group 1: Core' }],
+      members: [
+        {
+          workItemId: 'wi-a1b2c3',
+          kind: 'track',
+          issueNumber: 101,
+          issueNodeId: 'I_1',
+          title: 'Track 1A: Release ✓ Shipped ✓ Shipped',
+          state: 'OPEN',
+          url: '',
+          authorLogin: 'example-maintainer',
+          updatedAt: '',
+          inProject: true,
+          projectItemId: 'PVTI_1',
+          groupOptionId: 'opt_1',
+          groupOptionName: 'Group 1: Core',
+          seq: 1,
+          blockedByWorkItemIds: [],
+          blockedByIssueNumbers: [],
+          markerId: 'wi-a1b2c3',
+          markerValid: true,
+          groupFieldCreator: null,
+          seqFieldCreator: null,
+        },
+      ],
+      excluded: { unmapped: [], untrustedAuthor: [], missingFromGitHub: [], nodeIdMismatch: [] },
+      markerMismatches: [],
+      fingerprint: '0'.repeat(64),
+    };
+    const parsedRepeat = parseRoadmap(renderStagedRoadmap(repeatedSuffixSnap));
+    expect(parsedRepeat.value.tracks[0]!.state).not.toBe('shipped');
+
+    const unknownWiRepo = freshDir('c4-unknown-wi');
+    writeFileSync(
+      join(unknownWiRepo, 'ROADMAP.md'),
+      '# Roadmap\n\n## Current Plan\n\n### Group 1: Active\n\n#### Track 1A: Work\n_id: wi-a1b2c3_\n_blocked-by: wi-deadbeef_\n',
+    );
+    expect(loadFilesPlan(unknownWiRepo)).toMatchObject({ ok: false, code: 'unresolved_blocker' });
+
+    const scpGit: GitRunner = () => ({
+      ok: true,
+      exitCode: 0,
+      stdout: `secret_tok\x40git.internal.example:org/repo.git\n`,
+      stderr: '',
+    });
+    const scpDet = detectRepoFromGit('/tmp', scpGit);
+    expect(scpDet.ok).toBe(false);
+    if (!scpDet.ok) {
+      expect(scpDet.detail).not.toContain('secret_tok');
+    }
+  });
+
+  test('continuation Cycle 2 regressions: SCP colon/@ redaction, table/list/attr markers, Future _id_ stripping, recycled/legacy shipped tracks, private staging dir, Group rename order', () => {
+    // D1: SCP-style userinfo containing ':' or '@'
+    for (const rawRemote of [
+      'user:secret_pass\x40git.example.test:org/repo.git\n',
+      'user\x40domain\x40git.example.test:org/repo.git\n',
+    ]) {
+      const det = detectRepoFromGit('/tmp', () => ({ ok: true, exitCode: 0, stdout: rawRemote, stderr: '' }));
+      expect(det.ok).toBe(false);
+      if (!det.ok) {
+        expect(det.detail).not.toContain('secret_pass');
+        expect(det.detail).not.toContain('domain');
+        expect(det.detail).toContain('<redacted>\x40git.example.test:org/repo.git');
+      }
+    }
+
+    // D2 & D10: table body row line number, blank-first-line list item indentation, and HTML attribute non-match
+    const tableDoc = '| Col |\n| --- |\n| <!-- roadmap:plan_backend=mirror --> |\n';
+    const tableRes = readPlanBackend(tableDoc);
+    expect(tableRes).toEqual({ ok: true, backend: 'mirror', explicit: true, line: 3 });
+
+    const blankListDoc = '-\n    <!-- roadmap:plan_backend=github -->\n';
+    expect(readPlanBackend(blankListDoc).ok).toBe(false);
+
+    const attrDoc = '<span title="<!-- roadmap:plan_backend=github -->">example</span>\n';
+    expect(readPlanBackend(attrDoc)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+    expect(extractWorkItemMarker('<span title="<!-- roadmap-gh:id=wi-a1b2c3 -->">x</span>').id).toBeNull();
+    // E4 & G3: raw-text HTML elements (block and inline <textarea>), empty HTML5 comments (<!-->), and unclosed <word
+    const rawBlockRes = readPlanBackend('<textarea><!-- roadmap:plan_backend=github --></textarea>\n');
+    expect(rawBlockRes).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+    const rawInlineRes = readPlanBackend('Note: <textarea><!-- roadmap:plan_backend=github --></textarea>\n');
+    expect(rawInlineRes).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+    const emptyCommentRes = readPlanBackend('<div><!--><span title="<!-- roadmap:plan_backend=github -->">x</span></div>\n');
+    expect(emptyCommentRes).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+    expect(extractWorkItemMarker('<details><summary>Notes</summary>\nx <n\n<!-- roadmap-gh:id=wi-a1b2c3 -->\n</details>').id).toBe('wi-a1b2c3');
+    // Tag-like text inside a comment does not get stripped to turn invalid value valid
+    expect(readPlanBackend('<!-- roadmap:plan_backend=github<example> -->\n').ok).toBe(false);
+
+    // G1, H1 & J1: query/fragment containing '@' or '/', unencoded '?'/'#' in userinfo, and remote-helper URLs are redacted
+    for (const leaky of [
+      'https://git.example.test?token=a\x40secret_tail\n',
+      'https://git.example.test?token=abc/secret_tail\n',
+      'https://user:s3cr3t#1\x40git.example.test/org/repo.git\n',
+      'gcrypt::https://user:s3cr3t\x40git.example.test/org/repo.git\n',
+      'user:s3cr3t?1\x40git.example.test:org/repo.git\n',
+      'user:s3cr3t\x40git.example.test/org/repo.git\n',
+    ]) {
+      const det = detectRepoFromGit('/tmp', () => ({ ok: true, exitCode: 0, stdout: leaky, stderr: '' }));
+      expect(det.ok).toBe(false);
+      if (!det.ok) {
+        expect(det.detail).not.toContain('secret_tail');
+        expect(det.detail).not.toContain('s3cr3t');
+      }
+    }
+
+    // H2 & J2: prose apostrophe after unclosed <word, nested emphasis inside inline <textarea>,
+    // unclosed <textarea> in an earlier paragraph does not swallow later blocks, and Unicode 'İ' preserves offsets
+    expect(
+      extractWorkItemMarker(
+        "<details><summary>Notes</summary>\nx <n and don't overflow\n<!-- roadmap-gh:id=wi-a1b2c3 -->\n</details>",
+      ).id,
+    ).toBe('wi-a1b2c3');
+    expect(readPlanBackend('Note: <textarea>**<!-- roadmap:plan_backend=github -->**</textarea>\n')).toEqual({
+      ok: true,
+      backend: 'files',
+      explicit: false,
+      line: null,
+    });
+    expect(readPlanBackend('Fix <textarea> resize bug.\n\n<!-- roadmap:plan_backend=mirror -->\n')).toEqual({
+      ok: true,
+      backend: 'mirror',
+      explicit: true,
+      line: 3,
+    });
+    expect(readPlanBackend('<textarea>İ</textarea>\n\n<!-- roadmap:plan_backend=github -->\n')).toEqual({
+      ok: true,
+      backend: 'github',
+      explicit: true,
+      line: 3,
+    });
+
+    // H3: shipped Track preceding active Track with same label is rejected
+    const shippedBeforeActiveRepo = freshDir('h3-shipped-before-active');
+    writeFileSync(
+      join(shippedBeforeActiveRepo, 'ROADMAP.md'),
+      '# Roadmap\n\n## Shipped\n\n#### Track 1A: Old ✓ Shipped\n_id: wi-111111_\n\n## Current Plan\n\n### Group 1: Active\n\n#### Track 1A: New\n_id: wi-222222_\n',
+    );
+    expect(loadFilesPlan(shippedBeforeActiveRepo)).toMatchObject({ ok: false, code: 'duplicate_track_heading' });
+
+    // D3 & E2: Future bullet title containing _id: wi-..._ or malformed ID: wi-zzzz round-trips cleanly
+    const futureSnap: RemotePlanSnapshot = {
+      schema: SNAPSHOT_SCHEMA,
+      repo: 'example-org/example-repo',
+      project: null,
+      groupOptions: [],
+      trustedLogins: ['example-maintainer'],
+      members: [
+        {
+          workItemId: 'wi-a1b2c3',
+          kind: 'future',
+          issueNumber: 10,
+          issueNodeId: 'I_10',
+          title: 'Plan _id: wi-deadbeef_ and *ID:* wi-zzzz',
+          state: 'OPEN',
+          url: '',
+          authorLogin: 'example-maintainer',
+          updatedAt: '',
+          inProject: false,
+          projectItemId: null,
+          groupOptionId: null,
+          groupOptionName: null,
+          seq: null,
+          blockedByWorkItemIds: [],
+          blockedByIssueNumbers: [],
+          markerId: 'wi-a1b2c3',
+          markerValid: true,
+          groupFieldCreator: null,
+          seqFieldCreator: null,
+        },
+      ],
+      excluded: { unmapped: [], untrustedAuthor: [], missingFromGitHub: [], nodeIdMismatch: [] },
+      markerMismatches: [],
+      fingerprint: '0'.repeat(64),
+    };
+    const stagedFutureRepo = freshDir('d3-future-roundtrip');
+    const renderedFutureMd = renderStagedRoadmap(futureSnap);
+    expect(renderedFutureMd).not.toContain('wi-deadbeef');
+    expect(renderedFutureMd).not.toContain('wi-zzzz');
+    writeFileSync(join(stagedFutureRepo, 'ROADMAP.md'), renderedFutureMd);
+    const roundTripped = loadFilesPlan(stagedFutureRepo);
+    expect(roundTripped.ok).toBe(true);
+    if (roundTripped.ok) {
+      expect(roundTripped.plan.items).toHaveLength(1);
+      expect(roundTripped.plan.items[0]!.workItemId).toBe('wi-a1b2c3');
+    }
+
+    // D6, D7 & E1: recycled shipped Track labels with distinct IDs both project as CLOSED + active Track blocked by legacy shipped Track without ID
+    const shippedRepo = freshDir('d6-d7-shipped');
+    writeFileSync(
+      join(shippedRepo, 'ROADMAP.md'),
+      [
+        '# Roadmap',
+        '',
+        '## Current Plan',
+        '',
+        '### Group 1: Active',
+        '',
+        '#### Track 2A: Next',
+        '_id: wi-222222_',
+        '_blocked-by: Track 1A, wi-111112_',
+        '',
+        '## Shipped',
+        '',
+        '#### Track 1A: Legacy Shipped ✓ Shipped',
+        '',
+        '#### Track 1B: First Shipped ✓ Shipped',
+        '_id: wi-111111_',
+        '',
+        '#### Track 1B: Recycled Shipped ✓ Shipped',
+        '_id: wi-111112_',
+        '',
+      ].join('\n'),
+    );
+    const shippedPlan = loadFilesPlan(shippedRepo);
+    expect(shippedPlan.ok).toBe(true);
+    if (shippedPlan.ok) {
+      const closedIds = shippedPlan.plan.items.filter((i) => i.state === 'CLOSED').map((i) => i.workItemId);
+      expect(closedIds).toContain('wi-111111');
+      expect(closedIds).toContain('wi-111112');
+    }
+
+    // E1: active Track colliding with a later shipped Track sharing the same label is rejected
+    const activeCollidingRepo = freshDir('e1-active-shipped-collision');
+    writeFileSync(
+      join(activeCollidingRepo, 'ROADMAP.md'),
+      '# Roadmap\n\n## Current Plan\n\n### Group 1: Active\n\n#### Track 1A: Active\n_id: wi-aaaaaa_\n\n## Shipped\n\n#### Track 1A: Shipped ✓ Shipped\n_id: wi-bbbbbb_\n',
+    );
+    expect(loadFilesPlan(activeCollidingRepo)).toMatchObject({ ok: false, code: 'duplicate_track_heading' });
+
+    // D8 & E2: refuse existing group- or world-writable staging directory
+    const sharedDir = freshDir('d8-shared-staging');
+    chmodSync(sharedDir, 0o777);
+    expect(() => writeStagingFiles(sharedDir, futureSnap)).toThrow(/group- or world-writable/);
+    chmodSync(sharedDir, 0o700);
+
+    // D9, E3 & G5: Group rename preserves unrelated option positions AND new Groups interleave in ROADMAP.md order
+    const filesPlanForRename: FilesPlan = {
+      roadmapPath: '/tmp/ROADMAP.md',
+      groups: [
+        { num: '1', name: 'Renamed', label: 'Group 1: Renamed', state: 'current-plan' },
+        { num: '2', name: 'Inserted', label: 'Group 2: Inserted', state: 'current-plan' },
+        { num: '3', name: 'Tail', label: 'Group 3: Tail', state: 'current-plan' },
+      ],
+      items: [],
+    };
+    const renameSnap: RemotePlanSnapshot = {
+      ...futureSnap,
+      groupOptions: [
+        { id: 'opt_triage', name: 'Triage' },
+        { id: 'opt_g1', name: 'Group 1: Old' },
+        { id: 'opt_g3', name: 'Group 3: Tail' },
+      ],
+      members: [],
+    };
+    const renameDiff = computePlanDiff(filesPlanForRename, renameSnap);
+    expect(renameDiff.operations.groupFieldOptions.changed).toBe(true);
+    expect(renameDiff.operations.groupFieldOptions.reordered).toBe(false);
+    expect(renameDiff.operations.groupFieldOptions.options.map((o) => o.name)).toEqual([
+      'Triage',
+      'Group 1: Renamed',
+      'Group 2: Inserted',
+      'Group 3: Tail',
+    ]);
+  });
+});

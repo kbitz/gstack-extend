@@ -100,6 +100,7 @@
       "tests/quota.test.ts",
       "tests/review-delegate.test.ts",
       "tests/review-state.test.ts",
+      "tests/roadmap-gh.test.ts",
       "tests/roadmap-id.test.ts",
       "tests/secret-dispositions.test.ts",
       "tests/setup-hosts.test.ts",
@@ -262,6 +263,10 @@
       "tests/todo-file.test.ts",
       "tests/update.test.ts"
     ],
+    "bin/roadmap-gh": [
+      "tests/bun-prereq.test.ts",
+      "tests/roadmap-gh.test.ts"
+    ],
     "bin/roadmap-id": [
       "tests/audit-cli-contract.test.ts",
       "tests/bun-prereq.test.ts",
@@ -350,6 +355,9 @@
     "docs/collision-contract.md": [
       "tests/lib-pack.test.ts"
     ],
+    "docs/compatibility.md": [
+      "tests/roadmap-gh.test.ts"
+    ],
     "docs/delegated-review.md": [
       "tests/review-delegate.test.ts"
     ],
@@ -378,6 +386,9 @@
     "docs/outside-review.md": [
       "tests/outside-review.test.ts",
       "tests/upstream-check.test.ts"
+    ],
+    "docs/plan-backends.md": [
+      "tests/roadmap-gh.test.ts"
     ],
     "docs/pregate-deps.md": [
       "tests/pregate-deps.test.ts"
@@ -591,6 +602,9 @@
       "tests/telemetry.test.ts",
       "tests/workflow-metrics.test.ts"
     ],
+    "src/roadmap-gh/**": [
+      "tests/roadmap-gh.test.ts"
+    ],
     "src/secret-dispositions/**": [
       "tests/secret-dispositions.test.ts"
     ],
@@ -618,6 +632,9 @@
     "tests/fixtures/quota/**": [
       "tests/quota.test.ts",
       "tests/telemetry-contract.test.ts"
+    ],
+    "tests/fixtures/roadmap-gh/**": [
+      "tests/roadmap-gh.test.ts"
     ],
     "tests/fixtures/run-usage/**": [
       "tests/workflow-metrics.test.ts"

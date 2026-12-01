@@ -1,0 +1,19 @@
+{
+  "data": {
+    "repository": {
+      "issue_0": {
+        "id": "I_kwDOExample04",
+        "number": 104,
+        "title": "Track 2B: Removed from project",
+        "body": "Removed from the Project board, still visible via batched mapped-issue read.\n\n<!-- roadmap-gh:id=wi-445566 -->",
+        "state": "OPEN",
+        "url": "https://github.com/example-org/example-repo/issues/104",
+        "updatedAt": "2026-01-15T12:20:00Z",
+        "repository": { "nameWithOwner": "example-org/example-repo" },
+        "author": { "login": "example-maintainer" },
+        "blockedBy": { "nodes": [] }
+      },
+      "issue_1": null
+    }
+  }
+}

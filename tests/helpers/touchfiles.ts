@@ -114,6 +114,7 @@ export const MANUAL_TOUCHFILES: Record<string, string[]> = {
     'bin/upstream-check',
     'bin/merge-gate',
     'bin/review-state',
+    'bin/roadmap-gh',
     'bin/**', 'src/**', // The floor-agreement test scans for new launchers and declarations.
     'setup',
     'bin/gstack-extend',
@@ -197,6 +198,14 @@ export const MANUAL_TOUCHFILES: Record<string, string[]> = {
     'bin/roadmap-pack',
     'src/audit/**',
     'tests/fixtures/plan-backend-golden/**',
+  ],
+  'tests/roadmap-gh.test.ts': [
+    'bin/roadmap-gh',
+    'bin/lib/bun-prereq.sh',
+    'src/roadmap-gh/**',
+    'tests/fixtures/roadmap-gh/**',
+    'docs/plan-backends.md',
+    'docs/compatibility.md',
   ],
   'tests/renumber-cli.test.ts': [
     'bin/roadmap-renumber',

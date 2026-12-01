@@ -1,0 +1,78 @@
+{
+  "data": {
+    "node": {
+      "items": {
+        "pageInfo": {
+          "hasNextPage": false,
+          "endCursor": null
+        },
+        "nodes": [
+          {
+            "id": "PVTI_lADOExampleItem02",
+            "fieldValues": {
+              "nodes": [
+                {
+                  "optionId": "opt_group_2",
+                  "name": "Group 2: Follow-up polish",
+                  "field": { "id": "PVTSSF_lADOExampleGroup", "name": "Group" },
+                  "creator": null
+                },
+                {
+                  "number": 1,
+                  "field": { "id": "PVTF_lADOExampleSeq", "name": "Seq" },
+                  "creator": null
+                }
+              ]
+            },
+            "content": {
+              "id": "I_kwDOExample02",
+              "number": 102,
+              "title": "Track 2A: Add follow-up CLI",
+              "body": "Follow-up CLI work.\n\n<!-- roadmap-gh:id=wi-d4e5f6 -->",
+              "state": "OPEN",
+              "url": "https://github.com/example-org/example-repo/issues/102",
+              "updatedAt": "2026-01-15T12:10:00Z",
+              "repository": { "nameWithOwner": "example-org/example-repo" },
+              "author": { "login": "example-maintainer" },
+              "blockedBy": {
+                "nodes": [
+                  { "id": "I_kwDOExample01", "number": 101, "state": "OPEN", "repository": { "nameWithOwner": "example-org/example-repo" } }
+                ]
+              }
+            }
+          },
+          {
+            "id": "PVTI_lADOExampleItemUntrusted",
+            "fieldValues": {
+              "nodes": [
+                {
+                  "optionId": "opt_group_2",
+                  "name": "Group 2: Follow-up polish",
+                  "field": { "id": "PVTSSF_lADOExampleGroup", "name": "Group" },
+                  "creator": null
+                },
+                {
+                  "number": 2,
+                  "field": { "id": "PVTF_lADOExampleSeq", "name": "Seq" },
+                  "creator": null
+                }
+              ]
+            },
+            "content": {
+              "id": "I_kwDOExample03",
+              "number": 103,
+              "title": "Mapped issue from untrusted author",
+              "body": "Untrusted author must be excluded even when mapped.\n\n<!-- roadmap-gh:id=wi-112233 -->",
+              "state": "OPEN",
+              "url": "https://github.com/example-org/example-repo/issues/103",
+              "updatedAt": "2026-01-15T12:15:00Z",
+              "repository": { "nameWithOwner": "example-org/example-repo" },
+              "author": { "login": "untrusted-contributor" },
+              "blockedBy": { "nodes": [] }
+            }
+          }
+        ]
+      }
+    }
+  }
+}
