@@ -1,0 +1,5 @@
+github.com
+  ✓ Logged in to github.com account example-maintainer (keyring)
+  - Active account: true
+  - Git operations protocol: https
+  - Token scopes: 'gist', 'read:org', 'read:project', 'repo'

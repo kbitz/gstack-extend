@@ -1,0 +1,930 @@
+/**
+ * model.ts — pure plan model, strict membership filter, atomic external staging
+ * writer, and minimal read-only diff engine for `bin/roadmap-gh`.
+ */
+
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { findDoc } from '../audit/lib/planning-docs.ts';
+import { isValidWorkItemId } from '../audit/lib/work-item-id.ts';
+import {
+  mergeFutureArchive,
+  mergeShippedArchive,
+  parseRoadmap,
+  type ParsedRoadmap,
+} from '../audit/parsers/roadmap.ts';
+import type { SyncIdMap } from './config.ts';
+import type { ProjectSingleSelectOption, RemoteIssue, RemotePlanState } from './gh.ts';
+
+export const SNAPSHOT_SCHEMA = 'roadmap-gh-snapshot/v1' as const;
+export const PLAN_SCHEMA = 'roadmap-gh-plan/v1' as const;
+
+const HIDDEN_MARKER_RE = /<!--\s*roadmap-gh:id=([^\n]*?)\s*-->/g;
+const GROUP_LABEL_PREFIX_RE = /^Group\s+(\d+)\b/i;
+
+export type ExtractedMarker = {
+  id: string | null;
+  duplicate: boolean;
+  malformed: string[];
+};
+
+/** Format the invisible GitHub Markdown marker linking an issue to its `wi-<hex>` ID. */
+export function formatWorkItemMarker(id: string): string {
+  return `<!-- roadmap-gh:id=${id} -->`;
+}
+
+/** Extract and validate `<!-- roadmap-gh:id=wi-<hex> -->` markers from an issue body. */
+export function extractWorkItemMarker(body: string): ExtractedMarker {
+  const valid: string[] = [];
+  const malformed: string[] = [];
+
+  for (const match of body.matchAll(HIDDEN_MARKER_RE)) {
+    const raw = (match[1] ?? '').trim();
+    if (isValidWorkItemId(raw)) {
+      valid.push(raw);
+    } else {
+      malformed.push(raw);
+    }
+  }
+
+  if (valid.length === 0) {
+    return { id: null, duplicate: false, malformed };
+  }
+
+  const uniqueValid = [...new Set(valid)];
+  const duplicate = valid.length > 1;
+  return {
+    id: uniqueValid.length === 1 ? uniqueValid[0]! : null,
+    duplicate,
+    malformed,
+  };
+}
+
+export type PlanMember = {
+  workItemId: string;
+  issueNumber: number;
+  issueNodeId: string;
+  title: string;
+  state: 'OPEN' | 'CLOSED' | string;
+  url: string;
+  authorLogin: string;
+  updatedAt: string;
+  inProject: boolean;
+  projectItemId: string | null;
+  groupOptionId: string | null;
+  groupOptionName: string | null;
+  seq: number | null;
+  blockedByWorkItemIds: string[];
+  blockedByIssueNumbers: number[];
+  markerId: string | null;
+  markerValid: boolean;
+  groupFieldCreator: string | null;
+  seqFieldCreator: string | null;
+};
+
+export type MarkerMismatch = {
+  workItemId: string;
+  issueNumber: number;
+  expected: string;
+  found: string | null;
+  duplicate: boolean;
+  malformed: string[];
+};
+
+export type ExcludedSummary = {
+  unmapped: Array<{ issueNumber: number; title: string; authorLogin: string | null }>;
+  untrustedAuthor: Array<{ workItemId: string; issueNumber: number; authorLogin: string | null }>;
+  missingFromGitHub: Array<{ workItemId: string; issueNumber: number }>;
+};
+
+export type RemotePlanSnapshot = {
+  schema: typeof SNAPSHOT_SCHEMA;
+  repo: string;
+  project: {
+    id: string;
+    number: number;
+    title: string;
+    url: string;
+    groupFieldId: string | null;
+    seqFieldId: string | null;
+    dueDateFieldsUntouched: string[];
+  } | null;
+  trustedLogins: string[];
+  groupOptions: ProjectSingleSelectOption[];
+  members: PlanMember[];
+  excluded: ExcludedSummary;
+  markerMismatches: MarkerMismatch[];
+  fingerprint: string;
+};
+
+export type FilterMembersResult =
+  | { ok: true; snapshot: RemotePlanSnapshot }
+  | { ok: false; code: 'no_trusted_logins'; detail: string; fix: string };
+
+/**
+ * Compute a deterministic SHA-256 fingerprint over the normalized remote plan state.
+ */
+export function computeSnapshotFingerprint(
+  payload: Omit<RemotePlanSnapshot, 'fingerprint'>,
+): string {
+  const canonical = JSON.stringify(payload);
+  return createHash('sha256').update(canonical, 'utf8').digest('hex');
+}
+
+/**
+ * Filter remote GitHub issues into plan members.
+ *
+ * An issue is admitted if and only if:
+ *   1. Its `issueNumber` is present in `idMap.items`, AND
+ *   2. Its `authorLogin` matches `trustedLogins` (case-insensitive ASCII).
+ *
+ * Defaults `trustedLogins` to `[remote.viewerLogin]` when unconfigured; fails closed if empty.
+ */
+export function filterPlanMembers(
+  remote: RemotePlanState,
+  idMap: SyncIdMap,
+  explicitTrustedLogins?: string[],
+): FilterMembersResult {
+  const rawLogins =
+    explicitTrustedLogins && explicitTrustedLogins.length > 0
+      ? explicitTrustedLogins
+      : idMap.trustedLogins && idMap.trustedLogins.length > 0
+        ? idMap.trustedLogins
+        : remote.viewerLogin
+          ? [remote.viewerLogin]
+          : [];
+
+  const normalizedLogins = [...new Set(rawLogins.map((l) => l.trim().toLowerCase()).filter(Boolean))].sort();
+  if (normalizedLogins.length === 0) {
+    return {
+      ok: false,
+      code: 'no_trusted_logins',
+      detail: 'No trusted GitHub logins could be resolved (none configured and viewer login unavailable).',
+      fix: 'Pass --trusted-login <login>, configure trustedLogins in .gstack/roadmap-gh-map.json, or authenticate with `gh auth login`.',
+    };
+  }
+  const trustedSet = new Set(normalizedLogins);
+
+  const issueToWorkItem = new Map<number, string>();
+  for (const [workItemId, entry] of Object.entries(idMap.items)) {
+    issueToWorkItem.set(entry.issueNumber, workItemId);
+  }
+
+  const excluded: ExcludedSummary = {
+    unmapped: [],
+    untrustedAuthor: [],
+    missingFromGitHub: [],
+  };
+  const markerMismatches: MarkerMismatch[] = [];
+  const admittedIssues: Array<{ workItemId: string; issue: RemoteIssue }> = [];
+  const seenIssueNumbers = new Set<number>();
+
+  for (const issue of remote.issues) {
+    seenIssueNumbers.add(issue.number);
+    const workItemId = issueToWorkItem.get(issue.number);
+    if (workItemId === undefined) {
+      excluded.unmapped.push({
+        issueNumber: issue.number,
+        title: issue.title,
+        authorLogin: issue.authorLogin,
+      });
+      continue;
+    }
+
+    if (!issue.authorLogin || !trustedSet.has(issue.authorLogin.toLowerCase())) {
+      excluded.untrustedAuthor.push({
+        workItemId,
+        issueNumber: issue.number,
+        authorLogin: issue.authorLogin,
+      });
+      continue;
+    }
+
+    admittedIssues.push({ workItemId, issue });
+  }
+
+  for (const [workItemId, entry] of Object.entries(idMap.items)) {
+    if (!seenIssueNumbers.has(entry.issueNumber)) {
+      excluded.missingFromGitHub.push({
+        workItemId,
+        issueNumber: entry.issueNumber,
+      });
+    }
+  }
+  excluded.missingFromGitHub.sort((a, b) => a.workItemId.localeCompare(b.workItemId));
+
+  const admittedByIssueNumber = new Map<number, string>();
+  for (const { workItemId, issue } of admittedIssues) {
+    admittedByIssueNumber.set(issue.number, workItemId);
+  }
+
+  const groupOptions = remote.selectedProject?.groupField?.options ?? [];
+  const groupOrder = new Map<string, number>();
+  groupOptions.forEach((opt, idx) => groupOrder.set(opt.name, idx));
+
+  const members: PlanMember[] = admittedIssues.map(({ workItemId, issue }) => {
+    const marker = extractWorkItemMarker(issue.body);
+    const markerValid = marker.id === workItemId && !marker.duplicate && marker.malformed.length === 0;
+    if (!markerValid) {
+      markerMismatches.push({
+        workItemId,
+        issueNumber: issue.number,
+        expected: workItemId,
+        found: marker.id,
+        duplicate: marker.duplicate,
+        malformed: marker.malformed,
+      });
+    }
+
+    const blockedByIssueNumbers = issue.blockedBy.map((b) => b.number).sort((a, b) => a - b);
+    const blockedByWorkItemIds = [
+      ...new Set(
+        issue.blockedBy
+          .map((b) => admittedByIssueNumber.get(b.number))
+          .filter((id): id is string => id !== undefined),
+      ),
+    ].sort();
+
+    return {
+      workItemId,
+      issueNumber: issue.number,
+      issueNodeId: issue.id,
+      title: issue.title,
+      state: issue.state,
+      url: issue.url,
+      authorLogin: issue.authorLogin!,
+      updatedAt: issue.updatedAt,
+      inProject: issue.inProject,
+      projectItemId: issue.projectItemId,
+      groupOptionId: issue.groupOptionId,
+      groupOptionName: issue.groupOptionName,
+      seq: issue.seq,
+      blockedByWorkItemIds,
+      blockedByIssueNumbers,
+      markerId: marker.id,
+      markerValid,
+      groupFieldCreator: issue.groupFieldCreator,
+      seqFieldCreator: issue.seqFieldCreator,
+    };
+  });
+
+  members.sort((a, b) => {
+    const ga = a.groupOptionName !== null ? (groupOrder.get(a.groupOptionName) ?? Number.MAX_SAFE_INTEGER) : Number.MAX_SAFE_INTEGER;
+    const gb = b.groupOptionName !== null ? (groupOrder.get(b.groupOptionName) ?? Number.MAX_SAFE_INTEGER) : Number.MAX_SAFE_INTEGER;
+    if (ga !== gb) return ga - gb;
+    const sa = a.seq ?? Number.MAX_SAFE_INTEGER;
+    const sb = b.seq ?? Number.MAX_SAFE_INTEGER;
+    if (sa !== sb) return sa - sb;
+    return a.workItemId.localeCompare(b.workItemId);
+  });
+
+  markerMismatches.sort((a, b) => a.workItemId.localeCompare(b.workItemId));
+
+  const withoutFingerprint: Omit<RemotePlanSnapshot, 'fingerprint'> = {
+    schema: SNAPSHOT_SCHEMA,
+    repo: remote.repo.slug,
+    project: remote.selectedProject
+      ? {
+          id: remote.selectedProject.id,
+          number: remote.selectedProject.number,
+          title: remote.selectedProject.title,
+          url: remote.selectedProject.url,
+          groupFieldId: remote.selectedProject.groupField?.id ?? null,
+          seqFieldId: remote.selectedProject.seqField?.id ?? null,
+          dueDateFieldsUntouched: remote.selectedProject.dueDateFields.map((f) => f.name),
+        }
+      : null,
+    trustedLogins: normalizedLogins,
+    groupOptions,
+    members,
+    excluded,
+    markerMismatches,
+  };
+
+  return {
+    ok: true,
+    snapshot: {
+      ...withoutFingerprint,
+      fingerprint: computeSnapshotFingerprint(withoutFingerprint),
+    },
+  };
+}
+
+// ─── Files plan loader ──────────────────────────────────────────────────
+
+export type FilesPlanGroup = {
+  num: string;
+  name: string;
+  label: string;
+  state: 'in-progress' | 'current-plan';
+};
+
+export type FilesPlanItem = {
+  workItemId: string;
+  trackId: string;
+  title: string;
+  groupNum: string;
+  groupLabel: string | null;
+  seq: number | null;
+  state: 'OPEN' | 'CLOSED';
+  blockedBy: string[];
+};
+
+export type FilesPlan = {
+  roadmapPath: string;
+  groups: FilesPlanGroup[];
+  items: FilesPlanItem[];
+};
+
+export type LoadFilesPlanResult =
+  | { ok: true; plan: FilesPlan }
+  | { ok: false; code: 'missing_roadmap' | 'missing_work_item_id'; detail: string; fix: string };
+
+/**
+ * Load the files-mode ROADMAP (plus optional shipped/future archives) and project
+ * active Groups, 1-based Seq within each Group, issue state, and resolved `blockedBy`
+ * work-item IDs. Fails closed if any active Track lacks a valid `_id:`.
+ */
+export function loadFilesPlan(repoRoot: string): LoadFilesPlanResult {
+  const roadmapPath = findDoc(repoRoot, 'ROADMAP.md');
+  if (roadmapPath === null) {
+    return {
+      ok: false,
+      code: 'missing_roadmap',
+      detail: `No ROADMAP.md found under ${repoRoot} (checked ROADMAP.md and docs/ROADMAP.md).`,
+      fix: 'Run in a repository with ROADMAP.md or docs/ROADMAP.md.',
+    };
+  }
+
+  let parsed = parseRoadmap(readFileSync(roadmapPath, 'utf8'));
+
+  const shippedPath = findDoc(repoRoot, 'roadmap-shipped.md');
+  if (shippedPath !== null) {
+    const shippedParsed = parseRoadmap(readFileSync(shippedPath, 'utf8'));
+    parsed = mergeShippedArchive(parsed, shippedParsed);
+  }
+
+  const futurePath = findDoc(repoRoot, 'roadmap-future.md');
+  if (futurePath !== null) {
+    const futureParsed = parseRoadmap(readFileSync(futurePath, 'utf8'));
+    parsed = mergeFutureArchive(parsed, futureParsed);
+  }
+
+  return projectFilesPlan(roadmapPath, parsed.value);
+}
+
+function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFilesPlanResult {
+  const groups: FilesPlanGroup[] = [];
+  const groupByNum = new Map<string, FilesPlanGroup>();
+
+  for (const g of roadmap.groups) {
+    if (g.state === 'in-progress' || g.state === 'current-plan') {
+      const entry: FilesPlanGroup = {
+        num: g.num,
+        name: g.name,
+        label: `Group ${g.num}: ${g.name}`,
+        state: g.state,
+      };
+      groups.push(entry);
+      groupByNum.set(g.num, entry);
+    }
+  }
+
+  // Map Track labels (e.g. "1A") to their canonical work-item IDs for `_blocked-by:` resolution.
+  const trackLabelToWorkItemId = new Map<string, string>();
+  for (const t of roadmap.tracks) {
+    if (t.workItemId && isValidWorkItemId(t.workItemId)) {
+      trackLabelToWorkItemId.set(t.id.toUpperCase(), t.workItemId);
+    }
+  }
+  for (const legacy of roadmap.legacyShippedTracks ?? []) {
+    if (legacy.workItemId && isValidWorkItemId(legacy.workItemId)) {
+      trackLabelToWorkItemId.set(legacy.label.toUpperCase(), legacy.workItemId);
+    }
+  }
+
+  const missingIds: string[] = [];
+  for (const t of roadmap.tracks) {
+    if (t.state !== 'shipped' && (!t.workItemId || !isValidWorkItemId(t.workItemId))) {
+      missingIds.push(`Track ${t.id}`);
+    }
+  }
+  if (missingIds.length > 0) {
+    return {
+      ok: false,
+      code: 'missing_work_item_id',
+      detail: `Active Track(s) missing a valid _id: wi-<hex>_ line: ${missingIds.join(', ')}`,
+      fix: 'Run `bin/roadmap-id migrate <repo>` to assign canonical work-item IDs before planning GitHub sync.',
+    };
+  }
+
+  const seqByGroup = new Map<string, number>();
+  const items: FilesPlanItem[] = [];
+
+  for (const t of roadmap.tracks) {
+    if (!t.workItemId || !isValidWorkItemId(t.workItemId)) continue;
+    const isActive = t.state !== 'shipped';
+    let seq: number | null = null;
+    let groupLabel: string | null = null;
+
+    if (isActive) {
+      const nextSeq = (seqByGroup.get(t.groupNum) ?? 0) + 1;
+      seqByGroup.set(t.groupNum, nextSeq);
+      seq = nextSeq;
+      groupLabel = groupByNum.get(t.groupNum)?.label ?? `Group ${t.groupNum}`;
+    }
+
+    const blockedByResolved = new Set<string>();
+    for (const rawRef of t.blockedBy) {
+      const trimmed = rawRef.trim();
+      if (isValidWorkItemId(trimmed)) {
+        blockedByResolved.add(trimmed);
+        continue;
+      }
+      const trackMatch = /^(?:Track\s+)?([0-9]+[A-Z](?:\.[0-9]+)?)$/i.exec(trimmed);
+      if (trackMatch) {
+        const mapped = trackLabelToWorkItemId.get(trackMatch[1]!.toUpperCase());
+        if (mapped) blockedByResolved.add(mapped);
+      }
+    }
+
+    items.push({
+      workItemId: t.workItemId,
+      trackId: t.id,
+      title: `Track ${t.id}: ${t.title}`,
+      groupNum: t.groupNum,
+      groupLabel,
+      seq,
+      state: isActive ? 'OPEN' : 'CLOSED',
+      blockedBy: [...blockedByResolved].sort(),
+    });
+  }
+
+  return {
+    ok: true,
+    plan: {
+      roadmapPath,
+      groups,
+      items,
+    },
+  };
+}
+
+// ─── External staging writer ────────────────────────────────────────────
+
+function atomicWriteFile(destPath: string, content: string): void {
+  const suffix = randomBytes(6).toString('hex');
+  const tmpPath = `${destPath}.tmp.${suffix}`;
+  try {
+    writeFileSync(tmpPath, content, 'utf8');
+    renameSync(tmpPath, destPath);
+  } catch (error) {
+    rmSync(tmpPath, { force: true });
+    throw error;
+  }
+}
+
+function stripTrackHeadingPrefix(title: string): { trackId: string | null; cleanTitle: string } {
+  const m = /^Track\s+([0-9]+[A-Z](?:\.[0-9]+)?)\s*[:—–-]\s*(.+)$/i.exec(title.trim());
+  if (!m) return { trackId: null, cleanTitle: title.trim() };
+  return { trackId: m[1]!.toUpperCase(), cleanTitle: m[2]!.trim() };
+}
+
+function indexToTrackSuffix(index: number): string {
+  const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const base = letters[index % 26]!;
+  const cycle = Math.floor(index / 26);
+  return cycle === 0 ? base : `${base}.${cycle}`;
+}
+
+/**
+ * Render a staged v2 `ROADMAP.md` from a `RemotePlanSnapshot` that `parseRoadmap()`
+ * parses cleanly, ordered by Project `Group` single-select option order and ascending `Seq`.
+ */
+export function renderStagedRoadmap(snapshot: RemotePlanSnapshot): string {
+  const lines: string[] = [
+    '# Roadmap (Staged from GitHub)',
+    '',
+    `<!-- roadmap-gh:snapshot-fingerprint=${snapshot.fingerprint} -->`,
+    '',
+  ];
+
+  const openMembers = snapshot.members.filter((m) => m.state !== 'CLOSED');
+  const closedMembers = snapshot.members.filter((m) => m.state === 'CLOSED');
+
+  lines.push('## Current Plan', '');
+
+  // Group open members by Group option order, plus an Unassigned bucket if needed.
+  const orderedGroups: Array<{ label: string; members: PlanMember[] }> = [];
+  const byGroup = new Map<string, PlanMember[]>();
+  for (const opt of snapshot.groupOptions) {
+    const bucket: PlanMember[] = [];
+    byGroup.set(opt.name, bucket);
+    orderedGroups.push({ label: opt.name, members: bucket });
+  }
+  const unassigned: PlanMember[] = [];
+  for (const m of openMembers) {
+    if (m.groupOptionName && byGroup.has(m.groupOptionName)) {
+      byGroup.get(m.groupOptionName)!.push(m);
+    } else if (m.groupOptionName) {
+      const bucket = [m];
+      byGroup.set(m.groupOptionName, bucket);
+      orderedGroups.push({ label: m.groupOptionName, members: bucket });
+    } else {
+      unassigned.push(m);
+    }
+  }
+  if (unassigned.length > 0) {
+    orderedGroups.push({ label: 'Unassigned', members: unassigned });
+  }
+
+  let fallbackGroupNum = 1;
+  const usedGroupNums = new Set<string>();
+  const usedTrackIds = new Set<string>();
+
+  for (const group of orderedGroups) {
+    if (group.members.length === 0) continue;
+
+    let groupNum: string;
+    let groupTitle: string;
+    const prefix = /^Group\s+(\d+)\s*[:—–-]\s*(.+)$/i.exec(group.label);
+    if (prefix && !usedGroupNums.has(prefix[1]!)) {
+      groupNum = prefix[1]!;
+      groupTitle = prefix[2]!.trim();
+    } else {
+      while (usedGroupNums.has(String(fallbackGroupNum))) fallbackGroupNum++;
+      groupNum = String(fallbackGroupNum++);
+      groupTitle = group.label;
+    }
+    usedGroupNums.add(groupNum);
+
+    lines.push(`### Group ${groupNum}: ${groupTitle}`, '');
+
+    const sortedMembers = [...group.members].sort((a, b) => {
+      const sa = a.seq ?? Number.MAX_SAFE_INTEGER;
+      const sb = b.seq ?? Number.MAX_SAFE_INTEGER;
+      if (sa !== sb) return sa - sb;
+      return a.workItemId.localeCompare(b.workItemId);
+    });
+
+    sortedMembers.forEach((member, idx) => {
+      const { trackId: parsedTrackId, cleanTitle } = stripTrackHeadingPrefix(member.title);
+      let trackId = parsedTrackId && !usedTrackIds.has(parsedTrackId)
+        ? parsedTrackId
+        : `${groupNum}${indexToTrackSuffix(idx)}`;
+      while (usedTrackIds.has(trackId)) {
+        trackId = `${groupNum}${indexToTrackSuffix(idx + usedTrackIds.size)}`;
+      }
+      usedTrackIds.add(trackId);
+
+      lines.push(`#### Track ${trackId}: ${cleanTitle}`);
+      lines.push(`_id: ${member.workItemId}_`);
+      if (member.blockedByWorkItemIds.length > 0) {
+        lines.push(`_blocked-by: ${member.blockedByWorkItemIds.join(', ')}_`);
+      }
+      lines.push('');
+    });
+  }
+
+  if (closedMembers.length > 0) {
+    lines.push('## Shipped', '');
+    let shippedGroupNum = 900;
+    while (usedGroupNums.has(String(shippedGroupNum))) shippedGroupNum++;
+    lines.push(`### Group ${shippedGroupNum}: Closed on GitHub`, '');
+    closedMembers.forEach((member, idx) => {
+      const { trackId: parsedTrackId, cleanTitle } = stripTrackHeadingPrefix(member.title);
+      const trackId = parsedTrackId && !usedTrackIds.has(parsedTrackId)
+        ? parsedTrackId
+        : `${shippedGroupNum}${indexToTrackSuffix(idx)}`;
+      usedTrackIds.add(trackId);
+      lines.push(`#### Track ${trackId}: ${cleanTitle} ✓ Shipped`);
+      lines.push(`_id: ${member.workItemId}_`);
+      lines.push('');
+    });
+  }
+
+  return `${lines.join('\n').trimEnd()}\n`;
+}
+
+export type WriteStagingResult = {
+  stagingDir: string;
+  snapshotPath: string;
+  roadmapPath: string;
+};
+
+/** Atomically write `snapshot.json` and `ROADMAP.md` inside `stagingDir`. */
+export function writeStagingFiles(
+  stagingDir: string,
+  snapshot: RemotePlanSnapshot,
+): WriteStagingResult {
+  mkdirSync(stagingDir, { recursive: true });
+  const snapshotPath = join(stagingDir, 'snapshot.json');
+  const roadmapPath = join(stagingDir, 'ROADMAP.md');
+
+  atomicWriteFile(snapshotPath, `${JSON.stringify(snapshot, null, 2)}\n`);
+  atomicWriteFile(roadmapPath, renderStagedRoadmap(snapshot));
+
+  return { stagingDir, snapshotPath, roadmapPath };
+}
+
+// ─── Minimal diff engine (`plan`) ───────────────────────────────────────
+
+export type GroupOptionPlanEntry = {
+  id: string | null;
+  name: string;
+  action: 'keep' | 'rename' | 'add';
+  previousName?: string;
+};
+
+export type GroupFieldOptionsDiff = {
+  changed: boolean;
+  reordered: boolean;
+  options: GroupOptionPlanEntry[];
+};
+
+export type PlanDiff = {
+  schema: typeof PLAN_SCHEMA;
+  status: 'in-sync' | 'changes';
+  repo: string;
+  projectNumber: number | null;
+  snapshotFingerprint: string;
+  dueDateFieldsUntouched: string[];
+  excludedSummary: {
+    unmapped: number;
+    untrustedAuthor: number;
+    missingFromGitHub: number;
+  };
+  totalOperations: number;
+  operations: {
+    groupFieldOptions: GroupFieldOptionsDiff;
+    issuesCreate: Array<{
+      workItemId: string;
+      trackId: string;
+      title: string;
+      bodyMarker: string;
+      group: string | null;
+      seq: number | null;
+      blockedBy: string[];
+    }>;
+    issuesUpdate: Array<{
+      workItemId: string;
+      issueNumber: number;
+      titleChanged: boolean;
+      markerFixNeeded: boolean;
+      currentTitle: string;
+      desiredTitle: string;
+      desiredMarker: string;
+    }>;
+    issuesClose: Array<{
+      workItemId: string;
+      issueNumber: number;
+      title: string;
+    }>;
+    issuesReopen: Array<{
+      workItemId: string;
+      issueNumber: number;
+      title: string;
+    }>;
+    projectItemsAdd: Array<{
+      workItemId: string;
+      issueNumber: number;
+    }>;
+    fieldUpdates: Array<{
+      workItemId: string;
+      issueNumber: number;
+      group?: { from: string | null; to: string | null };
+      seq?: { from: number | null; to: number | null };
+    }>;
+    blockedByAdd: Array<{
+      workItemId: string;
+      issueNumber: number;
+      blockerWorkItemId: string;
+    }>;
+    blockedByRemove: Array<{
+      workItemId: string;
+      issueNumber: number;
+      blockerWorkItemId: string;
+    }>;
+  };
+};
+
+function groupPrefixKey(label: string): string | null {
+  const m = GROUP_LABEL_PREFIX_RE.exec(label.trim());
+  return m ? `group:${m[1]!}` : null;
+}
+
+function computeGroupFieldOptionsDiff(
+  desiredGroups: FilesPlanGroup[],
+  existingOptions: ProjectSingleSelectOption[],
+): GroupFieldOptionsDiff {
+  const byExactName = new Map<string, ProjectSingleSelectOption>();
+  const byPrefix = new Map<string, ProjectSingleSelectOption>();
+
+  for (const opt of existingOptions) {
+    byExactName.set(opt.name, opt);
+    const key = groupPrefixKey(opt.name);
+    if (key !== null && !byPrefix.has(key)) {
+      byPrefix.set(key, opt);
+    }
+  }
+
+  const planned: GroupOptionPlanEntry[] = [];
+  const usedIds = new Set<string>();
+
+  for (const g of desiredGroups) {
+    const exact = byExactName.get(g.label);
+    if (exact && !usedIds.has(exact.id)) {
+      usedIds.add(exact.id);
+      planned.push({ id: exact.id, name: g.label, action: 'keep' });
+      continue;
+    }
+    const prefixKey = groupPrefixKey(g.label);
+    const byNum = prefixKey ? byPrefix.get(prefixKey) : undefined;
+    if (byNum && !usedIds.has(byNum.id)) {
+      usedIds.add(byNum.id);
+      planned.push({
+        id: byNum.id,
+        name: g.label,
+        action: byNum.name === g.label ? 'keep' : 'rename',
+        ...(byNum.name !== g.label ? { previousName: byNum.name } : {}),
+      });
+      continue;
+    }
+    planned.push({ id: null, name: g.label, action: 'add' });
+  }
+
+  // Check whether the ordered sequence of options changed (add, rename, or reorder of matched options).
+  const hasAddOrRename = planned.some((p) => p.action !== 'keep');
+  const existingOrder = existingOptions.map((o) => o.id);
+  const matchedOrder = planned.map((p) => p.id).filter((id): id is string => id !== null);
+  let reordered = false;
+  let lastIdx = -1;
+  for (const id of matchedOrder) {
+    const idx = existingOrder.indexOf(id);
+    if (idx < lastIdx) {
+      reordered = true;
+      break;
+    }
+    lastIdx = idx;
+  }
+
+  return {
+    changed: hasAddOrRename || reordered,
+    reordered,
+    options: planned,
+  };
+}
+
+/**
+ * Compute the minimal diff from `filesPlan` against `remoteSnapshot`.
+ *
+ * Never emits operations on GitHub's due-date / Date field and never touches
+ * unmapped or untrusted issues.
+ */
+export function computePlanDiff(
+  filesPlan: FilesPlan,
+  snapshot: RemotePlanSnapshot,
+): PlanDiff {
+  const groupFieldOptions = computeGroupFieldOptionsDiff(filesPlan.groups, snapshot.groupOptions);
+  const memberById = new Map<string, PlanMember>();
+  for (const m of snapshot.members) {
+    memberById.set(m.workItemId, m);
+  }
+
+  const issuesCreate: PlanDiff['operations']['issuesCreate'] = [];
+  const issuesUpdate: PlanDiff['operations']['issuesUpdate'] = [];
+  const issuesClose: PlanDiff['operations']['issuesClose'] = [];
+  const issuesReopen: PlanDiff['operations']['issuesReopen'] = [];
+  const projectItemsAdd: PlanDiff['operations']['projectItemsAdd'] = [];
+  const fieldUpdates: PlanDiff['operations']['fieldUpdates'] = [];
+  const blockedByAdd: PlanDiff['operations']['blockedByAdd'] = [];
+  const blockedByRemove: PlanDiff['operations']['blockedByRemove'] = [];
+
+  for (const item of filesPlan.items) {
+    const remote = memberById.get(item.workItemId);
+
+    if (item.state === 'CLOSED') {
+      if (remote && remote.state !== 'CLOSED') {
+        issuesClose.push({
+          workItemId: item.workItemId,
+          issueNumber: remote.issueNumber,
+          title: item.title,
+        });
+      }
+      continue;
+    }
+
+    // Active (OPEN) Track
+    if (!remote) {
+      issuesCreate.push({
+        workItemId: item.workItemId,
+        trackId: item.trackId,
+        title: item.title,
+        bodyMarker: formatWorkItemMarker(item.workItemId),
+        group: item.groupLabel,
+        seq: item.seq,
+        blockedBy: item.blockedBy,
+      });
+      continue;
+    }
+
+    if (remote.state !== 'OPEN') {
+      issuesReopen.push({
+        workItemId: item.workItemId,
+        issueNumber: remote.issueNumber,
+        title: item.title,
+      });
+    }
+
+    const titleChanged = remote.title !== item.title;
+    const markerFixNeeded = !remote.markerValid;
+    if (titleChanged || markerFixNeeded) {
+      issuesUpdate.push({
+        workItemId: item.workItemId,
+        issueNumber: remote.issueNumber,
+        titleChanged,
+        markerFixNeeded,
+        currentTitle: remote.title,
+        desiredTitle: item.title,
+        desiredMarker: formatWorkItemMarker(item.workItemId),
+      });
+    }
+
+    if (!remote.inProject) {
+      projectItemsAdd.push({
+        workItemId: item.workItemId,
+        issueNumber: remote.issueNumber,
+      });
+    }
+
+    const groupChanged = remote.groupOptionName !== item.groupLabel;
+    const seqChanged = remote.seq !== item.seq;
+    if (groupChanged || seqChanged) {
+      fieldUpdates.push({
+        workItemId: item.workItemId,
+        issueNumber: remote.issueNumber,
+        ...(groupChanged ? { group: { from: remote.groupOptionName, to: item.groupLabel } } : {}),
+        ...(seqChanged ? { seq: { from: remote.seq, to: item.seq } } : {}),
+      });
+    }
+
+    const remoteBlockers = new Set(remote.blockedByWorkItemIds);
+    const desiredBlockers = new Set(item.blockedBy);
+    for (const blockerId of item.blockedBy) {
+      if (!remoteBlockers.has(blockerId)) {
+        blockedByAdd.push({
+          workItemId: item.workItemId,
+          issueNumber: remote.issueNumber,
+          blockerWorkItemId: blockerId,
+        });
+      }
+    }
+    for (const blockerId of remote.blockedByWorkItemIds) {
+      if (!desiredBlockers.has(blockerId)) {
+        blockedByRemove.push({
+          workItemId: item.workItemId,
+          issueNumber: remote.issueNumber,
+          blockerWorkItemId: blockerId,
+        });
+      }
+    }
+  }
+
+  const totalOperations =
+    (groupFieldOptions.changed ? 1 : 0) +
+    issuesCreate.length +
+    issuesUpdate.length +
+    issuesClose.length +
+    issuesReopen.length +
+    projectItemsAdd.length +
+    fieldUpdates.length +
+    blockedByAdd.length +
+    blockedByRemove.length;
+
+  return {
+    schema: PLAN_SCHEMA,
+    status: totalOperations === 0 ? 'in-sync' : 'changes',
+    repo: snapshot.repo,
+    projectNumber: snapshot.project?.number ?? null,
+    snapshotFingerprint: snapshot.fingerprint,
+    dueDateFieldsUntouched: snapshot.project?.dueDateFieldsUntouched ?? [],
+    excludedSummary: {
+      unmapped: snapshot.excluded.unmapped.length,
+      untrustedAuthor: snapshot.excluded.untrustedAuthor.length,
+      missingFromGitHub: snapshot.excluded.missingFromGitHub.length,
+    },
+    totalOperations,
+    operations: {
+      groupFieldOptions,
+      issuesCreate,
+      issuesUpdate,
+      issuesClose,
+      issuesReopen,
+      projectItemsAdd,
+      fieldUpdates,
+      blockedByAdd,
+      blockedByRemove,
+    },
+  };
+}

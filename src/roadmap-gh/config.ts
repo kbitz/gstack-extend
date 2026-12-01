@@ -1,0 +1,448 @@
+/**
+ * config.ts — per-project plan-backend setting, sync ID map validation, and
+ * external staging directory resolution for `bin/roadmap-gh`.
+ *
+ * Pure configuration and path helpers; never mutates the repository and never
+ * reads credential or token files.
+ */
+
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { findDoc } from '../audit/lib/planning-docs.ts';
+import { isValidWorkItemId } from '../audit/lib/work-item-id.ts';
+
+export const PLAN_BACKENDS = ['files', 'mirror', 'github'] as const;
+export type PlanBackend = (typeof PLAN_BACKENDS)[number];
+export const DEFAULT_PLAN_BACKEND: PlanBackend = 'files';
+
+export const ID_MAP_SCHEMA = 'roadmap-gh-map/v1' as const;
+export const DEFAULT_ID_MAP_REL = '.gstack/roadmap-gh-map.json';
+
+const REPO_SLUG_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+const GITHUB_LOGIN_RE = /^[A-Za-z0-9][A-Za-z0-9_[\]-]*$/;
+const PLAN_BACKEND_MARKER_RE = /<!--\s*roadmap:plan_backend=([^\n]*?)\s*-->/g;
+
+export type PlanBackendResult =
+  | { ok: true; backend: PlanBackend; explicit: boolean; line: number | null }
+  | { ok: false; code: 'invalid_config'; detail: string; fix: string };
+
+export type RepoPlanBackendResult =
+  | { ok: true; backend: PlanBackend; explicit: boolean; line: number | null; path: string | null }
+  | { ok: false; code: 'invalid_config'; detail: string; fix: string; path: string | null };
+
+export type IdMapItem = {
+  issueNumber: number;
+  issueNodeId?: string;
+  projectItemId?: string;
+  kind?: 'track' | 'future';
+};
+
+export type SyncIdMap = {
+  schema: typeof ID_MAP_SCHEMA;
+  repo?: string;
+  projectNumber?: number;
+  trustedLogins?: string[];
+  items: Record<string, IdMapItem>;
+};
+
+export type ReadIdMapResult =
+  | { ok: true; exists: boolean; path: string; map: SyncIdMap }
+  | { ok: false; code: 'invalid_map'; path: string; detail: string; fix: string };
+
+export type ResolveStagingDirOptions = {
+  stagingDir?: string;
+  env?: NodeJS.ProcessEnv;
+  slug?: string;
+};
+
+export type ResolveStagingDirResult =
+  | { ok: true; path: string; explicit: boolean }
+  | { ok: false; code: 'invalid_staging_dir'; detail: string; fix: string };
+
+/** 1-based line numbers inside fenced code blocks (backtick or tilde), fence lines included. */
+function fencedLines(text: string): Set<number> {
+  const inside = new Set<number>();
+  let fence: { char: string; len: number } | undefined;
+  text.split('\n').forEach((rawLine, index) => {
+    const line = rawLine.replace(/\r$/, '');
+    if (fence) {
+      inside.add(index + 1);
+      const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line);
+      if (close && close[1]!.charAt(0) === fence.char && close[1]!.length >= fence.len) {
+        fence = undefined;
+      }
+      return;
+    }
+    const open = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    if (open) {
+      fence = { char: open[1]!.charAt(0), len: open[1]!.length };
+      inside.add(index + 1);
+    }
+  });
+  return inside;
+}
+
+/** Replace inline code spans with spaces so markers inside backticks are ignored. */
+function maskInlineCode(line: string): string {
+  return line.replace(/(`+)([\s\S]*?[^`])\1(?!`)/g, (m) => ' '.repeat(m.length));
+}
+
+function isPlanBackend(value: string): value is PlanBackend {
+  return (PLAN_BACKENDS as readonly string[]).includes(value);
+}
+
+/**
+ * Parse `<!-- roadmap:plan_backend=files|mirror|github -->` from CLAUDE.md content.
+ *
+ * Ignores markers inside fenced code blocks and inline code spans.
+ * Fails closed on indented ambiguous markers (4+ spaces or tab), empty/unknown
+ * values, or conflicting duplicate markers.
+ */
+export function readPlanBackend(claudeMdContent: string): PlanBackendResult {
+  if (claudeMdContent === '') {
+    return { ok: true, backend: DEFAULT_PLAN_BACKEND, explicit: false, line: null };
+  }
+
+  const fenced = fencedLines(claudeMdContent);
+  const lines = claudeMdContent.split('\n');
+  let found: { backend: PlanBackend; line: number } | null = null;
+
+  for (let i = 0; i < lines.length; i++) {
+    const lineNo = i + 1;
+    if (fenced.has(lineNo)) continue;
+    const rawLine = lines[i]!.replace(/\r$/, '');
+    const masked = maskInlineCode(rawLine);
+
+    for (const match of masked.matchAll(PLAN_BACKEND_MARKER_RE)) {
+      if (/^( {4}|\t)/.test(rawLine)) {
+        return {
+          ok: false,
+          code: 'invalid_config',
+          detail: `CLAUDE.md:${lineNo}: ambiguous indented roadmap:plan_backend marker`,
+          fix: 'Place active <!-- roadmap:plan_backend=files|mirror|github --> markers at the top level (at most 3 leading spaces), or put examples inside fenced code blocks.',
+        };
+      }
+
+      const rawValue = (match[1] ?? '').trim();
+      if (rawValue === '' || !isPlanBackend(rawValue)) {
+        return {
+          ok: false,
+          code: 'invalid_config',
+          detail: `CLAUDE.md:${lineNo}: invalid roadmap:plan_backend value "${rawValue}"`,
+          fix: `Use one of: ${PLAN_BACKENDS.join(', ')} (e.g. <!-- roadmap:plan_backend=files -->).`,
+        };
+      }
+
+      if (found !== null && found.backend !== rawValue) {
+        return {
+          ok: false,
+          code: 'invalid_config',
+          detail: `CLAUDE.md:${lineNo}: conflicting roadmap:plan_backend="${rawValue}" (earlier line ${found.line} set "${found.backend}")`,
+          fix: 'Keep at most one roadmap:plan_backend marker value in CLAUDE.md.',
+        };
+      }
+
+      if (found === null) {
+        found = { backend: rawValue, line: lineNo };
+      }
+    }
+  }
+
+  if (found === null) {
+    return { ok: true, backend: DEFAULT_PLAN_BACKEND, explicit: false, line: null };
+  }
+  return { ok: true, backend: found.backend, explicit: true, line: found.line };
+}
+
+/**
+ * Resolve the per-project plan backend from root `CLAUDE.md` (when a regular
+ * file, even if empty), else `docs/CLAUDE.md`. Defaults to `files` when absent.
+ */
+export function planBackendForRepo(repoRoot: string): RepoPlanBackendResult {
+  const docPath = findDoc(repoRoot, 'CLAUDE.md');
+  if (docPath === null) {
+    return { ok: true, backend: DEFAULT_PLAN_BACKEND, explicit: false, line: null, path: null };
+  }
+
+  let content: string;
+  try {
+    content = readFileSync(docPath, 'utf8');
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      ok: false,
+      code: 'invalid_config',
+      detail: `Failed to read ${docPath}: ${message}`,
+      fix: 'Ensure CLAUDE.md is a readable UTF-8 text file.',
+      path: docPath,
+    };
+  }
+
+  const parsed = readPlanBackend(content);
+  if (!parsed.ok) {
+    return { ...parsed, path: docPath };
+  }
+  return { ...parsed, path: docPath };
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function isValidRepoSlug(value: string): boolean {
+  return REPO_SLUG_RE.test(value);
+}
+
+export function isValidGitHubLogin(value: string): boolean {
+  return GITHUB_LOGIN_RE.test(value);
+}
+
+/**
+ * Load and validate the sync ID map (default `.gstack/roadmap-gh-map.json`).
+ * Absent file returns `{ ok: true, exists: false, map: { schema: 'roadmap-gh-map/v1', items: {} } }`.
+ * Malformed JSON or schema violations fail closed with `code: 'invalid_map'`.
+ */
+export function readIdMap(repoRoot: string, mapPath?: string): ReadIdMapResult {
+  const resolvedPath = mapPath !== undefined ? resolve(repoRoot, mapPath) : join(repoRoot, DEFAULT_ID_MAP_REL);
+
+  if (!existsSync(resolvedPath)) {
+    return {
+      ok: true,
+      exists: false,
+      path: resolvedPath,
+      map: { schema: ID_MAP_SCHEMA, items: {} },
+    };
+  }
+
+  let rawText: string;
+  try {
+    rawText = readFileSync(resolvedPath, 'utf8');
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      ok: false,
+      code: 'invalid_map',
+      path: resolvedPath,
+      detail: `Unable to read ID map at ${resolvedPath}: ${message}`,
+      fix: 'Verify file permissions or pass a readable JSON file with --map <path>.',
+    };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      ok: false,
+      code: 'invalid_map',
+      path: resolvedPath,
+      detail: `Malformed JSON in ${resolvedPath}: ${message}`,
+      fix: `Fix JSON syntax in ${resolvedPath} so it matches schema "${ID_MAP_SCHEMA}".`,
+    };
+  }
+
+  const fail = (detail: string): ReadIdMapResult => ({
+    ok: false,
+    code: 'invalid_map',
+    path: resolvedPath,
+    detail: `${resolvedPath}: ${detail}`,
+    fix: `Ensure ${resolvedPath} conforms to schema "${ID_MAP_SCHEMA}" (see docs/plan-backends.md).`,
+  });
+
+  if (!isPlainObject(parsed)) {
+    return fail('root value must be a JSON object');
+  }
+
+  if (parsed.schema !== ID_MAP_SCHEMA) {
+    return fail(`expected schema "${ID_MAP_SCHEMA}", got ${JSON.stringify(parsed.schema)}`);
+  }
+
+  const map: SyncIdMap = {
+    schema: ID_MAP_SCHEMA,
+    items: {},
+  };
+
+  if (parsed.repo !== undefined) {
+    if (typeof parsed.repo !== 'string' || !isValidRepoSlug(parsed.repo)) {
+      return fail(`invalid repo "${String(parsed.repo)}" (expected owner/repo)`);
+    }
+    map.repo = parsed.repo;
+  }
+
+  if (parsed.projectNumber !== undefined) {
+    if (typeof parsed.projectNumber !== 'number' || !Number.isInteger(parsed.projectNumber) || parsed.projectNumber <= 0) {
+      return fail(`projectNumber must be a positive integer, got ${JSON.stringify(parsed.projectNumber)}`);
+    }
+    map.projectNumber = parsed.projectNumber;
+  }
+
+  if (parsed.trustedLogins !== undefined) {
+    if (!Array.isArray(parsed.trustedLogins)) {
+      return fail('trustedLogins must be an array of GitHub login strings');
+    }
+    const logins: string[] = [];
+    for (const entry of parsed.trustedLogins) {
+      if (typeof entry !== 'string' || !isValidGitHubLogin(entry)) {
+        return fail(`invalid trustedLogins entry ${JSON.stringify(entry)} (expected non-empty ASCII GitHub login without @)`);
+      }
+      logins.push(entry);
+    }
+    map.trustedLogins = logins;
+  }
+
+  if (!isPlainObject(parsed.items)) {
+    return fail('items must be an object keyed by wi-<hex> work-item IDs');
+  }
+
+  const seenIssueNumbers = new Map<number, string>();
+  for (const [workItemId, rawEntry] of Object.entries(parsed.items)) {
+    if (!isValidWorkItemId(workItemId)) {
+      return fail(`invalid work-item ID key "${workItemId}"`);
+    }
+    if (!isPlainObject(rawEntry)) {
+      return fail(`items["${workItemId}"] must be an object`);
+    }
+
+    const issueNumber = rawEntry.issueNumber;
+    if (typeof issueNumber !== 'number' || !Number.isInteger(issueNumber) || issueNumber <= 0) {
+      return fail(`items["${workItemId}"].issueNumber must be a positive integer`);
+    }
+
+    const existingOwner = seenIssueNumbers.get(issueNumber);
+    if (existingOwner !== undefined) {
+      return fail(`duplicate issueNumber ${issueNumber} mapped to both "${existingOwner}" and "${workItemId}"`);
+    }
+    seenIssueNumbers.set(issueNumber, workItemId);
+
+    const item: IdMapItem = { issueNumber };
+
+    if (rawEntry.issueNodeId !== undefined) {
+      if (typeof rawEntry.issueNodeId !== 'string' || rawEntry.issueNodeId.trim() === '') {
+        return fail(`items["${workItemId}"].issueNodeId must be a non-empty string`);
+      }
+      item.issueNodeId = rawEntry.issueNodeId;
+    }
+
+    if (rawEntry.projectItemId !== undefined) {
+      if (typeof rawEntry.projectItemId !== 'string' || rawEntry.projectItemId.trim() === '') {
+        return fail(`items["${workItemId}"].projectItemId must be a non-empty string`);
+      }
+      item.projectItemId = rawEntry.projectItemId;
+    }
+
+    if (rawEntry.kind !== undefined) {
+      if (rawEntry.kind !== 'track' && rawEntry.kind !== 'future') {
+        return fail(`items["${workItemId}"].kind must be "track" or "future"`);
+      }
+      item.kind = rawEntry.kind;
+    }
+
+    map.items[workItemId] = item;
+  }
+
+  return { ok: true, exists: true, path: resolvedPath, map };
+}
+
+/** Canonicalize a path even when leaf segments do not yet exist. */
+function canonicalizePath(targetPath: string): string {
+  const abs = resolve(targetPath);
+  const missingSegments: string[] = [];
+  let cursor = abs;
+
+  while (!existsSync(cursor)) {
+    const parent = dirname(cursor);
+    if (parent === cursor) break;
+    missingSegments.unshift(basename(cursor));
+    cursor = parent;
+  }
+
+  let base = cursor;
+  try {
+    base = realpathSync(cursor);
+  } catch {
+    base = cursor;
+  }
+
+  return missingSegments.length > 0 ? join(base, ...missingSegments) : base;
+}
+
+function isInsideOrEqual(candidate: string, root: string): boolean {
+  const rel = relative(root, candidate);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
+/**
+ * Resolve the external staging directory for `roadmap-gh pull`.
+ *
+ * Default:
+ *   1. `<state-root>/projects/<slug>/roadmap-gh/staging` when `<state-root>/projects/<slug>/` exists
+ *      (where `<state-root>` is absolute `GSTACK_STATE_ROOT`, else `GSTACK_HOME`, else `$HOME/.gstack`)
+ *   2. `$HOME/scratch/gstack-roadmap-gh/<slug>/staging` otherwise.
+ *
+ * Any path resolving inside `repoRoot` is refused so read-only `pull` can never dirty the repo.
+ */
+export function resolveStagingDir(
+  repoRoot: string,
+  opts: ResolveStagingDirOptions = {},
+): ResolveStagingDirResult {
+  const canonicalRepo = canonicalizePath(repoRoot);
+  const env = opts.env ?? process.env;
+  const homeEnv = env['HOME'];
+  const home = homeEnv && homeEnv.trim() !== '' ? homeEnv : homedir();
+  const slug = (opts.slug && opts.slug.trim() !== '' ? opts.slug.trim() : basename(canonicalRepo))
+    .replace(/[^A-Za-z0-9._-]+/g, '-');
+
+  if (opts.stagingDir !== undefined) {
+    if (opts.stagingDir.trim() === '') {
+      return {
+        ok: false,
+        code: 'invalid_staging_dir',
+        detail: '--staging-dir cannot be empty',
+        fix: 'Pass a directory path outside the repository work tree.',
+      };
+    }
+    const candidate = canonicalizePath(resolve(opts.stagingDir));
+    if (isInsideOrEqual(candidate, canonicalRepo)) {
+      return {
+        ok: false,
+        code: 'invalid_staging_dir',
+        detail: `Refusing --staging-dir "${candidate}" because it lies inside the repository work tree "${canonicalRepo}"`,
+        fix: 'Choose a staging directory outside the repository work tree (or omit --staging-dir to use the default external staging directory).',
+      };
+    }
+    return { ok: true, path: candidate, explicit: true };
+  }
+
+  const rawStateRoot =
+    env.GSTACK_STATE_ROOT && env.GSTACK_STATE_ROOT.trim() !== ''
+      ? env.GSTACK_STATE_ROOT.trim()
+      : env.GSTACK_HOME && env.GSTACK_HOME.trim() !== ''
+        ? env.GSTACK_HOME.trim()
+        : join(home, '.gstack');
+
+  let defaultPath: string;
+  if (isAbsolute(rawStateRoot)) {
+    const projectDir = join(rawStateRoot, 'projects', slug);
+    if (existsSync(projectDir) && statSync(projectDir).isDirectory()) {
+      defaultPath = join(projectDir, 'roadmap-gh', 'staging');
+    } else {
+      defaultPath = join(home, 'scratch', 'gstack-roadmap-gh', slug, 'staging');
+    }
+  } else {
+    defaultPath = join(home, 'scratch', 'gstack-roadmap-gh', slug, 'staging');
+  }
+
+  const canonicalDefault = canonicalizePath(defaultPath);
+  if (isInsideOrEqual(canonicalDefault, canonicalRepo)) {
+    return {
+      ok: false,
+      code: 'invalid_staging_dir',
+      detail: `Default staging directory "${canonicalDefault}" resolves inside the repository work tree "${canonicalRepo}"`,
+      fix: 'Pass --staging-dir <path> pointing to a directory outside the repository work tree.',
+    };
+  }
+
+  return { ok: true, path: canonicalDefault, explicit: false };
+}
