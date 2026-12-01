@@ -417,8 +417,10 @@ export function loadFilesPlan(repoRoot: string): LoadFilesPlanResult {
   }
 
   let parsed: ReturnType<typeof parseRoadmap>;
+  let roadmapRaw = '';
   try {
-    parsed = parseRoadmap(readFileSync(roadmapPath, 'utf8'));
+    roadmapRaw = readFileSync(roadmapPath, 'utf8');
+    parsed = parseRoadmap(roadmapRaw);
     const shippedPath = findDoc(repoRoot, 'roadmap-shipped.md');
     if (shippedPath !== null) {
       const shippedParsed = parseRoadmap(readFileSync(shippedPath, 'utf8'), { fromShippedArchive: true });
@@ -448,10 +450,14 @@ export function loadFilesPlan(repoRoot: string): LoadFilesPlanResult {
     };
   }
 
-  return projectFilesPlan(roadmapPath, parsed.value);
+  return projectFilesPlan(roadmapPath, parsed.value, roadmapRaw);
 }
 
-function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFilesPlanResult {
+function projectFilesPlan(
+  roadmapPath: string,
+  roadmap: ParsedRoadmap,
+  roadmapRaw = '',
+): LoadFilesPlanResult {
   const groups: FilesPlanGroup[] = [];
   const groupByNum = new Map<string, FilesPlanGroup>();
 
@@ -495,12 +501,25 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
       };
     }
   }
+  const roadmapLines = roadmapRaw ? roadmapRaw.split('\n') : [];
+  const shippedHeadingIdx = roadmapLines.findIndex((l) => /^##\s+Shipped\b/i.test(l.trim()));
+  const shippedHeadingLine = shippedHeadingIdx >= 0 ? shippedHeadingIdx + 1 : -1;
+  const isTrackInActiveRegion = (t: { line: number; state: string; groupNum: string }): boolean => {
+    if (t.state !== 'shipped' || groupByNum.has(t.groupNum)) return true;
+    if (shippedHeadingLine > 0 && t.line > 0 && t.line < shippedHeadingLine) {
+      const headingLine = roadmapLines[t.line - 1] ?? '';
+      if (!/✓\s*(?:Complete|Shipped)\b/i.test(headingLine)) return true;
+    }
+    return false;
+  };
   const activeTrackLabels = new Set(
-    roadmap.tracks.filter((t) => t.state !== 'shipped').map((t) => t.id.toUpperCase()),
+    roadmap.tracks.filter(isTrackInActiveRegion).map((t) => t.id.toUpperCase()),
   );
   const shippedTrackLabels = new Set<string>();
   for (const t of roadmap.tracks) {
-    if (t.state === 'shipped') shippedTrackLabels.add(t.id.toUpperCase());
+    if (!isTrackInActiveRegion(t)) {
+      shippedTrackLabels.add(t.id.toUpperCase());
+    }
   }
   for (const legacy of roadmap.legacyShippedTracks ?? []) {
     shippedTrackLabels.add(legacy.label.toUpperCase());
@@ -546,6 +565,9 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
   }
   for (const legacy of roadmap.legacyShippedTracks ?? []) {
     if (legacy.workItemId && isValidWorkItemId(legacy.workItemId)) knownWorkItemIds.add(legacy.workItemId);
+  }
+  for (const extra of roadmap.extraTrackWorkItems ?? []) {
+    if (extra.workItemId && isValidWorkItemId(extra.workItemId)) knownWorkItemIds.add(extra.workItemId);
   }
   for (const bullet of allFutureBullets) {
     const parsedId = extractInlineBulletId(bullet);
@@ -691,6 +713,31 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
       kind: 'track',
       trackId: legacy.label,
       title: `Track ${legacy.label}`,
+      groupNum: '0',
+      groupLabel: null,
+      seq: null,
+      state: 'CLOSED',
+      blockedBy: [],
+    });
+  }
+
+  for (const extra of roadmap.extraTrackWorkItems ?? []) {
+    if (!extra.workItemId || !isValidWorkItemId(extra.workItemId)) continue;
+    const prevOwner = seenWorkItemIds.get(extra.workItemId);
+    if (prevOwner !== undefined) {
+      return {
+        ok: false,
+        code: 'duplicate_work_item_id',
+        detail: `Duplicate work-item ID "${extra.workItemId}" on Track ${prevOwner} and recycled shipped Track ${extra.label}.`,
+        fix: 'Ensure every Track in ROADMAP.md and shipped archives has a unique work-item ID.',
+      };
+    }
+    seenWorkItemIds.set(extra.workItemId, extra.label);
+    items.push({
+      workItemId: extra.workItemId,
+      kind: 'track',
+      trackId: extra.label,
+      title: `Track ${extra.label}`,
       groupNum: '0',
       groupLabel: null,
       seq: null,
@@ -1134,20 +1181,38 @@ function computeGroupFieldOptionsDiff(
     desiredEntries.push({ id: null, name: g.label, action: 'add' });
   }
 
-  // Slot matched roadmap entries (in desiredGroups order) into the existing roadmap-occupied
-  // slots so unrelated non-roadmap board options (e.g. "Triage") stay in their original positions.
+  // Interleave matched roadmap options (in desiredGroups order) into the existing
+  // roadmap-occupied slots and insert new (`action === 'add'`) Groups at their ROADMAP.md
+  // position immediately before the next matched roadmap slot, preserving unrelated
+  // non-roadmap board options (e.g. "Triage") in their original positions.
   const matchedDesired = desiredEntries.filter((e) => e.id !== null);
-  const addedDesired = desiredEntries.filter((e) => e.id === null);
+  const addsBeforeMatch: GroupOptionPlanEntry[][] = Array.from(
+    { length: matchedDesired.length + 1 },
+    () => [],
+  );
+  let slotIdx = 0;
+  for (const entry of desiredEntries) {
+    if (entry.id === null) {
+      addsBeforeMatch[slotIdx]!.push(entry);
+    } else {
+      slotIdx += 1;
+    }
+  }
+
   const planned: GroupOptionPlanEntry[] = [];
   let matchedCursor = 0;
   for (const opt of existingOptions) {
     if (usedIds.has(opt.id)) {
-      planned.push(matchedDesired[matchedCursor++]!);
+      for (const added of addsBeforeMatch[matchedCursor]!) {
+        planned.push(added);
+      }
+      planned.push(matchedDesired[matchedCursor]!);
+      matchedCursor += 1;
     } else {
       planned.push({ id: opt.id, name: opt.name, action: 'keep' });
     }
   }
-  for (const added of addedDesired) {
+  for (const added of addsBeforeMatch[matchedDesired.length]!) {
     planned.push(added);
   }
 

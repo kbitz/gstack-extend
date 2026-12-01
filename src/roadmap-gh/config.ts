@@ -99,10 +99,79 @@ function advanceLine(line: number, raw: string): number {
  * Indented code blocks are returned with `indentedCode: true` so callers can
  * either ignore them or fail closed on ambiguous indented directives.
  */
-function stripHtmlElementTagsPreservingLines(raw: string): string {
-  // Replace HTML element start/end tags (including quoted attributes that may contain
-  // literal `<!-- ... -->` text) while preserving newlines so line numbers stay exact.
-  return raw.replace(/<\/?[A-Za-z](?:[^>"']|"[^"]*"|'[^']*')*>/g, (m) => m.replace(/[^\n]/g, ' '));
+const RAW_TEXT_HTML_TAGS = new Set(['script', 'style', 'textarea', 'pre']);
+
+function extractHtmlCommentsPreservingLines(raw: string): string {
+  // Linear single-pass scanner: skips raw-text elements (<script>, <style>, <textarea>, <pre>)
+  // and HTML element tags, preserving only real `<!-- ... -->` comment spans and replacing all
+  // other non-newline characters with spaces so line numbers stay exact.
+  const out: string[] = [];
+  const maskToSpaces = (s: string): string => s.replace(/[^\n]/g, ' ');
+  let i = 0;
+  const n = raw.length;
+
+  while (i < n) {
+    if (raw.startsWith('<!--', i)) {
+      const end = raw.indexOf('-->', i + 4);
+      if (end === -1) {
+        out.push(maskToSpaces(raw.slice(i)));
+        break;
+      }
+      out.push(raw.slice(i, end + 3));
+      i = end + 3;
+      continue;
+    }
+
+    if (raw[i] === '<') {
+      const tagMatch = /^<(\/?)([A-Za-z][A-Za-z0-9:-]*)/.exec(raw.slice(i));
+      if (tagMatch) {
+        const isClosing = tagMatch[1] === '/';
+        const tagName = tagMatch[2]!.toLowerCase();
+        // Advance to closing '>' respecting quoted attribute values, stopping at unclosed '<'
+        let j = i + tagMatch[0].length;
+        let quote: string | null = null;
+        let closed = false;
+        while (j < n) {
+          const ch = raw[j]!;
+          if (quote !== null) {
+            if (ch === quote) quote = null;
+          } else if (ch === '"' || ch === "'") {
+            quote = ch;
+          } else if (ch === '>') {
+            j += 1;
+            closed = true;
+            break;
+          } else if (ch === '<') {
+            break;
+          }
+          j += 1;
+        }
+        out.push(maskToSpaces(raw.slice(i, j)));
+        i = j;
+
+        // If this was an opening raw-text tag, skip until its matching closing tag (or EOF).
+        if (closed && !isClosing && RAW_TEXT_HTML_TAGS.has(tagName)) {
+          const closeRe = new RegExp(`</${tagName}\\s*>`, 'i');
+          const rest = raw.slice(i);
+          const closeMatch = closeRe.exec(rest);
+          if (closeMatch) {
+            const skipLen = closeMatch.index + closeMatch[0].length;
+            out.push(maskToSpaces(rest.slice(0, skipLen)));
+            i += skipLen;
+          } else {
+            out.push(maskToSpaces(rest));
+            i = n;
+          }
+        }
+        continue;
+      }
+    }
+
+    out.push(raw[i] === '\n' ? '\n' : ' ');
+    i += 1;
+  }
+
+  return out.join('');
 }
 
 export function collectMarkdownHtmlTokens(content: string): ActiveHtmlToken[] {
@@ -125,7 +194,7 @@ export function collectMarkdownHtmlTokens(content: string): ActiveHtmlToken[] {
       } else if (token.type === 'blockquote' || token.type === 'codespan' || token.type === 'space') {
         // Skip quoted examples and inline code spans.
       } else if (token.type === 'html') {
-        const commentOnly = stripHtmlElementTagsPreservingLines(token.raw);
+        const commentOnly = extractHtmlCommentsPreservingLines(token.raw);
         if (commentOnly.includes('<!--')) {
           results.push({ line: line + 1, text: commentOnly, indentedCode: false });
         }

@@ -43,6 +43,7 @@ import {
   filterPlanMembers,
   formatWorkItemMarker,
   loadFilesPlan,
+  type FilesPlan,
   PLAN_SCHEMA,
   renderStagedRoadmap,
   SNAPSHOT_SCHEMA,
@@ -1509,15 +1510,17 @@ describe('review regressions (safety, boundaries, and correctness)', () => {
     const attrDoc = '<span title="<!-- roadmap:plan_backend=github -->">example</span>\n';
     expect(readPlanBackend(attrDoc)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
     expect(extractWorkItemMarker('<span title="<!-- roadmap-gh:id=wi-a1b2c3 -->">x</span>').id).toBeNull();
+    // E4: raw-text HTML elements (<textarea>/<script>/<pre>) do not activate markers; unclosed <word before real comment does not swallow it
+    expect(readPlanBackend('<textarea><!-- roadmap:plan_backend=github --></textarea>\n').backend).toBe('files');
+    expect(extractWorkItemMarker('<details><summary>Notes</summary>\nx <n\n<!-- roadmap-gh:id=wi-a1b2c3 -->\n</details>').id).toBe('wi-a1b2c3');
+    // Tag-like text inside a comment does not get stripped to turn invalid value valid
+    expect(readPlanBackend('<!-- roadmap:plan_backend=github<example> -->\n').ok).toBe(false);
 
-    // D3: Future bullet title containing _id: wi-..._ or malformed ID: wi-zzzz round-trips cleanly
+    // D3 & E2: Future bullet title containing _id: wi-..._ or malformed ID: wi-zzzz round-trips cleanly
     const futureSnap: RemotePlanSnapshot = {
-      schema: 'roadmap-gh-snapshot/v1',
+      schema: SNAPSHOT_SCHEMA,
       repo: 'example-org/example-repo',
-      projectNumber: 1,
-      projectId: 'PVT_1',
-      groupFieldId: 'PVTF_g',
-      seqFieldId: 'PVTF_s',
+      project: null,
       groupOptions: [],
       trustedLogins: ['example-maintainer'],
       members: [
@@ -1528,6 +1531,7 @@ describe('review regressions (safety, boundaries, and correctness)', () => {
           issueNodeId: 'I_10',
           title: 'Plan _id: wi-deadbeef_ and *ID:* wi-zzzz',
           state: 'OPEN',
+          url: '',
           authorLogin: 'example-maintainer',
           updatedAt: '',
           inProject: false,
@@ -1556,7 +1560,7 @@ describe('review regressions (safety, boundaries, and correctness)', () => {
       expect(roundTripped.plan.items[0]!.workItemId).toBe('wi-a1b2c3');
     }
 
-    // D6 & D7: recycled shipped Track labels with distinct IDs + active Track blocked by legacy shipped Track without ID
+    // D6, D7 & E1: recycled shipped Track labels with distinct IDs both project as CLOSED + active Track blocked by legacy shipped Track without ID
     const shippedRepo = freshDir('d6-d7-shipped');
     writeFileSync(
       join(shippedRepo, 'ROADMAP.md'),
@@ -1569,7 +1573,7 @@ describe('review regressions (safety, boundaries, and correctness)', () => {
         '',
         '#### Track 2A: Next',
         '_id: wi-222222_',
-        '_blocked-by: Track 1A_',
+        '_blocked-by: Track 1A, wi-111112_',
         '',
         '## Shipped',
         '',
@@ -1585,16 +1589,33 @@ describe('review regressions (safety, boundaries, and correctness)', () => {
     );
     const shippedPlan = loadFilesPlan(shippedRepo);
     expect(shippedPlan.ok).toBe(true);
+    if (shippedPlan.ok) {
+      const closedIds = shippedPlan.plan.items.filter((i) => i.state === 'CLOSED').map((i) => i.workItemId);
+      expect(closedIds).toContain('wi-111111');
+      expect(closedIds).toContain('wi-111112');
+    }
 
-    // D8: refuse existing group- or world-writable staging directory
+    // E1: active Track colliding with a later shipped Track sharing the same label is rejected
+    const activeCollidingRepo = freshDir('e1-active-shipped-collision');
+    writeFileSync(
+      join(activeCollidingRepo, 'ROADMAP.md'),
+      '# Roadmap\n\n## Current Plan\n\n### Group 1: Active\n\n#### Track 1A: Active\n_id: wi-aaaaaa_\n\n## Shipped\n\n#### Track 1A: Shipped ✓ Shipped\n_id: wi-bbbbbb_\n',
+    );
+    expect(loadFilesPlan(activeCollidingRepo)).toMatchObject({ ok: false, code: 'duplicate_track_heading' });
+
+    // D8 & E2: refuse existing group- or world-writable staging directory
     const sharedDir = freshDir('d8-shared-staging');
     chmodSync(sharedDir, 0o777);
-    expect(() => writeStagingFiles(sharedDir, futureSnap, '# Roadmap\n')).toThrow(/group- or world-writable/);
+    expect(() => writeStagingFiles(sharedDir, futureSnap)).toThrow(/group- or world-writable/);
     chmodSync(sharedDir, 0o700);
 
-    // D9: Group rename preserves unrelated non-roadmap option positions (e.g. Triage before Group 1)
+    // D9 & E3: Group rename preserves unrelated option positions AND new Groups interleave in ROADMAP.md order
     const filesPlanForRename: FilesPlan = {
-      groups: [{ groupNum: '1', label: 'Group 1: Renamed' }],
+      groups: [
+        { groupNum: '1', label: 'Group 1: Renamed' },
+        { groupNum: '2', label: 'Group 2: Inserted' },
+        { groupNum: '3', label: 'Group 3: Tail' },
+      ],
       items: [],
     };
     const renameSnap: RemotePlanSnapshot = {
@@ -1602,6 +1623,7 @@ describe('review regressions (safety, boundaries, and correctness)', () => {
       groupOptions: [
         { id: 'opt_triage', name: 'Triage' },
         { id: 'opt_g1', name: 'Group 1: Old' },
+        { id: 'opt_g3', name: 'Group 3: Tail' },
       ],
       members: [],
     };
@@ -1611,6 +1633,8 @@ describe('review regressions (safety, boundaries, and correctness)', () => {
     expect(renameDiff.operations.groupFieldOptions.options.map((o) => o.name)).toEqual([
       'Triage',
       'Group 1: Renamed',
+      'Group 2: Inserted',
+      'Group 3: Tail',
     ]);
   });
 });
