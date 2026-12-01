@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.141.1] - 2026-12-01
+
+### Upgrade notes
+
+- No action is required. Commands and documented behavior are unchanged.
+
 ## [0.141.0] - 2026-11-30
 
 ### Changed

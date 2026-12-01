@@ -1,0 +1,201 @@
+## VOCAB_LINT
+STATUS: pass
+FINDINGS:
+- (none)
+
+## STRUCTURE
+STATUS: pass
+FINDINGS:
+- (none)
+
+## STATE_SECTIONS
+STATUS: pass
+FINDINGS:
+- (none)
+GRAMMAR: v2
+SECTIONS_PRESENT: In Progress, Current Plan, Future, Shipped
+
+## PHASES
+STATUS: skip
+PHASES:
+- (none declared)
+
+## PHASE_INVARIANTS
+STATUS: skip
+FINDINGS:
+- (none declared)
+
+## VERSION_TAG_STALENESS
+STATUS: pass
+FINDINGS:
+- (none)
+
+## VERSION
+CURRENT: 0.141.0
+SOURCE: VERSION
+LATEST_TAG: (none)
+PROGRESS_LATEST: 0.141.0
+CHANGELOG_LATEST: 0.141.0
+RECOMMEND: none
+STATUS: warn
+FINDINGS:
+- No local git tags found — consider tagging releases (git tag v0.141.0)
+
+
+## TAXONOMY
+STATUS: pass
+FINDINGS:
+- (none)
+
+## DOC_LOCATION
+STATUS: pass
+FINDINGS:
+- (none)
+
+## DOC_TYPE_MISMATCH
+STATUS: pass
+FINDINGS:
+- (none)
+
+## ARCHIVE_CANDIDATES
+STATUS: pass
+FINDINGS:
+- (none)
+
+## DEPENDENCIES
+STATUS: pass
+FINDINGS:
+- (none)
+
+## GROUP_DEPS
+STATUS: pass
+FINDINGS:
+- All Group-level dependencies valid (3 groups)
+ADJACENCY:
+- Group 114 ← {}
+- Group 115 ← {114}
+- Group 116 ← {115}
+
+## TASK_LIST
+STATUS: info
+TASK: group=114|track=114B|title=Move path search into a helper|effort=L|files=|complete=0
+TASK: group=115|track=115A|title=Add the golden harness|effort=S|files=|complete=0
+TASK: group=115|track=115A|title=Register selection|effort=S|files=|complete=0
+TASK: group=116|track=116A|title=Map plan membership|effort=M|files=|complete=0
+TOTAL_TASKS: 4
+TOTAL_CURRENT: 4
+TOTAL_FUTURE: 0
+
+## STRUCTURAL_FITNESS
+STATUS: info
+GROUP_COUNT: 3
+TRACK_COUNT: 3
+TASK_COUNT: 4
+GROUP_SIZES: 114=1,115=2,116=1
+TRACK_SIZES: 114B=1,115A=2,116A=1
+IMBALANCE_RATIO: 2.00
+
+## IN_FLIGHT_GROUPS
+STATUS: info
+IN_FLIGHT: 114
+COMPLETE: 
+PRIMARY: 114
+
+## ORIGIN_STATS
+STATUS: info
+TOTAL_OPEN_ORIGIN: 0
+BY_GROUP: 
+
+## SIZE
+STATUS: pass
+FINDINGS:
+- (none)
+MAX_TASKS_PER_TRACK: 5
+MAX_SESSION_WEIGHT: 4
+MAX_LOC_PER_TRACK: 300
+MAX_FILES_PER_TRACK: 8
+
+## COLLISIONS
+STATUS: pass
+FINDINGS:
+- (none)
+MAX_TRACKS_PER_GROUP: 6
+SHARED_INFRA_STATUS: missing
+
+## PACKING
+STATUS: pass
+FINDINGS:
+- (none)
+BINS: 3
+TRACK_EDGES:
+- 114B ← {}
+- 115A ← {114B prerequisite}
+- 116A ← {115A same-code}
+
+## PARALLELISM_BUDGET
+IN_FLIGHT_TRACKS: 1
+CAP: 6
+PER_GROUP: 114=1
+COMPLETE_TRACKS: 113A 113C
+STATUS: pass
+FINDINGS:
+- (none)
+
+## FUTURE
+STATUS: pass
+FINDINGS:
+- (none)
+FUTURE_BULLET_COUNT: 1
+FUTURE_SOURCE: file
+
+## STYLE_LINT
+STATUS: pass
+FINDINGS:
+- (none)
+
+## DOC_INVENTORY
+STATUS: info
+FILES:
+- CHANGELOG.md: 0 TODO patterns (root doc)
+- CLAUDE.md: 0 TODO patterns (root doc)
+- docs/PROGRESS.md: 0 TODO patterns (project doc)
+- docs/ROADMAP.md: 4 TODO patterns (project doc)
+- docs/TODOS.md: 1 TODO patterns (project doc)
+- docs/roadmap-future.md: 0 TODO patterns (unknown)
+- docs/roadmap-shipped.md: 0 TODO patterns (unknown)
+- docs/todos/wi-5cb332.md: 1 TODO patterns (intake doc)
+
+TOTAL_FILES: 8
+
+## SCATTERED_TODOS
+STATUS: pass
+FINDINGS:
+- (none)
+TOTAL_SCATTERED: 0
+
+## UNPROCESSED
+ITEMS: 1
+INTAKE_FILES: 1
+LEGACY_BULLETS: 0
+COMPACT_BULLETS: 0
+STATUS: found
+FINDINGS:
+- 1 unprocessed items awaiting triage (1 in docs/todos/)
+
+## TODO_FORMAT
+HEADINGS: 1
+LEGACY_BULLETS: 0
+COMPACT_BULLETS: 0
+INTAKE_FILES: 1
+STATUS: pass
+FINDINGS:
+- (none)
+
+## WORK_ITEM_IDS
+STATUS: pass
+FINDINGS:
+- (none)
+
+## MODE
+DETECTED: triage
+REASON: Valid Groups > Tracks structure found (3 groups)

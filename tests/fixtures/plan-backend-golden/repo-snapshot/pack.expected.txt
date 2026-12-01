@@ -1,0 +1,16 @@
+BINS:
+- bin 1 layer=0 ← {} : 114B
+- bin 2 layer=1 ← {114B} : 115A
+- bin 3 layer=2 ← {115A} : 116A
+CRITICAL_PATH: 3 waves through 114B → 115A → 116A
+TRACK_EDGES (a Track may start once every Track it lists has landed):
+- 114B ← {}
+- 115A ← {114B prerequisite}
+- 116A ← {115A same-code}
+SAME_CODE_TO_WRITE (write each on the later Track's _blocked-by: line, name the shared file in its card, then re-pack):
+- (none)
+DEPENDS (write on the later Group after you name the bins):
+- bin 2: `_Depends on: Group <bin 1>_`
+- bin 3: `_Depends on: Group <bin 2>_`
+FOLDER_ONLY (collide only through a folder entry; name files where the code shows them, then re-pack):
+- (none)
