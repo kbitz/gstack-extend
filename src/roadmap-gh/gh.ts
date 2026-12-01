@@ -316,34 +316,56 @@ export function parseRepoSlug(slug: string): RepoRef | null {
 /** Redact any embedded URL/SCP userinfo credentials, query parameters, and fragments before diagnostic output. */
 function redactRemoteUrl(remoteUrl: string): string {
   const trimmed = remoteUrl.trim();
-  const schemeMatch = /^([a-z][a-z0-9+.-]*:\/\/)([\s\S]*)$/i.exec(trimmed);
+  const schemeMatch = /^((?:[a-z0-9+.-]+::)?[a-z][a-z0-9+.-]*:\/\/)([\s\S]*)$/i.exec(trimmed);
   if (schemeMatch) {
     const [, scheme, rest] = schemeMatch;
     const slashIdx = rest!.indexOf('/');
+    const queryIdx = rest!.search(/[?#]/);
+    // If '?' or '#' occurs before '/' (or with no '/'), drop everything from '?'/'#' onward
+    // unless '@' appears after '?'/'#' before '/' (unencoded '?'/'#' in userinfo), in which case
+    // redact the entire authority without re-attaching query suffixes.
+    if (queryIdx !== -1 && (slashIdx === -1 || queryIdx < slashIdx)) {
+      const beforeSlash = slashIdx === -1 ? rest! : rest!.slice(0, slashIdx);
+      const afterSlash = slashIdx === -1 ? '' : rest!.slice(slashIdx);
+      const atIdx = beforeSlash.lastIndexOf('@');
+      if (atIdx !== -1) {
+        // '@' before '/' alongside '?'/'#': redact entire authority, keep clean path only if '@' was after query?
+        // Conservative: drop query tail completely when queryIdx < atIdx or no path.
+        if (atIdx > queryIdx) {
+          return `${scheme}<redacted>${afterSlash.replace(/[?#][\s\S]*$/, '')}`;
+        }
+        return `${scheme}<redacted>@${beforeSlash.slice(atIdx + 1, queryIdx)}`;
+      }
+      return `${scheme}${rest!.slice(0, queryIdx)}`;
+    }
     const authority = slashIdx === -1 ? rest! : rest!.slice(0, slashIdx);
     const cleanTail = (slashIdx === -1 ? '' : rest!.slice(slashIdx)).replace(/[?#][\s\S]*$/, '');
     const atIdx = authority.lastIndexOf('@');
     if (atIdx !== -1) {
-      if (/[?#]/.test(authority)) {
-        // Ambiguous '?' or '#' alongside '@' in authority (could be password char or query token):
-        // redact the entire authority so neither credential prefix nor query tail leaks.
-        return `${scheme}<redacted>${cleanTail}`;
-      }
       return `${scheme}<redacted>@${authority.slice(atIdx + 1)}${cleanTail}`;
     }
-    return `${scheme}${authority.replace(/[?#][\s\S]*$/, '')}${cleanTail}`;
+    return `${scheme}${authority}${cleanTail}`;
   }
   const slashIdx = trimmed.indexOf('/');
+  const queryIdx = trimmed.search(/[?#]/);
+  if (queryIdx !== -1 && (slashIdx === -1 || queryIdx < slashIdx)) {
+    const beforeSlash = slashIdx === -1 ? trimmed : trimmed.slice(0, slashIdx);
+    const atIdx = beforeSlash.lastIndexOf('@');
+    if (atIdx !== -1) {
+      if (atIdx > queryIdx) {
+        return '<redacted>';
+      }
+      return `<redacted>@${beforeSlash.slice(atIdx + 1, queryIdx)}`;
+    }
+    return trimmed.slice(0, queryIdx);
+  }
   const prefix = slashIdx === -1 ? trimmed : trimmed.slice(0, slashIdx);
   const cleanTail = (slashIdx === -1 ? '' : trimmed.slice(slashIdx)).replace(/[?#][\s\S]*$/, '');
   const atIdx = prefix.lastIndexOf('@');
   if (atIdx !== -1) {
-    if (/[?#]/.test(prefix)) {
-      return `<redacted>${cleanTail}`;
-    }
     return `<redacted>@${prefix.slice(atIdx + 1)}${cleanTail}`;
   }
-  return trimmed.replace(/[?#][\s\S]*$/, '');
+  return `${prefix}${cleanTail}`;
 }
 
 /** Detect the GitHub `owner/repo` from `git -C <repoRoot> remote get-url origin`. */

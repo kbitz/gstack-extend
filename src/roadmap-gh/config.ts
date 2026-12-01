@@ -129,7 +129,8 @@ function extractHtmlCommentsPreservingLines(
   // real `<!-- ... -->` comment spans and replacing all other non-newline chars with spaces.
   const out: string[] = [];
   const maskToSpaces = (s: string): string => s.replace(/[^\n]/g, ' ');
-  const lowerRaw = raw.toLowerCase();
+  // ASCII-only lowercasing preserves 1:1 UTF-16 code unit indices (avoids U+0130 'İ' length shift).
+  const lowerRaw = raw.replace(/[A-Z]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 32));
   let i = 0;
   const n = raw.length;
 
@@ -200,9 +201,10 @@ function extractHtmlCommentsPreservingLines(
           j += 1;
         }
         if (closed) {
+          const isSelfClosing = /\/\s*>$/.test(raw.slice(i, j));
           out.push(maskToSpaces(raw.slice(i, j)));
           i = j;
-          if (!isClosing && RAW_TEXT_HTML_TAGS.has(tagName)) {
+          if (!isClosing && !isSelfClosing && RAW_TEXT_HTML_TAGS.has(tagName)) {
             state.openRawTextTag = tagName;
           }
         } else {
@@ -230,7 +232,11 @@ export function collectMarkdownHtmlTokens(content: string): ActiveHtmlToken[] {
   const tokens = markdownLexer.lexer(normalized);
   const results: ActiveHtmlToken[] = [];
 
-  const walk = (list: Token[], startLine: number, htmlState: { openRawTextTag: string | null }): void => {
+  const walk = (
+    list: Token[],
+    startLine: number,
+    inlineHtmlState: { openRawTextTag: string | null } | null,
+  ): void => {
     let line = startLine;
     for (const token of list) {
       if (token.type === 'code') {
@@ -241,14 +247,15 @@ export function collectMarkdownHtmlTokens(content: string): ActiveHtmlToken[] {
       } else if (token.type === 'blockquote' || token.type === 'codespan' || token.type === 'space') {
         // Skip quoted examples and inline code spans.
       } else if (token.type === 'html') {
-        const commentOnly = extractHtmlCommentsPreservingLines(token.raw, htmlState);
+        const state = inlineHtmlState ?? { openRawTextTag: null };
+        const commentOnly = extractHtmlCommentsPreservingLines(token.raw, state);
         if (commentOnly.includes('<!--')) {
           results.push({ line: line + 1, text: commentOnly, indentedCode: false });
         }
       } else if (token.type === 'list') {
         let itemLine = line;
         for (const item of (token as Tokens.List).items) {
-          walk(item.tokens, itemLine, htmlState);
+          walk(item.tokens, itemLine, null);
           itemLine = advanceLine(itemLine, item.raw);
         }
       } else if (token.type === 'table') {
@@ -263,13 +270,14 @@ export function collectMarkdownHtmlTokens(content: string): ActiveHtmlToken[] {
           }
         }
       } else if ('tokens' in token && Array.isArray((token as { tokens?: Token[] }).tokens)) {
-        walk((token as { tokens: Token[] }).tokens, line, htmlState);
+        const childState = inlineHtmlState ?? { openRawTextTag: null };
+        walk((token as { tokens: Token[] }).tokens, line, childState);
       }
       line = advanceLine(line, token.raw);
     }
   };
 
-  walk(tokens, 0, { openRawTextTag: null });
+  walk(tokens, 0, null);
   return results;
 }
 

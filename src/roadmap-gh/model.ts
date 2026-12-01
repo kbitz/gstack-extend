@@ -521,7 +521,7 @@ function projectFilesPlan(
         inShippedSection = /^Shipped\b/i.test(text);
         continue;
       }
-      if (heading.depth === 4) {
+      if (heading.depth >= 3 && heading.depth <= 5) {
         const m = /^Track\s+([0-9]+[A-Z](?:\.[0-9]+)?)\b/i.exec(text);
         if (!m) continue;
         const label = m[1]!.toUpperCase();
@@ -822,7 +822,7 @@ function sanitizeHeadingText(raw: string): string {
 
 function sanitizeOpenTrackTitle(raw: string): string {
   return sanitizeHeadingText(raw)
-    .replace(/✓\s*(Complete|Shipped)(?:\s*\([^)]*\))?/gi, '$1')
+    .replace(/(?:✓\s*)+(Complete|Shipped)(?:\s*\([^)]*\))?/gi, '$1')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -1009,7 +1009,7 @@ export function writeStagingFiles(
   snapshot: RemotePlanSnapshot,
   options?: { verifyContainment?: () => void },
 ): WriteStagingResult {
-  stagingDir = stagingDir.replace(/[/\\]+$/, '') || stagingDir;
+  stagingDir = stagingDir.replace(process.platform === 'win32' ? /[/\\]+$/ : /\/+$/, '') || stagingDir;
   // Render both payloads completely before touching the filesystem.
   const snapshotContent = `${JSON.stringify(snapshot, null, 2)}\n`;
   const roadmapContent = renderStagedRoadmap(snapshot);

@@ -1521,10 +1521,12 @@ describe('review regressions (safety, boundaries, and correctness)', () => {
     // Tag-like text inside a comment does not get stripped to turn invalid value valid
     expect(readPlanBackend('<!-- roadmap:plan_backend=github<example> -->\n').ok).toBe(false);
 
-    // G1 & H1: query/fragment containing '@' and unencoded '?'/'#' in userinfo are redacted without leaking
+    // G1, H1 & J1: query/fragment containing '@' or '/', unencoded '?'/'#' in userinfo, and remote-helper URLs are redacted
     for (const leaky of [
       'https://git.example.test?token=a\x40secret_tail\n',
+      'https://git.example.test?token=abc/secret_tail\n',
       'https://user:s3cr3t#1\x40git.example.test/org/repo.git\n',
+      'gcrypt::https://user:s3cr3t\x40git.example.test/org/repo.git\n',
       'user:s3cr3t?1\x40git.example.test:org/repo.git\n',
       'user:s3cr3t\x40git.example.test/org/repo.git\n',
     ]) {
@@ -1536,7 +1538,8 @@ describe('review regressions (safety, boundaries, and correctness)', () => {
       }
     }
 
-    // H2: prose apostrophe after unclosed <word and nested emphasis inside inline <textarea>
+    // H2 & J2: prose apostrophe after unclosed <word, nested emphasis inside inline <textarea>,
+    // unclosed <textarea> in an earlier paragraph does not swallow later blocks, and Unicode 'İ' preserves offsets
     expect(
       extractWorkItemMarker(
         "<details><summary>Notes</summary>\nx <n and don't overflow\n<!-- roadmap-gh:id=wi-a1b2c3 -->\n</details>",
@@ -1547,6 +1550,18 @@ describe('review regressions (safety, boundaries, and correctness)', () => {
       backend: 'files',
       explicit: false,
       line: null,
+    });
+    expect(readPlanBackend('Fix <textarea> resize bug.\n\n<!-- roadmap:plan_backend=mirror -->\n')).toEqual({
+      ok: true,
+      backend: 'mirror',
+      explicit: true,
+      line: 3,
+    });
+    expect(readPlanBackend('<textarea>İ</textarea>\n\n<!-- roadmap:plan_backend=github -->\n')).toEqual({
+      ok: true,
+      backend: 'github',
+      explicit: true,
+      line: 3,
     });
 
     // H3: shipped Track preceding active Track with same label is rejected
