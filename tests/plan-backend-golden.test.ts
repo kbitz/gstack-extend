@@ -23,7 +23,7 @@ const IDENTIFIER_PATTERNS = {
   login: /(?<![\w@])@[a-z\d][a-z\d_-]*/i,
   UUID: /\b[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\b/i,
   'store or external item ID': /\b(?:store(?:[-_\s]+message)?|work[-_\s]+item)\s*(?:ID\s*)?[:=#]?\s*`?[\da-f]{8}\b/i,
-  token: /\b(?:gh[pousr]_\w+|github_pat_\w+|eyJ[\w-]+|sk-[\w-]+)/,
+  'token prefix': /\b(?:gh[pousr]_\w+|github_pat_\w+|eyJ[\w-]+|sk-[\w-]+)/,
 };
 
 // Names and project-specific prose still require manual review when adding fixtures.
@@ -196,7 +196,7 @@ describe('planning fixture identifier guard', () => {
     ['store or external item ID', 'work_item: a1b2c3d4'],
     ['store or external item ID', 'work-item ID a1b2c3d4'],
     ...['ghp_', 'gho_', 'ghu_', 'ghs_', 'ghr_', 'github_pat_', 'eyJ', 'sk-'].map((prefix) => [
-      'token',
+      'token prefix',
       `${prefix}sample`,
     ]),
   ])('flags %s in %s', (kind, text) => {
