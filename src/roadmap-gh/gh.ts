@@ -315,10 +315,35 @@ export function parseRepoSlug(slug: string): RepoRef | null {
 
 /** Redact any embedded URL/SCP userinfo credentials, query parameters, and fragments before diagnostic output. */
 function redactRemoteUrl(remoteUrl: string): string {
-  return remoteUrl
-    .replace(/[?#][\s\S]*$/, '')
-    .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\r\n/]+\x40/gi, '$1<redacted>@')
-    .replace(/^([^\r\n/]+)\x40([^/\s:@]+:|\[[^/\s\]@]+\]:)/, '<redacted>@$2');
+  const trimmed = remoteUrl.trim();
+  const schemeMatch = /^([a-z][a-z0-9+.-]*:\/\/)([\s\S]*)$/i.exec(trimmed);
+  if (schemeMatch) {
+    const [, scheme, rest] = schemeMatch;
+    const slashIdx = rest!.indexOf('/');
+    const authority = slashIdx === -1 ? rest! : rest!.slice(0, slashIdx);
+    const cleanTail = (slashIdx === -1 ? '' : rest!.slice(slashIdx)).replace(/[?#][\s\S]*$/, '');
+    const atIdx = authority.lastIndexOf('@');
+    if (atIdx !== -1) {
+      if (/[?#]/.test(authority)) {
+        // Ambiguous '?' or '#' alongside '@' in authority (could be password char or query token):
+        // redact the entire authority so neither credential prefix nor query tail leaks.
+        return `${scheme}<redacted>${cleanTail}`;
+      }
+      return `${scheme}<redacted>@${authority.slice(atIdx + 1)}${cleanTail}`;
+    }
+    return `${scheme}${authority.replace(/[?#][\s\S]*$/, '')}${cleanTail}`;
+  }
+  const slashIdx = trimmed.indexOf('/');
+  const prefix = slashIdx === -1 ? trimmed : trimmed.slice(0, slashIdx);
+  const cleanTail = (slashIdx === -1 ? '' : trimmed.slice(slashIdx)).replace(/[?#][\s\S]*$/, '');
+  const atIdx = prefix.lastIndexOf('@');
+  if (atIdx !== -1) {
+    if (/[?#]/.test(prefix)) {
+      return `<redacted>${cleanTail}`;
+    }
+    return `<redacted>@${prefix.slice(atIdx + 1)}${cleanTail}`;
+  }
+  return trimmed.replace(/[?#][\s\S]*$/, '');
 }
 
 /** Detect the GitHub `owner/repo` from `git -C <repoRoot> remote get-url origin`. */

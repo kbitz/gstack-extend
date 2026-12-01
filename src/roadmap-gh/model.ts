@@ -14,6 +14,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { Marked, type Tokens } from 'marked';
 import { findDoc } from '../audit/lib/planning-docs.ts';
 import { extractInlineBulletId, futureBulletParts, isValidWorkItemId } from '../audit/lib/work-item-id.ts';
 import {
@@ -507,24 +508,35 @@ function projectFilesPlan(
       };
     }
   }
-  const roadmapLines = roadmapRaw ? roadmapRaw.split('\n') : [];
-  const shippedHeadingIdx = roadmapLines.findIndex((l) => /^##\s+Shipped\b/i.test(l.trim()));
-  const shippedHeadingLine = shippedHeadingIdx >= 0 ? shippedHeadingIdx + 1 : -1;
-  const isMainTrackActive = (t: { line?: number; state: string }): boolean => {
-    if (t.state !== 'shipped') return true;
-    if (shippedHeadingLine > 0 && t.line !== undefined && t.line > 0 && t.line < shippedHeadingLine) {
-      const headingLine = roadmapLines[t.line - 1] ?? '';
-      if (!/✓\s*(?:Complete|Shipped)\b/i.test(headingLine)) return true;
-    }
-    return false;
-  };
-  const activeTrackLabels = new Set(
-    mainTracks.filter(isMainTrackActive).map((t) => t.id.toUpperCase()),
-  );
+  const activeTrackLabels = new Set<string>();
   const shippedTrackLabels = new Set<string>();
-  for (const t of mainTracks) {
-    if (!isMainTrackActive(t)) {
-      shippedTrackLabels.add(t.id.toUpperCase());
+  if (roadmapRaw) {
+    const lexer = new Marked({ gfm: true });
+    let inShippedSection = false;
+    for (const token of lexer.lexer(roadmapRaw)) {
+      if (token.type !== 'heading') continue;
+      const heading = token as Tokens.Heading;
+      const text = heading.text.trim();
+      if (heading.depth === 2) {
+        inShippedSection = /^Shipped\b/i.test(text);
+        continue;
+      }
+      if (heading.depth === 4) {
+        const m = /^Track\s+([0-9]+[A-Z](?:\.[0-9]+)?)\b/i.exec(text);
+        if (!m) continue;
+        const label = m[1]!.toUpperCase();
+        const isShipped = inShippedSection || /\s*✓\s*(?:Complete|Shipped)(?:\s*\([^)]*\))?\s*$/i.test(text);
+        if (isShipped) {
+          shippedTrackLabels.add(label);
+        } else {
+          activeTrackLabels.add(label);
+        }
+      }
+    }
+  } else {
+    for (const t of mainTracks) {
+      if (t.state !== 'shipped') activeTrackLabels.add(t.id.toUpperCase());
+      else shippedTrackLabels.add(t.id.toUpperCase());
     }
   }
   for (const t of archiveTracks) {
@@ -809,14 +821,10 @@ function sanitizeHeadingText(raw: string): string {
 }
 
 function sanitizeOpenTrackTitle(raw: string): string {
-  let clean = sanitizeHeadingText(raw);
-  // Strip repeated trailing completion suffixes recognized by parseRoadmap
-  // (e.g. `✓ Shipped`, `✓ Complete`, `✓ Shipped (v2)`) so open issues never parse as shipped.
-  const suffixRe = /\s*✓\s*(Complete|Shipped)(?:\s*\([^)]*\))?\s*$/i;
-  while (suffixRe.test(clean)) {
-    clean = clean.replace(suffixRe, ' $1').trim();
-  }
-  return clean;
+  return sanitizeHeadingText(raw)
+    .replace(/✓\s*(Complete|Shipped)(?:\s*\([^)]*\))?/gi, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function sanitizeFutureBulletTitle(raw: string): string {
@@ -1001,6 +1009,7 @@ export function writeStagingFiles(
   snapshot: RemotePlanSnapshot,
   options?: { verifyContainment?: () => void },
 ): WriteStagingResult {
+  stagingDir = stagingDir.replace(/[/\\]+$/, '') || stagingDir;
   // Render both payloads completely before touching the filesystem.
   const snapshotContent = `${JSON.stringify(snapshot, null, 2)}\n`;
   const roadmapContent = renderStagedRoadmap(snapshot);

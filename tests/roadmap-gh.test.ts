@@ -1521,17 +1521,41 @@ describe('review regressions (safety, boundaries, and correctness)', () => {
     // Tag-like text inside a comment does not get stripped to turn invalid value valid
     expect(readPlanBackend('<!-- roadmap:plan_backend=github<example> -->\n').ok).toBe(false);
 
-    // G1: query/fragment containing '@' is stripped before userinfo redaction
-    const queryLeakDet = detectRepoFromGit('/tmp', () => ({
-      ok: true,
-      exitCode: 0,
-      stdout: 'https://git.example.test?token=a\x40secret_tail\n',
-      stderr: '',
-    }));
-    expect(queryLeakDet.ok).toBe(false);
-    if (!queryLeakDet.ok) {
-      expect(queryLeakDet.detail).not.toContain('secret_tail');
+    // G1 & H1: query/fragment containing '@' and unencoded '?'/'#' in userinfo are redacted without leaking
+    for (const leaky of [
+      'https://git.example.test?token=a\x40secret_tail\n',
+      'https://user:s3cr3t#1\x40git.example.test/org/repo.git\n',
+      'user:s3cr3t?1\x40git.example.test:org/repo.git\n',
+      'user:s3cr3t\x40git.example.test/org/repo.git\n',
+    ]) {
+      const det = detectRepoFromGit('/tmp', () => ({ ok: true, exitCode: 0, stdout: leaky, stderr: '' }));
+      expect(det.ok).toBe(false);
+      if (!det.ok) {
+        expect(det.detail).not.toContain('secret_tail');
+        expect(det.detail).not.toContain('s3cr3t');
+      }
     }
+
+    // H2: prose apostrophe after unclosed <word and nested emphasis inside inline <textarea>
+    expect(
+      extractWorkItemMarker(
+        "<details><summary>Notes</summary>\nx <n and don't overflow\n<!-- roadmap-gh:id=wi-a1b2c3 -->\n</details>",
+      ).id,
+    ).toBe('wi-a1b2c3');
+    expect(readPlanBackend('Note: <textarea>**<!-- roadmap:plan_backend=github -->**</textarea>\n')).toEqual({
+      ok: true,
+      backend: 'files',
+      explicit: false,
+      line: null,
+    });
+
+    // H3: shipped Track preceding active Track with same label is rejected
+    const shippedBeforeActiveRepo = freshDir('h3-shipped-before-active');
+    writeFileSync(
+      join(shippedBeforeActiveRepo, 'ROADMAP.md'),
+      '# Roadmap\n\n## Shipped\n\n#### Track 1A: Old ✓ Shipped\n_id: wi-111111_\n\n## Current Plan\n\n### Group 1: Active\n\n#### Track 1A: New\n_id: wi-222222_\n',
+    );
+    expect(loadFilesPlan(shippedBeforeActiveRepo)).toMatchObject({ ok: false, code: 'duplicate_track_heading' });
 
     // D3 & E2: Future bullet title containing _id: wi-..._ or malformed ID: wi-zzzz round-trips cleanly
     const futureSnap: RemotePlanSnapshot = {

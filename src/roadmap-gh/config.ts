@@ -175,27 +175,40 @@ function extractHtmlCommentsPreservingLines(
         const tagName = tagMatch[2]!.toLowerCase();
         let j = i + tagMatch[0].length;
         let quote: string | null = null;
+        let expectAttrValue = false;
         let closed = false;
         while (j < n) {
           const ch = raw[j]!;
           if (quote !== null) {
             if (ch === quote) quote = null;
-          } else if (ch === '"' || ch === "'") {
+          } else if (ch === '=') {
+            expectAttrValue = true;
+          } else if (expectAttrValue && (ch === '"' || ch === "'")) {
             quote = ch;
+            expectAttrValue = false;
+          } else if (expectAttrValue && (ch === ' ' || ch === '\t' || ch === '\n')) {
+            // whitespace between '=' and quoted value
           } else if (ch === '>') {
             j += 1;
             closed = true;
             break;
           } else if (ch === '<') {
             break;
+          } else {
+            expectAttrValue = false;
           }
           j += 1;
         }
-        out.push(maskToSpaces(raw.slice(i, j)));
-        i = j;
-
-        if (closed && !isClosing && RAW_TEXT_HTML_TAGS.has(tagName)) {
-          state.openRawTextTag = tagName;
+        if (closed) {
+          out.push(maskToSpaces(raw.slice(i, j)));
+          i = j;
+          if (!isClosing && RAW_TEXT_HTML_TAGS.has(tagName)) {
+            state.openRawTextTag = tagName;
+          }
+        } else {
+          // Unclosed '<word' (e.g. prose 'x <n'): mask only '<' so following comments stay intact.
+          out.push(' ');
+          i += 1;
         }
         continue;
       }
@@ -217,9 +230,8 @@ export function collectMarkdownHtmlTokens(content: string): ActiveHtmlToken[] {
   const tokens = markdownLexer.lexer(normalized);
   const results: ActiveHtmlToken[] = [];
 
-  const walk = (list: Token[], startLine: number): void => {
+  const walk = (list: Token[], startLine: number, htmlState: { openRawTextTag: string | null }): void => {
     let line = startLine;
-    const htmlState: { openRawTextTag: string | null } = { openRawTextTag: null };
     for (const token of list) {
       if (token.type === 'code') {
         const codeToken = token as Tokens.Code;
@@ -236,28 +248,28 @@ export function collectMarkdownHtmlTokens(content: string): ActiveHtmlToken[] {
       } else if (token.type === 'list') {
         let itemLine = line;
         for (const item of (token as Tokens.List).items) {
-          walk(item.tokens, itemLine);
+          walk(item.tokens, itemLine, htmlState);
           itemLine = advanceLine(itemLine, item.raw);
         }
       } else if (token.type === 'table') {
         const tableToken = token as Tokens.Table;
         for (const cell of tableToken.header) {
-          if (Array.isArray(cell.tokens)) walk(cell.tokens, line);
+          if (Array.isArray(cell.tokens)) walk(cell.tokens, line, { openRawTextTag: null });
         }
         for (let rowIdx = 0; rowIdx < tableToken.rows.length; rowIdx++) {
           const row = tableToken.rows[rowIdx]!;
           for (const cell of row) {
-            if (Array.isArray(cell.tokens)) walk(cell.tokens, line + 2 + rowIdx);
+            if (Array.isArray(cell.tokens)) walk(cell.tokens, line + 2 + rowIdx, { openRawTextTag: null });
           }
         }
       } else if ('tokens' in token && Array.isArray((token as { tokens?: Token[] }).tokens)) {
-        walk((token as { tokens: Token[] }).tokens, line);
+        walk((token as { tokens: Token[] }).tokens, line, htmlState);
       }
       line = advanceLine(line, token.raw);
     }
   };
 
-  walk(tokens, 0);
+  walk(tokens, 0, { openRawTextTag: null });
   return results;
 }
 
