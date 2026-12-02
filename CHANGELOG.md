@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.143.0] - 2026-12-02
+
+### Changed
+
+- `/implement` now checks qualifying regression tests against the base and reports the result on the optional `Regression base check:` line.
+
+### Upgrade notes
+
+- Tools that read the `/implement` handoff will see the new optional `Regression base check:` line, and a `did not reproduce` result now ends that stage as `done-with-concerns`.
+
 ## [0.142.3] - 2026-12-02
 
 ### Changed
