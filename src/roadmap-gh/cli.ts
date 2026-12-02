@@ -7,7 +7,7 @@
  *   2 — usage, config, auth, or GitHub API refusal (`ERROR <code>:` + `FIX:` on stderr)
  */
 
-import { resolve } from 'node:path';
+import { isAbsolute, resolve, sep } from 'node:path';
 import {
   DEFAULT_ID_MAP_REL,
   ID_MAP_SCHEMA,
@@ -464,7 +464,12 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
   };
 
   if (args.subcommand === 'pull') {
-    const rawExplicitStaging = args.stagingDir !== undefined ? resolve(cwd, args.stagingDir) : undefined;
+    const rawExplicitStaging =
+      args.stagingDir !== undefined
+        ? isAbsolute(args.stagingDir)
+          ? args.stagingDir
+          : `${cwd}${sep}${args.stagingDir}`
+        : undefined;
     const preStagingRes = resolveStagingDir(args.repoRoot, {
       stagingDir: rawExplicitStaging,
       env,

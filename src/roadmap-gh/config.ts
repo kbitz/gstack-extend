@@ -730,6 +730,18 @@ function isTrustedGitWorktreeRoot(
   }
 }
 
+function hasGitEntry(dir: string): boolean {
+  try {
+    lstatSync(join(dir, '.git'));
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+      return false;
+    }
+    return true;
+  }
+}
+
 function findTrustedGitWorktreeRoot(startDir: string): string | null {
   const currentUid = typeof process.getuid === 'function' ? process.getuid() : null;
   const currentGid = typeof process.getgid === 'function' ? process.getgid() : null;
@@ -743,11 +755,32 @@ function findTrustedGitWorktreeRoot(startDir: string): string | null {
         return null;
       }
     }
-    try {
-      if (existsSync(join(cursor, '.git'))) {
-        return cursor === startDir || isTrustedGitWorktreeRoot(cursor, currentUid, currentGid) ? cursor : null;
+    if (hasGitEntry(cursor)) {
+      return cursor === startDir || isTrustedGitWorktreeRoot(cursor, currentUid, currentGid) ? cursor : null;
+    }
+    const parent = dirname(cursor);
+    if (parent === cursor) return null;
+    cursor = parent;
+  }
+}
+
+/**
+ * Conservative enclosing worktree root for staging write-containment: recognizes any `.git`
+ * entry (including symlinks and shared-group `.git` directories) inside a non-world-writable
+ * directory, while ignoring `.git` planted in world-writable shared directories like `/tmp`.
+ */
+function findContainmentGitWorktreeRoot(startDir: string): string | null {
+  let cursor = startDir;
+  while (true) {
+    if (hasGitEntry(cursor)) {
+      try {
+        const dirStat = lstatSync(cursor);
+        if (dirStat.isDirectory() && !dirStat.isSymbolicLink() && (dirStat.mode & 0o002) === 0) {
+          return cursor;
+        }
+      } catch {
+        return null;
       }
-    } catch {
       return null;
     }
     const parent = dirname(cursor);
@@ -850,7 +883,7 @@ export function resolveStagingDir(
   } catch (error) {
     return failStaging(`Unable to resolve repository path "${repoRoot}": ${errMsg(error)}`, 'Verify repository path symlinks and permissions.');
   }
-  const gitRoot = findTrustedGitWorktreeRoot(canonicalRepo);
+  const gitRoot = findContainmentGitWorktreeRoot(canonicalRepo);
   const containmentRoot = gitRoot !== null && isInsideOrEqual(canonicalRepo, gitRoot) ? gitRoot : canonicalRepo;
 
   if (opts.stagingDir !== undefined) {

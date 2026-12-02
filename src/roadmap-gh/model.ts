@@ -1020,7 +1020,7 @@ function stripTrailingDotSegments(p: string): string {
   return s.length === 0 ? root : s;
 }
 
-export function assertNoReplaceableAncestor(stagingDir: string): void {
+export function assertNoReplaceableAncestor(stagingDir: string): string {
   const absRaw = stripTrailingDotSegments(
     isAbsolute(stagingDir) ? stagingDir : `${process.cwd()}/${stagingDir}`,
   );
@@ -1030,9 +1030,13 @@ export function assertNoReplaceableAncestor(stagingDir: string): void {
   // Split raw path without collapsing `..` lexically, so `symlink/..` is checked physically.
   let cur = parse(absRaw).root;
   const allSegs = absRaw.slice(cur.length).split(splitRe).filter((seg) => seg !== '' && seg !== '.');
-  if (allSegs.length === 0) return;
-  // Drop only the leaf segment; ancestors are all preceding segments.
-  const queue = allSegs.slice(0, -1);
+  if (allSegs.length === 0) return cur;
+
+  // Walk all ancestor segments. If the final segment is `..`, walk every segment so the
+  // physical target directory is resolved accurately rather than dropping `..`.
+  const endsWithParentRef = allSegs[allSegs.length - 1] === '..';
+  const leafSeg = endsWithParentRef ? null : allSegs[allSegs.length - 1]!;
+  const queue = endsWithParentRef ? [...allSegs] : allSegs.slice(0, -1);
 
   try {
     const rootStat = lstatSync(cur);
@@ -1072,6 +1076,7 @@ export function assertNoReplaceableAncestor(stagingDir: string): void {
             `Staging directory "${stagingDir}" traverses ".." after missing ancestor "${next}".`,
           );
         }
+        cur = join(next, ...queue.filter((s) => s !== '' && s !== '.'));
         break;
       }
       throw error;
@@ -1113,25 +1118,26 @@ export function assertNoReplaceableAncestor(stagingDir: string): void {
     checkAncestorDirSafety(stagingDir, next, st, currentUid);
     cur = next;
   }
+
+  return leafSeg === null ? cur : join(cur, leafSeg);
 }
 
-export function assertSafeStagingPath(stagingDir: string): void {
-  assertNoReplaceableAncestor(stagingDir);
-  const resolved = resolve(stagingDir);
+export function assertSafeStagingPath(stagingDir: string): string {
+  const physicalTarget = assertNoReplaceableAncestor(stagingDir);
   const currentUid = typeof process.getuid === 'function' ? process.getuid() : null;
   try {
-    const st = lstatSync(resolved);
+    const st = lstatSync(physicalTarget);
     if (st.isSymbolicLink() || !st.isDirectory()) {
-      throw new UnsafeStagingDirError(`Staging path "${resolved}" is not a regular directory.`);
+      throw new UnsafeStagingDirError(`Staging path "${physicalTarget}" is not a regular directory.`);
     }
     if (currentUid !== null && st.uid !== currentUid && st.uid !== 0) {
       throw new UnsafeStagingDirError(
-        `Staging directory "${resolved}" is owned by another user (uid ${st.uid}).`,
+        `Staging directory "${physicalTarget}" is owned by another user (uid ${st.uid}).`,
       );
     }
     if ((st.mode & 0o022) !== 0) {
       throw new UnsafeStagingDirError(
-        `Staging directory "${resolved}" is group- or world-writable; pass a private (0700) directory.`,
+        `Staging directory "${physicalTarget}" is group- or world-writable; pass a private (0700) directory.`,
       );
     }
   } catch (error) {
@@ -1140,16 +1146,37 @@ export function assertSafeStagingPath(stagingDir: string): void {
       throw error;
     }
   }
+  return physicalTarget;
 }
 
-function mkdirStagingPathSafely(stagingDir: string, currentUid: number | null): void {
+function mkdirStagingPathSafely(stagingDir: string, currentUid: number | null): boolean {
   const missing: string[] = [];
   let cursor = stagingDir;
   while (true) {
     try {
-      lstatSync(cursor);
+      const existingStat = lstatSync(cursor);
+      if (existingStat.isSymbolicLink() || !existingStat.isDirectory()) {
+        throw new UnsafeStagingDirError(`Staging path component "${cursor}" is not a regular directory.`);
+      }
+      if (currentUid !== null && existingStat.uid !== currentUid && existingStat.uid !== 0) {
+        throw new UnsafeStagingDirError(
+          `Staging path component "${cursor}" is owned by another user (uid ${existingStat.uid}).`,
+        );
+      }
+      if (cursor === stagingDir) {
+        if ((existingStat.mode & 0o022) !== 0) {
+          throw new UnsafeStagingDirError(
+            `Staging directory "${cursor}" is group- or world-writable; pass a private (0700) directory.`,
+          );
+        }
+      } else if ((existingStat.mode & 0o022) !== 0 && (existingStat.mode & 0o1000) === 0) {
+        throw new UnsafeStagingDirError(
+          `Staging directory "${stagingDir}" has group- or world-writable ancestor "${cursor}" without sticky bit.`,
+        );
+      }
       break;
     } catch (error) {
+      if (error instanceof UnsafeStagingDirError) throw error;
       if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
         throw error;
       }
@@ -1159,12 +1186,28 @@ function mkdirStagingPathSafely(stagingDir: string, currentUid: number | null): 
       cursor = parent;
     }
   }
+  let createdLeaf = false;
   for (let i = missing.length - 1; i >= 0; i--) {
     const seg = missing[i]!;
     try {
       mkdirSync(seg, { mode: 0o700 });
-      chmodSync(seg, 0o700);
+      const createdStat = lstatSync(seg);
+      if (createdStat.isSymbolicLink() || !createdStat.isDirectory()) {
+        throw new UnsafeStagingDirError(`Staging path component "${seg}" is not a regular directory.`);
+      }
+      if (currentUid !== null && createdStat.uid !== currentUid && createdStat.uid !== 0) {
+        throw new UnsafeStagingDirError(
+          `Staging path component "${seg}" is owned by another user (uid ${createdStat.uid}).`,
+        );
+      }
+      if ((createdStat.mode & 0o777) !== 0o700) {
+        chmodSync(seg, 0o700);
+      }
+      if (seg === stagingDir) {
+        createdLeaf = true;
+      }
     } catch (error) {
+      if (error instanceof UnsafeStagingDirError) throw error;
       if ((error as NodeJS.ErrnoException | null)?.code !== 'EEXIST') {
         throw error;
       }
@@ -1184,6 +1227,7 @@ function mkdirStagingPathSafely(stagingDir: string, currentUid: number | null): 
       }
     }
   }
+  return createdLeaf;
 }
 
 /**
@@ -1212,10 +1256,7 @@ export function writeStagingFiles(
   if (options?.rawStagingPath !== undefined) {
     assertSafeStagingPath(options.rawStagingPath);
   }
-  assertSafeStagingPath(rawInputStagingDir);
-  if (rawInputStagingDir !== stagingDir) {
-    assertSafeStagingPath(stagingDir);
-  }
+  stagingDir = assertSafeStagingPath(rawInputStagingDir);
   let existedBefore = false;
   try {
     const pre = lstatSync(stagingDir);
@@ -1230,8 +1271,9 @@ export function writeStagingFiles(
   }
 
   const currentUid = typeof process.getuid === 'function' ? process.getuid() : null;
+  let createdLeaf = false;
   if (!existedBefore) {
-    mkdirStagingPathSafely(stagingDir, currentUid);
+    createdLeaf = mkdirStagingPathSafely(stagingDir, currentUid);
   }
   if (options?.verifyContainment) {
     options.verifyContainment();
@@ -1239,10 +1281,7 @@ export function writeStagingFiles(
   if (options?.rawStagingPath !== undefined) {
     assertNoReplaceableAncestor(options.rawStagingPath);
   }
-  assertNoReplaceableAncestor(rawInputStagingDir);
-  if (rawInputStagingDir !== stagingDir) {
-    assertNoReplaceableAncestor(stagingDir);
-  }
+  assertNoReplaceableAncestor(stagingDir);
   const stagingLstat = lstatSync(stagingDir);
   if (stagingLstat.isSymbolicLink() || !stagingLstat.isDirectory()) {
     throw new UnsafeStagingDirError(`Staging path "${stagingDir}" is not a regular directory.`);
@@ -1252,8 +1291,10 @@ export function writeStagingFiles(
       `Staging directory "${stagingDir}" is owned by another user (uid ${stagingLstat.uid}).`,
     );
   }
-  if (!existedBefore) {
-    chmodSync(stagingDir, 0o700);
+  if (createdLeaf) {
+    if ((stagingLstat.mode & 0o777) !== 0o700) {
+      chmodSync(stagingDir, 0o700);
+    }
   } else if ((stagingLstat.mode & 0o022) !== 0) {
     throw new UnsafeStagingDirError(
       `Staging directory "${stagingDir}" is group- or world-writable; pass a private (0700) directory.`,

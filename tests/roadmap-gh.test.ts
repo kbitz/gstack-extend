@@ -2578,8 +2578,39 @@ describe('Track 116C read-path fixes', () => {
     try {
       chmodSync(unsafeBase, 0o777);
       expect(() => writeStagingFiles(`${linkToSub}/../stage`, makeFutureSnapshot([]))).toThrow(UnsafeStagingDirError);
+
+      // CLI pull preserves raw symlink/.. without lexical collapse and refuses with unsafe_staging_dir.
+      const pullRepo = freshDir('t4-dotdot-cli-repo');
+      mkdirSync(join(pullRepo, '.gstack'), { recursive: true });
+      writeFileSync(join(pullRepo, '.gstack', 'roadmap-gh-map.json'), `${JSON.stringify(makeBaseIdMap(), null, 2)}\n`);
+      const cliDotDot = runCli(['pull', '--staging-dir', `${linkToSub}/../stage`, pullRepo], {
+        ghRunner: makeFixtureGhRunner(),
+        env: { ...process.env, HOME: freshDir('t4-dotdot-home') },
+      });
+      expect(cliDotDot.exitCode).toBe(2);
+      expect(cliDotDot.stderr).toContain('ERROR unsafe_staging_dir:');
     } finally {
       chmodSync(unsafeBase, 0o700);
     }
+
+    // Staging containment still refuses in-tree staging for a symlinked .git repository from a subdirectory.
+    const symGitRepo = freshDir('t2-symgit-repo');
+    const realGitDir = freshDir('t2-symgit-realgit');
+    const symGitSub = join(symGitRepo, 'pkg');
+    mkdirSync(symGitSub, { recursive: true });
+    symlinkSync(realGitDir, join(symGitRepo, '.git'));
+    expect(resolveStagingDir(symGitSub, { stagingDir: join(symGitRepo, 'stage') })).toMatchObject({
+      ok: false,
+      code: 'invalid_staging_dir',
+    });
+
+    // Dangling .git symlink stops resolveRepoRoot instead of climbing to an outer repository.
+    const outerTrusted = freshDir('t2-dangling-outer');
+    const innerBroken = join(outerTrusted, 'inner');
+    const innerSub = join(innerBroken, 'sub');
+    mkdirSync(join(outerTrusted, '.git'), { recursive: true });
+    mkdirSync(innerSub, { recursive: true });
+    symlinkSync(join(innerBroken, 'missing-gitdir'), join(innerBroken, '.git'));
+    expect(resolveRepoRoot(innerSub)).toBe(innerSub);
   });
 });
