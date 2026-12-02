@@ -2526,4 +2526,60 @@ describe('Track 116C read-path fixes', () => {
     expect(result.stderr).toContain('ERROR unsafe_staging_dir:');
     expect(existsSync(join(target, 'snapshot.json'))).toBe(false);
   });
+
+  test('T2/T4 Cycle 2 hardening: umask-0002 repo root trusted, sticky world-writable root refused, and .. traversal after missing/symlink refused', () => {
+    // umask-0002 (0o775 root + 0o664 .git owned by current user/group) is trusted.
+    const upgRepo = freshDir('t2-upg-repo');
+    const upgSub = join(upgRepo, 'pkg');
+    mkdirSync(upgSub, { recursive: true });
+    mkdirSync(join(upgRepo, '.gstack'), { recursive: true });
+    writeFileSync(join(upgRepo, '.git'), 'gitdir: metadata\n');
+    writeFileSync(
+      join(upgRepo, 'ROADMAP.md'),
+      '# Roadmap\n\n## Current Plan\n\n### Group 1: Core\n\n#### Track 1A: Core\n_id: wi-a1b2c3_\n',
+    );
+    writeFileSync(join(upgRepo, '.gstack', 'roadmap-gh-map.json'), `${JSON.stringify(makeBaseIdMap(), null, 2)}\n`);
+    try {
+      chmodSync(upgRepo, 0o775);
+      chmodSync(join(upgRepo, '.git'), 0o664);
+      const res = runCli(['plan', '--json'], { cwd: upgSub, ghRunner: makeFixtureGhRunner() });
+      expect(res.exitCode).toBe(0);
+    } finally {
+      chmodSync(join(upgRepo, '.git'), 0o600);
+      chmodSync(upgRepo, 0o700);
+    }
+
+    // Sticky world-writable (0o1777) directory with .git is NOT trusted as a repository root.
+    const stickyOuter = freshDir('t2-sticky-outer');
+    const stickyChild = join(stickyOuter, 'child');
+    mkdirSync(join(stickyChild, '.gstack'), { recursive: true });
+    writeFileSync(
+      join(stickyChild, 'ROADMAP.md'),
+      '# Roadmap\n\n## Current Plan\n\n### Group 1: Core\n\n#### Track 1A: Core\n_id: wi-a1b2c3_\n',
+    );
+    writeFileSync(join(stickyChild, '.gstack', 'roadmap-gh-map.json'), `${JSON.stringify(makeBaseIdMap(), null, 2)}\n`);
+    writeFileSync(join(stickyOuter, '.git'), 'gitdir: metadata\n');
+    writeFileSync(join(stickyOuter, 'CLAUDE.md'), '<!-- roadmap:plan_backend=bogus -->\n');
+    try {
+      chmodSync(stickyOuter, 0o1777);
+      const res = runCli(['plan', '--json'], { cwd: stickyChild, ghRunner: makeFixtureGhRunner() });
+      expect(res.exitCode).toBe(0);
+    } finally {
+      chmodSync(stickyOuter, 0o700);
+    }
+
+    // Symlink + `..` into an unsafe 0o777 ancestor is refused by writeStagingFiles.
+    const unsafeBase = freshDir('t4-dotdot-unsafe');
+    const unsafeSub = join(unsafeBase, 'sub');
+    mkdirSync(unsafeSub, { recursive: true });
+    const safeHolder = freshDir('t4-dotdot-holder');
+    const linkToSub = join(safeHolder, 'link');
+    symlinkSync(unsafeSub, linkToSub);
+    try {
+      chmodSync(unsafeBase, 0o777);
+      expect(() => writeStagingFiles(`${linkToSub}/../stage`, makeFutureSnapshot([]))).toThrow(UnsafeStagingDirError);
+    } finally {
+      chmodSync(unsafeBase, 0o700);
+    }
+  });
 });

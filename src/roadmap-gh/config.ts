@@ -693,33 +693,37 @@ function isInsideOrEqual(candidate: string, root: string): boolean {
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
 
-function findGitWorktreeRoot(startDir: string): string | null {
-  let cursor = startDir;
-  while (true) {
-    try {
-      if (existsSync(join(cursor, '.git'))) {
-        return cursor;
-      }
-    } catch {
-      return null;
+function isUntrustedMode(
+  st: ReturnType<typeof lstatSync>,
+  currentUid: number | null,
+  currentGid: number | null,
+): boolean {
+  // Always reject world-writable entries (no sticky exemption for repository roots or .git).
+  if ((st.mode & 0o002) !== 0) return true;
+  // Allow group-writable (0o020) only when owned by the current user and matching their primary group (umask 0002 UPG).
+  if ((st.mode & 0o020) !== 0) {
+    if (currentUid === null || currentGid === null || st.uid !== currentUid || st.gid !== currentGid) {
+      return true;
     }
-    const parent = dirname(cursor);
-    if (parent === cursor) return null;
-    cursor = parent;
   }
+  return false;
 }
 
-function isTrustedGitWorktreeRoot(dir: string, currentUid: number | null): boolean {
+function isTrustedGitWorktreeRoot(
+  dir: string,
+  currentUid: number | null,
+  currentGid: number | null,
+): boolean {
   try {
     const dirStat = lstatSync(dir);
     if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) return false;
-    if ((dirStat.mode & 0o022) !== 0 && (dirStat.mode & 0o1000) === 0) return false;
     if (currentUid !== null && dirStat.uid !== currentUid && dirStat.uid !== 0) return false;
+    if (isUntrustedMode(dirStat, currentUid, currentGid)) return false;
 
     const gitStat = lstatSync(join(dir, '.git'));
     if (gitStat.isSymbolicLink() || (!gitStat.isDirectory() && !gitStat.isFile())) return false;
-    if ((gitStat.mode & 0o022) !== 0) return false;
     if (currentUid !== null && gitStat.uid !== currentUid && gitStat.uid !== 0) return false;
+    if (isUntrustedMode(gitStat, currentUid, currentGid)) return false;
     return true;
   } catch {
     return false;
@@ -728,6 +732,7 @@ function isTrustedGitWorktreeRoot(dir: string, currentUid: number | null): boole
 
 function findTrustedGitWorktreeRoot(startDir: string): string | null {
   const currentUid = typeof process.getuid === 'function' ? process.getuid() : null;
+  const currentGid = typeof process.getgid === 'function' ? process.getgid() : null;
   let cursor = startDir;
   while (true) {
     if (cursor !== startDir) {
@@ -740,7 +745,7 @@ function findTrustedGitWorktreeRoot(startDir: string): string | null {
     }
     try {
       if (existsSync(join(cursor, '.git'))) {
-        return cursor === startDir || isTrustedGitWorktreeRoot(cursor, currentUid) ? cursor : null;
+        return cursor === startDir || isTrustedGitWorktreeRoot(cursor, currentUid, currentGid) ? cursor : null;
       }
     } catch {
       return null;
@@ -814,7 +819,7 @@ export function resolveDefaultStagingRawPath(
   } catch {
     return null;
   }
-  const gitRoot = findGitWorktreeRoot(canonicalRepo);
+  const gitRoot = findTrustedGitWorktreeRoot(canonicalRepo);
   const containmentRoot = gitRoot !== null && isInsideOrEqual(canonicalRepo, gitRoot) ? gitRoot : canonicalRepo;
   const res = computeDefaultStagingRawPath(containmentRoot, opts);
   return res.ok ? res.rawPath : null;
@@ -845,7 +850,7 @@ export function resolveStagingDir(
   } catch (error) {
     return failStaging(`Unable to resolve repository path "${repoRoot}": ${errMsg(error)}`, 'Verify repository path symlinks and permissions.');
   }
-  const gitRoot = findGitWorktreeRoot(canonicalRepo);
+  const gitRoot = findTrustedGitWorktreeRoot(canonicalRepo);
   const containmentRoot = gitRoot !== null && isInsideOrEqual(canonicalRepo, gitRoot) ? gitRoot : canonicalRepo;
 
   if (opts.stagingDir !== undefined) {

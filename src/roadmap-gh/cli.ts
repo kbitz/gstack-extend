@@ -475,6 +475,9 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
     const preRawStaging = rawExplicitStaging ?? resolveDefaultStagingRawPath(args.repoRoot, { env }) ?? preStagingRes.path;
     try {
       assertSafeStagingPath(preRawStaging);
+      if (preStagingRes.path !== preRawStaging) {
+        assertSafeStagingPath(preStagingRes.path);
+      }
     } catch (error) {
       if (error instanceof UnsafeStagingDirError) {
         return {

@@ -82,7 +82,7 @@ Missing, duplicate, malformed, or mismatched markers on admitted issues are surf
 
 ### Subcommands
 
-`[repo-path]` (default: the current directory) may be any directory inside the repository; `bin/roadmap-gh` resolves the enclosing Git worktree root once and reads `CLAUDE.md`, the ID map and the roadmap files from that root.
+`[repo-path]` (default: the current directory) may be any directory inside the repository; `bin/roadmap-gh` resolves the enclosing trusted Git worktree root once (owned by you or root, not world-writable, and with a non-symlink `.git` marker) and reads `CLAUDE.md`, the ID map and the roadmap files from that root.
 
 - `bin/roadmap-gh pull [options] [repo-path]`
   - Fetches repository Project v2 metadata, paginated Project items (up to 50 pages), and batched aliased issue reads for any mapped issues removed from the Project.

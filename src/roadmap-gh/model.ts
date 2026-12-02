@@ -1005,15 +1005,35 @@ function checkAncestorDirSafety(
   }
 }
 
+function stripTrailingDotSegments(p: string): string {
+  const root = parse(p).root;
+  let s = p;
+  while (s.length > root.length) {
+    if (s.endsWith('/') || s.endsWith('\\')) {
+      s = s.slice(0, -1);
+    } else if (s.endsWith('/.') || s.endsWith('\\.')) {
+      s = s.slice(0, -2);
+    } else {
+      break;
+    }
+  }
+  return s.length === 0 ? root : s;
+}
+
 export function assertNoReplaceableAncestor(stagingDir: string): void {
-  const resolved = resolve(stagingDir);
-  const parentDir = dirname(resolved);
+  const absRaw = stripTrailingDotSegments(
+    isAbsolute(stagingDir) ? stagingDir : `${process.cwd()}/${stagingDir}`,
+  );
   const currentUid = typeof process.getuid === 'function' ? process.getuid() : null;
   const splitRe = process.platform === 'win32' ? /[\\/]+/ : /\/+/;
 
-  // Walk parentDir left-to-right from filesystem root, checking every traversed
-  // directory and symlink (both logical and symlink-expanded physical chains).
-  let cur = parse(parentDir).root;
+  // Split raw path without collapsing `..` lexically, so `symlink/..` is checked physically.
+  let cur = parse(absRaw).root;
+  const allSegs = absRaw.slice(cur.length).split(splitRe).filter((seg) => seg !== '' && seg !== '.');
+  if (allSegs.length === 0) return;
+  // Drop only the leaf segment; ancestors are all preceding segments.
+  const queue = allSegs.slice(0, -1);
+
   try {
     const rootStat = lstatSync(cur);
     checkAncestorDirSafety(stagingDir, cur, rootStat, currentUid);
@@ -1022,8 +1042,6 @@ export function assertNoReplaceableAncestor(stagingDir: string): void {
     if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw error;
   }
 
-  const tail = parentDir.slice(cur.length);
-  const queue = tail.split(splitRe).filter((seg) => seg !== '' && seg !== '.');
   let hops = 0;
 
   while (queue.length > 0) {
@@ -1048,6 +1066,12 @@ export function assertNoReplaceableAncestor(stagingDir: string): void {
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | null)?.code;
       if (code === 'ENOENT') {
+        // Refuse `..` after a missing component so lexical/physical resolution cannot diverge.
+        if (queue.includes('..')) {
+          throw new UnsafeStagingDirError(
+            `Staging directory "${stagingDir}" traverses ".." after missing ancestor "${next}".`,
+          );
+        }
         break;
       }
       throw error;
@@ -1092,8 +1116,8 @@ export function assertNoReplaceableAncestor(stagingDir: string): void {
 }
 
 export function assertSafeStagingPath(stagingDir: string): void {
+  assertNoReplaceableAncestor(stagingDir);
   const resolved = resolve(stagingDir);
-  assertNoReplaceableAncestor(resolved);
   const currentUid = typeof process.getuid === 'function' ? process.getuid() : null;
   try {
     const st = lstatSync(resolved);
@@ -1118,6 +1142,50 @@ export function assertSafeStagingPath(stagingDir: string): void {
   }
 }
 
+function mkdirStagingPathSafely(stagingDir: string, currentUid: number | null): void {
+  const missing: string[] = [];
+  let cursor = stagingDir;
+  while (true) {
+    try {
+      lstatSync(cursor);
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+        throw error;
+      }
+      missing.push(cursor);
+      const parent = dirname(cursor);
+      if (parent === cursor) break;
+      cursor = parent;
+    }
+  }
+  for (let i = missing.length - 1; i >= 0; i--) {
+    const seg = missing[i]!;
+    try {
+      mkdirSync(seg, { mode: 0o700 });
+      chmodSync(seg, 0o700);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null)?.code !== 'EEXIST') {
+        throw error;
+      }
+      const st = lstatSync(seg);
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        throw new UnsafeStagingDirError(`Staging path component "${seg}" is not a regular directory.`);
+      }
+      if (currentUid !== null && st.uid !== currentUid && st.uid !== 0) {
+        throw new UnsafeStagingDirError(
+          `Staging path component "${seg}" is owned by another user (uid ${st.uid}).`,
+        );
+      }
+      if ((st.mode & 0o022) !== 0) {
+        throw new UnsafeStagingDirError(
+          `Staging path component "${seg}" is group- or world-writable; pass a private (0700) directory.`,
+        );
+      }
+    }
+  }
+}
+
 /**
  * Write `snapshot.json` and `ROADMAP.md` as plain files in `stagingDir` via
  * temp-file write (mode `0600`) + rename, with owner-only directory permissions (`0700`).
@@ -1131,6 +1199,7 @@ export function writeStagingFiles(
   if (stagingDir.trim() === '') {
     throw new Error('Staging path cannot be empty.');
   }
+  const rawInputStagingDir = stagingDir;
   stagingDir = resolve(stagingDir);
   // Render both payloads completely before touching the filesystem.
   const snapshotContent = `${JSON.stringify(snapshot, null, 2)}\n`;
@@ -1143,7 +1212,10 @@ export function writeStagingFiles(
   if (options?.rawStagingPath !== undefined) {
     assertSafeStagingPath(options.rawStagingPath);
   }
-  assertSafeStagingPath(stagingDir);
+  assertSafeStagingPath(rawInputStagingDir);
+  if (rawInputStagingDir !== stagingDir) {
+    assertSafeStagingPath(stagingDir);
+  }
   let existedBefore = false;
   try {
     const pre = lstatSync(stagingDir);
@@ -1157,8 +1229,9 @@ export function writeStagingFiles(
     }
   }
 
+  const currentUid = typeof process.getuid === 'function' ? process.getuid() : null;
   if (!existedBefore) {
-    mkdirSync(stagingDir, { recursive: true, mode: 0o700 });
+    mkdirStagingPathSafely(stagingDir, currentUid);
   }
   if (options?.verifyContainment) {
     options.verifyContainment();
@@ -1166,8 +1239,10 @@ export function writeStagingFiles(
   if (options?.rawStagingPath !== undefined) {
     assertNoReplaceableAncestor(options.rawStagingPath);
   }
-  assertNoReplaceableAncestor(stagingDir);
-  const currentUid = typeof process.getuid === 'function' ? process.getuid() : null;
+  assertNoReplaceableAncestor(rawInputStagingDir);
+  if (rawInputStagingDir !== stagingDir) {
+    assertNoReplaceableAncestor(stagingDir);
+  }
   const stagingLstat = lstatSync(stagingDir);
   if (stagingLstat.isSymbolicLink() || !stagingLstat.isDirectory()) {
     throw new UnsafeStagingDirError(`Staging path "${stagingDir}" is not a regular directory.`);
