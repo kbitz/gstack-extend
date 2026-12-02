@@ -293,7 +293,7 @@ export function parseGitHubRemote(remoteUrl: string): RepoRef | null {
   if (sshScp) {
     pathPart = sshScp[1]!;
   } else {
-    const httpsOrSsh = /^(?:https?|ssh):\/\/(?:[^@/\s]+\x40)?github\.com[:/](.+)$/i.exec(trimmed);
+    const httpsOrSsh = /^(?:https?|ssh):\/\/(?:[^@/\s?#\\]+\x40)?github\.com(?::\d+)?\/(.+)$/i.exec(trimmed);
     if (httpsOrSsh) {
       pathPart = httpsOrSsh[1]!;
     }
@@ -316,56 +316,34 @@ export function parseRepoSlug(slug: string): RepoRef | null {
 /** Redact any embedded URL/SCP userinfo credentials, query parameters, and fragments before diagnostic output. */
 function redactRemoteUrl(remoteUrl: string): string {
   const trimmed = remoteUrl.trim();
-  const schemeMatch = /^((?:[a-z0-9+.-]+::)?[a-z][a-z0-9+.-]*:\/\/)([\s\S]*)$/i.exec(trimmed);
+  const helperMatch = /^([A-Za-z0-9_.+-]+::)([\s\S]*)$/.exec(trimmed);
+  const helperPrefix = helperMatch ? helperMatch[1]! : '';
+  const target = helperMatch ? helperMatch[2]! : trimmed;
+  if (helperPrefix && target.includes('@')) return '<redacted>';
+
+  const schemeMatch = /^([A-Za-z][A-Za-z0-9+.-]*:\/\/)([\s\S]*)$/.exec(target);
   if (schemeMatch) {
-    const [, scheme, rest] = schemeMatch;
-    const slashIdx = rest!.indexOf('/');
-    const queryIdx = rest!.search(/[?#]/);
-    // If '?' or '#' occurs before '/' (or with no '/'), drop everything from '?'/'#' onward
-    // unless '@' appears after '?'/'#' before '/' (unencoded '?'/'#' in userinfo), in which case
-    // redact the entire authority without re-attaching query suffixes.
-    if (queryIdx !== -1 && (slashIdx === -1 || queryIdx < slashIdx)) {
-      const beforeSlash = slashIdx === -1 ? rest! : rest!.slice(0, slashIdx);
-      const afterSlash = slashIdx === -1 ? '' : rest!.slice(slashIdx);
-      const atIdx = beforeSlash.lastIndexOf('@');
-      if (atIdx !== -1) {
-        // '@' before '/' alongside '?'/'#': redact entire authority, keep clean path only if '@' was after query?
-        // Conservative: drop query tail completely when queryIdx < atIdx or no path.
-        if (atIdx > queryIdx) {
-          return `${scheme}<redacted>${afterSlash.replace(/[?#][\s\S]*$/, '')}`;
-        }
-        return `${scheme}<redacted>@${beforeSlash.slice(atIdx + 1, queryIdx)}`;
+    const scheme = schemeMatch[1]!;
+    const failClosed = `${helperPrefix}${scheme}<redacted>`;
+    const preQuery = schemeMatch[2]!.split(/[?#]/, 1)[0] ?? '';
+    if (preQuery.includes('\\')) return failClosed;
+    try {
+      const parsed = new URL(target);
+      if (parsed.pathname.includes('@') || parsed.search.includes('@') || parsed.hash.includes('@')) {
+        return failClosed;
       }
-      return `${scheme}${rest!.slice(0, queryIdx)}`;
+      const authority = preQuery.split('/', 1)[0] ?? '';
+      const hasAuth = Boolean(parsed.username || parsed.password || authority.includes('@'));
+      return `${helperPrefix}${parsed.protocol}//${hasAuth ? '<redacted>@' : ''}${parsed.host}${parsed.pathname}`;
+    } catch {
+      return failClosed;
     }
-    const authority = slashIdx === -1 ? rest! : rest!.slice(0, slashIdx);
-    const cleanTail = (slashIdx === -1 ? '' : rest!.slice(slashIdx)).replace(/[?#][\s\S]*$/, '');
-    const atIdx = authority.lastIndexOf('@');
-    if (atIdx !== -1) {
-      return `${scheme}<redacted>@${authority.slice(atIdx + 1)}${cleanTail}`;
-    }
-    return `${scheme}${authority}${cleanTail}`;
   }
-  const slashIdx = trimmed.indexOf('/');
-  const queryIdx = trimmed.search(/[?#]/);
-  if (queryIdx !== -1 && (slashIdx === -1 || queryIdx < slashIdx)) {
-    const beforeSlash = slashIdx === -1 ? trimmed : trimmed.slice(0, slashIdx);
-    const atIdx = beforeSlash.lastIndexOf('@');
-    if (atIdx !== -1) {
-      if (atIdx > queryIdx) {
-        return '<redacted>';
-      }
-      return `<redacted>@${beforeSlash.slice(atIdx + 1, queryIdx)}`;
-    }
-    return trimmed.slice(0, queryIdx);
-  }
-  const prefix = slashIdx === -1 ? trimmed : trimmed.slice(0, slashIdx);
-  const cleanTail = (slashIdx === -1 ? '' : trimmed.slice(slashIdx)).replace(/[?#][\s\S]*$/, '');
-  const atIdx = prefix.lastIndexOf('@');
-  if (atIdx !== -1) {
-    return `<redacted>@${prefix.slice(atIdx + 1)}${cleanTail}`;
-  }
-  return `${prefix}${cleanTail}`;
+  if (helperPrefix) return `${helperPrefix}<redacted>`;
+
+  const scpMatch = /^([^/\s?#]*@)?([A-Za-z0-9._-]+(?::\d+)?[:/][^?#\s@]*)(?:[?#][^@]*)?$/.exec(target);
+  if (!scpMatch) return '<redacted>';
+  return `${scpMatch[1] ? '<redacted>@' : ''}${scpMatch[2]!}`;
 }
 
 /** Detect the GitHub `owner/repo` from `git -C <repoRoot> remote get-url origin`. */

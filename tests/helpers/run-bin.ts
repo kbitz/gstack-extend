@@ -57,14 +57,20 @@ export type RunBinResult = {
   exitCode: number | null;
 };
 
+export type RunBinRawResult = {
+  stdout: Buffer;
+  stderr: Buffer;
+  exitCode: number | null;
+};
+
 /**
- * Spawn `binPath` with `args`, return captured stdout/stderr/exitCode.
+ * Spawn `binPath` with `args`, returning raw stdout/stderr `Buffer` bytes and exitCode.
  *
  * Inherits PATH and a few harmless env vars from the parent (so e.g.
  * `git` and `bash` resolve), but explicitly scopes HOME, GSTACK_EXTEND_*,
  * and TMPDIR.
  */
-export function runBin(binPath: string, args: string[], opts: RunBinOpts): RunBinResult {
+export function runBinRaw(binPath: string, args: string[], opts: RunBinOpts): RunBinRawResult {
   const env: Record<string, string> = {
     PATH: process.env.PATH ?? '/usr/bin:/bin',
     HOME: opts.home,
@@ -77,15 +83,26 @@ export function runBin(binPath: string, args: string[], opts: RunBinOpts): RunBi
   if (opts.extraEnv) Object.assign(env, opts.extraEnv);
 
   const spawnOpts: SpawnSyncOptions = {
-    encoding: 'utf8',
     env,
     timeout: opts.timeout ?? 60_000,
   };
   if (opts.cwd !== undefined) spawnOpts.cwd = opts.cwd;
   const r = spawnSync(binPath, args, spawnOpts);
   return {
-    stdout: typeof r.stdout === 'string' ? r.stdout : '',
-    stderr: typeof r.stderr === 'string' ? r.stderr : '',
+    stdout: Buffer.isBuffer(r.stdout) ? r.stdout : Buffer.from(r.stdout ?? ''),
+    stderr: Buffer.isBuffer(r.stderr) ? r.stderr : Buffer.from(r.stderr ?? ''),
     exitCode: r.status,
+  };
+}
+
+/**
+ * Spawn `binPath` with `args`, return UTF-8 decoded stdout/stderr and exitCode.
+ */
+export function runBin(binPath: string, args: string[], opts: RunBinOpts): RunBinResult {
+  const r = runBinRaw(binPath, args, opts);
+  return {
+    stdout: r.stdout.toString('utf8'),
+    stderr: r.stderr.toString('utf8'),
+    exitCode: r.exitCode,
   };
 }

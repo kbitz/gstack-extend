@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.142.1] - 2026-12-01
+
+### Fixed
+
+- Hardens `bin/roadmap-gh` input handling so diagnostic URL redaction fails closed on malformed credentials and remote helpers, marker scanning ignores comments inside outer comments or non-comment HTML constructs, Track heading duplicate detection uses the shared roadmap parser, and staging path checks refuse dangling or dot-normalized symlinks.
+
+### Upgrade notes
+
+- No migration is required. Staging paths that are dangling or dot-normalized symlinks are now refused, and diagnostic URL redaction fails closed on malformed credentials and remote helpers.
+
 ## [0.142.0] - 2026-12-01
 
 ### Added

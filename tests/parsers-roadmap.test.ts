@@ -1195,4 +1195,68 @@ describe('parseRoadmap — record line coordinates', () => {
     expect(parsed.tracks[0]?.line).toBe(3);
     expect(parsed.futureBulletLines).toEqual([6]);
   });
+
+  test('duplicate shipped Track heading does not mutate earlier active Track group or state', () => {
+    const md = [
+      '# Roadmap',
+      '## Current Plan',
+      '### Group 1: Active',
+      '#### Track 1A: Active',
+      '_id: wi-aaaaaa_',
+      '## Shipped',
+      '### Group 2: Earlier',
+      '#### Track 1A: Earlier ✓ Complete',
+      '_id: wi-bbbbbb_',
+    ].join('\n');
+    const parsed = parseRoadmap(md, deps()).value;
+    expect(parsed.tracks).toHaveLength(1);
+    expect(parsed.tracks[0]?.groupNum).toBe('1');
+    expect(parsed.tracks[0]?.state).toBe('current-plan');
+    expect(parsed.extraTrackWorkItems).toHaveLength(1);
+    expect(parsed.extraTrackWorkItems?.[0]?.workItemId).toBe('wi-bbbbbb');
+    expect(parsed.extraTrackWorkItems?.[0]?.workItemIdError).toBeNull();
+    expect(parsed.extraTrackWorkItems?.[0]?.shipped).toBe(true);
+  });
+
+  test('inline-complete Group aligns Track state and duplicate work-item shipped flag in v1 and v2 without leaking across reused Group numbers', () => {
+    const v2InlineComplete = [
+      '# Roadmap',
+      '## Current Plan',
+      '### Group 1: Done ✓ Complete',
+      '#### Track 1A: Primary',
+      '_id: wi-111111_',
+      '#### Track 1A: Duplicate in Current Plan',
+      '_id: wi-111112_',
+    ].join('\n');
+    const pV2 = parseRoadmap(v2InlineComplete, deps()).value;
+    expect(pV2.tracks[0]?.state).toBe('current-plan');
+    expect(pV2.extraTrackWorkItems?.[0]?.shipped).toBe(false);
+
+    const v1InlineComplete = [
+      '# Roadmap',
+      '## Group 1: Done ✓ Complete',
+      '### Track 1A: Primary in v1',
+      '_id: wi-111113_',
+      '### Track 1A: Duplicate in v1',
+      '_id: wi-111114_',
+    ].join('\n');
+    const pV1 = parseRoadmap(v1InlineComplete, deps()).value;
+    expect(pV1.tracks[0]?.state).toBe('shipped');
+    expect(pV1.extraTrackWorkItems?.[0]?.shipped).toBe(true);
+
+    const reusedGroup = [
+      '# Roadmap',
+      '## Shipped',
+      '### Group 1: Old ✓ Complete',
+      '#### Track 1A: Archived',
+      '_id: wi-222222_',
+      '## Current Plan',
+      '### Group 1: Active',
+      '#### Track 1A: Active Duplicate',
+      '_id: wi-333333_',
+    ].join('\n');
+    const p2 = parseRoadmap(reusedGroup, deps()).value;
+    expect(p2.tracks[0]?.state).toBe('shipped');
+    expect(p2.extraTrackWorkItems?.[0]?.shipped).toBe(false);
+  });
 });

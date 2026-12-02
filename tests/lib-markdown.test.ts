@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { planningLines } from '../src/audit/lib/markdown.ts';
+import { advanceLine, lexPlanningMarkdown, planningLines } from '../src/audit/lib/markdown.ts';
 
 test('keeps one-based positions and original text across CRLF and embedded CR', () => {
   expect([...planningLines('')]).toEqual([]);
@@ -76,4 +76,12 @@ test('yields task list text once and supports interleaved walks', () => {
     [1, '> Quoted'], [2, '> text'], [4, 'Other'],
   ]);
   expect([...first]).toEqual([[2, '- [ ] B'], [4, '# End']]);
+});
+
+test('lexPlanningMarkdown and advanceLine normalize CRLF and honor closing-fence tabs', () => {
+  expect(lexPlanningMarkdown('')).toEqual({ rawLines: [], tokens: [] });
+  const { rawLines, tokens } = lexPlanningMarkdown('```md\r\n# Hidden\r\n```\t\r\n# Visible\r\n');
+  expect(rawLines).toEqual(['```md', '# Hidden', '```\t', '# Visible', '']);
+  expect(tokens.map((t) => t.type)).toEqual(['code', 'heading']);
+  expect(advanceLine(1, tokens[0]!.raw)).toBe(4);
 });

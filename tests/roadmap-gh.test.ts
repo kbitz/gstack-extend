@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -18,6 +19,7 @@ import { parseRoadmap } from '../src/audit/parsers/roadmap.ts';
 import {
   DEFAULT_PLAN_BACKEND,
   ID_MAP_SCHEMA,
+  isValidRepoSlug,
   PLAN_BACKENDS,
   planBackendForRepo,
   readIdMap,
@@ -1696,5 +1698,484 @@ describe('review regressions (safety, boundaries, and correctness)', () => {
       'Group 2: Inserted',
       'Group 3: Tail',
     ]);
+  });
+});
+
+describe('Track 116B input-parsing hardening', () => {
+  const baseTmp = makeBaseTmp('roadmap-gh-116b-');
+  afterAll(() => rmSync(baseTmp, { recursive: true, force: true }));
+  const freshDir = (name: string): string => {
+    const dir = mkdtempSync(join(baseTmp, `${name}-`));
+    return dir;
+  };
+
+  test('ignores markers in CDATA, processing instructions, markup declarations, and raw-text elements', () => {
+    const cdata = '<![CDATA[\n<!-- roadmap:plan_backend=github -->\n]]>\n';
+    expect(readPlanBackend(cdata)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+
+    const pi = '<?xml <!-- roadmap:plan_backend=github --> ?>\n';
+    expect(readPlanBackend(pi)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+
+    const doctype = '<!DOCTYPE html [ <!-- roadmap:plan_backend=github --> ]>\n';
+    expect(readPlanBackend(doctype)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+
+    const selfClosingRawText = '<textarea />\n<!-- roadmap:plan_backend=github -->\n</textarea foo>\n';
+    expect(readPlanBackend(selfClosingRawText)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+
+    // Non-ASCII 'İ' before </textarea> must not shift indices, and a marker after closing still activates.
+    const nonAsciiRawText = '<textarea>İ<!-- roadmap:plan_backend=github --></textarea foo>\n<!-- roadmap:plan_backend=mirror -->\n';
+    expect(readPlanBackend(nonAsciiRawText)).toEqual({ ok: true, backend: 'mirror', explicit: true, line: 2 });
+
+    // Split raw-text and comment HTML blocks across blank lines (including lists/tables/indented code) stay suppressed.
+    const splitTextarea = '<textarea/>\n\n<!-- roadmap:plan_backend=github -->\n\n</textarea>\n';
+    expect(readPlanBackend(splitTextarea)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+    const splitListTextarea = '<textarea/>\n\n- <!-- roadmap:plan_backend=github -->\n\n</textarea>\n';
+    expect(readPlanBackend(splitListTextarea)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+    const inlineRawText = 'Example <script>\n<!-- roadmap:plan_backend=github -->\n</script>\n';
+    expect(readPlanBackend(inlineRawText)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+    const splitComment = '<div><!--\n\n<!-- roadmap:plan_backend=github -->\n\n--></div>\n';
+    expect(readPlanBackend(splitComment)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+    const multilineDoctype = '<!DOCTYPE html [\n<!-- roadmap:plan_backend=github -->\n]>\n';
+    expect(readPlanBackend(multilineDoctype)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+    const doctypeWithBracket = '<!DOCTYPE html [ <!ENTITY x "]"> <!-- roadmap:plan_backend=github --> ]>\n';
+    expect(readPlanBackend(doctypeWithBracket)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+    const splitCdata = '<div><![CDATA[\n\n<!-- roadmap:plan_backend=github -->\n\n]]></div>\n';
+    expect(readPlanBackend(splitCdata)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+    const closedSplitComment = '<div><!--\n\nnotes\n\n-->\n\n<!-- roadmap:plan_backend=mirror -->\n';
+    expect(readPlanBackend(closedSplitComment)).toEqual({ ok: true, backend: 'mirror', explicit: true, line: 7 });
+
+    // A closer inside a fenced code block or a later unfenced <pre> does not mask a real marker after unclosed prose <pre>.
+    const closerInFence = 'Avoid raw <pre> in docs.\n\n<!-- roadmap:plan_backend=github -->\n\n```html\n<pre>x</pre>\n```\n';
+    expect(readPlanBackend(closerInFence)).toEqual({ ok: true, backend: 'github', explicit: true, line: 3 });
+    const laterPre = 'Avoid raw <pre> in docs.\n\n<!-- roadmap:plan_backend=github -->\n\n<pre>x</pre>\n';
+    expect(readPlanBackend(laterPre)).toEqual({ ok: true, backend: 'github', explicit: true, line: 3 });
+
+    // Indented single-line plan_backend marker fails closed as ambiguous.
+    expect(readPlanBackend('    <!-- roadmap:plan_backend=mirror -->\n')).toMatchObject({
+      ok: false,
+      code: 'invalid_config',
+    });
+
+    // Stray single-line `<!Note` prose must not swallow a marker on the next line.
+    const strayDecl = '<div><!Note\n<!-- roadmap:plan_backend=mirror -->\n</div>\n';
+    expect(readPlanBackend(strayDecl)).toEqual({ ok: true, backend: 'mirror', explicit: true, line: 2 });
+
+    // Multi-line standalone comments: readPlanBackend stays single-line (v0.142.0),
+    // while extractWorkItemMarker remains compatible with multi-line standalone markers.
+    expect(readPlanBackend('<!--\nroadmap:plan_backend=mirror\n-->\n')).toEqual({
+      ok: true,
+      backend: 'files',
+      explicit: false,
+      line: null,
+    });
+    expect(extractWorkItemMarker('<!--\nroadmap-gh:id=wi-a1b2c3\n-->\n')).toEqual({
+      id: 'wi-a1b2c3',
+      duplicate: false,
+      malformed: [],
+    });
+
+    // Inline <pre>...</pre> in the same block still masks commented markers, while
+    // an unclosed <pre> in an earlier paragraph does not swallow a later block marker.
+    expect(readPlanBackend('Example <pre><!-- roadmap:plan_backend=github --></pre>\n')).toEqual({
+      ok: true,
+      backend: 'files',
+      explicit: false,
+      line: null,
+    });
+    expect(extractWorkItemMarker('Example <pre><!-- roadmap-gh:id=wi-a1b2c3 --></pre>\n')).toEqual({
+      id: null,
+      duplicate: false,
+      malformed: [],
+    });
+
+    // Multi-chunk DOCTYPE internal subset ignores quoted or commented `]>`.
+    const multiChunkDoctype = [
+      '<!DOCTYPE html [',
+      '  <!ENTITY a "1">',
+      '  <!ENTITY b "]>">',
+      '  <!-- ]> -->',
+      '  <!-- roadmap:plan_backend=github -->',
+      ']>',
+      '',
+    ].join('\n');
+    expect(readPlanBackend(multiChunkDoctype)).toEqual({
+      ok: true,
+      backend: 'files',
+      explicit: false,
+      line: null,
+    });
+
+    // Linear-time scanning on repeated unclosed `<!A`, `<!DOCTYPE `, `<!DOCTYPE[`, and ReDoS whitespace.
+    const unclosedDecls = `<div>\n${'<!A'.repeat(20000)}\n${'<!DOCTYPE '.repeat(5000)}`;
+    expect(extractWorkItemMarker(unclosedDecls)).toEqual({ id: null, duplicate: false, malformed: [] });
+    expect(extractWorkItemMarker(`${'<!DOCTYPE['.repeat(6500)}]`)).toEqual({ id: null, duplicate: false, malformed: [] });
+    expect(extractWorkItemMarker(`<!-- roadmap-gh:id=${' '.repeat(50000)}\nx -->`)).toEqual({ id: null, duplicate: false, malformed: [] });
+    const repeatedDecl = `<div>\n${'<!A'.repeat(20000)}\n${'<!DOCTYPE "a>b" '.repeat(5000)}\n</div>\n\n<!-- roadmap-gh:id=wi-a1b2c3 -->\n`;
+    expect(extractWorkItemMarker(repeatedDecl)).toEqual({
+      id: 'wi-a1b2c3',
+      duplicate: false,
+      malformed: [],
+    });
+
+    // Multi-chunk DOCTYPE internal subset preserves open quote/comment state across blank lines.
+    const splitQuotedDoctype = [
+      '<!DOCTYPE html [',
+      '  <!ENTITY a "1">',
+      '  <!ENTITY b "foo>',
+      '',
+      '  ]>',
+      '  ">',
+      '',
+      '<!-- roadmap:plan_backend=github -->',
+      ']>',
+      '',
+    ].join('\n');
+    expect(readPlanBackend(splitQuotedDoctype)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+
+    // Unclosed prose `<style>` before a later balanced `<style scoped>x</style>` does not drop a real marker.
+    const laterBalancedStyle = [
+      'Never put <style> in README files.',
+      '',
+      '<!-- roadmap:plan_backend=github -->',
+      '',
+      'To scope CSS use <style scoped>x</style>.',
+      '',
+    ].join('\n');
+    expect(readPlanBackend(laterBalancedStyle)).toEqual({ ok: true, backend: 'github', explicit: true, line: 3 });
+
+    // Cycle 3 regressions:
+    // - Split raw-text element closed by a block that also opens the same tag or contains a comment still suppresses markers.
+    const splitReopenTextarea = '<textarea>\n\n<!-- roadmap:plan_backend=github -->\n\n</textarea>\n<textarea>notes</textarea>\n';
+    expect(readPlanBackend(splitReopenTextarea)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+    const splitCommentedClose = '<style>\n\n<!-- roadmap:plan_backend=github -->\n\n<!-- close <style> --> </style>\n';
+    expect(readPlanBackend(splitCommentedClose)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+
+    // - Loose list item assigns distinct blockIds to sibling blocks so unclosed `<pre>` does not swallow a later block marker.
+    const looseListPre = '- Avoid raw <pre> in docs.\n\n  <!-- roadmap:plan_backend=github -->\n\n  <pre>x</pre>\n';
+    expect(readPlanBackend(looseListPre)).toEqual({ ok: true, backend: 'github', explicit: true, line: 3 });
+
+    // - Linear-time scanning on repeated `<!DOCTYPE[<!--a>` and unclosed indented `<!-- roadmap:plan_backend=` prefixes.
+    expect(extractWorkItemMarker(`${'<!DOCTYPE[<!--a>'.repeat(5000)}-->]`)).toEqual({ id: null, duplicate: false, malformed: [] });
+    expect(readPlanBackend(`    ${'<!-- roadmap:plan_backend='.repeat(5000)}\n`)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+  });
+
+  test('ignores markers nested inside outer HTML comments and preserves markers after bogus attribute prose', () => {
+    expect(readPlanBackend('<!-- note <!-- roadmap:plan_backend=github -->\n')).toEqual({
+      ok: true,
+      backend: 'files',
+      explicit: false,
+      line: null,
+    });
+    expect(
+      extractWorkItemMarker('<!-- outer\n<!-- roadmap-gh:id=wi-deadbeef -->\n-->\n'),
+    ).toEqual({ id: null, duplicate: false, malformed: [] });
+
+    // Malformed backend value inside a standalone comment still fails closed.
+    expect(readPlanBackend('<!-- roadmap:plan_backend=github<example> -->\n')).toMatchObject({
+      ok: false,
+      code: 'invalid_config',
+    });
+
+    // Prose like `<k="quote` inside <details> must not swallow a following valid marker.
+    const detailsWithQuote = '<details><summary><k="quote</summary>\n<!-- roadmap-gh:id=wi-a1b2c3 -->\n"end"</details>\n';
+    expect(extractWorkItemMarker(detailsWithQuote)).toEqual({
+      id: 'wi-a1b2c3',
+      duplicate: false,
+      malformed: [],
+    });
+  });
+
+  test('computes exact line numbers for blank-first-line list items', () => {
+    const indentedNested = '-\n  - b\n    <!-- roadmap:plan_backend=github -->\n';
+    const res = readPlanBackend(indentedNested);
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.code).toBe('invalid_config');
+      expect(res.detail).toContain('CLAUDE.md:3:');
+    }
+
+    const validNested = '-\n  <!-- roadmap:plan_backend=mirror -->\n';
+    expect(readPlanBackend(validNested)).toEqual({
+      ok: true,
+      backend: 'mirror',
+      explicit: true,
+      line: 2,
+    });
+  });
+
+  test('refuses dangling symlinks into the repo, symlink loops, invalid slugs, and dot-segment repo slugs', () => {
+    const repo = freshDir('dangling-repo');
+    const ext = freshDir('dangling-ext');
+    const danglingLink = join(ext, 'link');
+    symlinkSync(join(repo, 'newdir'), danglingLink);
+
+    expect(resolveStagingDir(repo, { stagingDir: danglingLink })).toMatchObject({
+      ok: false,
+      code: 'invalid_staging_dir',
+    });
+    expect(resolveStagingDir(repo, { stagingDir: join(danglingLink, 'sub') })).toMatchObject({
+      ok: false,
+      code: 'invalid_staging_dir',
+    });
+
+    const loopA = join(ext, 'loop-a');
+    const loopB = join(ext, 'loop-b');
+    symlinkSync(loopB, loopA);
+    symlinkSync(loopA, loopB);
+    expect(resolveStagingDir(repo, { stagingDir: loopA })).toMatchObject({
+      ok: false,
+      code: 'invalid_staging_dir',
+    });
+
+    expect(resolveStagingDir(repo, { slug: '..' })).toMatchObject({
+      ok: false,
+      code: 'invalid_staging_dir',
+    });
+    expect(resolveStagingDir(repo, { slug: '.' })).toMatchObject({
+      ok: false,
+      code: 'invalid_staging_dir',
+    });
+
+    // Explicit --staging-dir bypasses unused slug validation.
+    expect(resolveStagingDir(repo, { stagingDir: ext, slug: '..' })).toMatchObject({
+      ok: true,
+      path: realpathSync(ext),
+      explicit: true,
+    });
+
+    // Relative HOME falls back to homedir(), while absolute HOME with trailing space is preserved.
+    const relHomeRes = resolveStagingDir(repo, { env: { HOME: 'rel/dir' } });
+    expect(relHomeRes.ok).toBe(true);
+    if (relHomeRes.ok) {
+      expect(relHomeRes.path.startsWith('/')).toBe(true);
+      expect(relHomeRes.path).not.toContain('rel/dir');
+    }
+    const spacedHome = join(ext, 'home ');
+    mkdirSync(spacedHome);
+    const spacedHomeRes = resolveStagingDir(repo, { env: { HOME: spacedHome } });
+    expect(spacedHomeRes.ok).toBe(true);
+    if (spacedHomeRes.ok) {
+      expect(spacedHomeRes.path.startsWith(`${realpathSync(spacedHome)}/`)).toBe(true);
+    }
+
+    // Relative symlink reached via a symlinked parent directory resolves against the real parent.
+    const realSub = join(ext, 'sub');
+    const realTarget = join(ext, 'target');
+    mkdirSync(realSub);
+    mkdirSync(realTarget);
+    const parentAlias = join(freshDir('alias-parent'), 'alias');
+    symlinkSync(realSub, parentAlias);
+    symlinkSync('../target', join(realSub, 'rel-link'));
+    expect(resolveStagingDir(repo, { stagingDir: join(parentAlias, 'rel-link') })).toEqual({
+      ok: true,
+      path: realpathSync(realTarget),
+      explicit: true,
+    });
+
+    // Symlink chain with `..` after a symlink (`to-sub/..`) resolves physically, not lexically.
+    const repoSub = join(repo, 'sub');
+    mkdirSync(repoSub);
+    const toSub = join(ext, 'to-sub');
+    const repoAlias = join(ext, 'repo-alias');
+    symlinkSync(repoSub, toSub);
+    symlinkSync('to-sub/..', repoAlias);
+    expect(resolveStagingDir(repoAlias, { stagingDir: join(repo, 'staging') })).toMatchObject({
+      ok: false,
+      code: 'invalid_staging_dir',
+    });
+
+    // readIdMap returns invalid_map (instead of throwing) on a symlink-loop repoRoot.
+    expect(readIdMap(loopA)).toMatchObject({ ok: false, code: 'invalid_map' });
+
+    expect(isValidRepoSlug('../..')).toBe(false);
+    expect(isValidRepoSlug('example-org/..')).toBe(false);
+    expect(isValidRepoSlug('./repo')).toBe(false);
+    expect(parseGitHubRemote('https://github.com/example-org/..')).toBeNull();
+  });
+
+  test('redacts malformed credentials, remote helpers, and SCP userinfo fail-closed and tightens parseGitHubRemote', () => {
+    const gitWith = (url: string): GitRunner => () => ({ ok: true, stdout: `${url}\n`, stderr: '', exitCode: 0 });
+    const repo = freshDir('redact-repo');
+    const at = '\x40';
+    const sshPrefix = ['ssh', '://'].join('');
+
+    const cases: Array<{ url: string; forbidden: string[] }> = [
+      { url: `https://git.example.test?a=x${at}y/secret_token`, forbidden: ['secret_token', 'a=x'] },
+      { url: `https://user:sec/ret${at}git.example.test/org/repo.git`, forbidden: ['sec/ret', 'sec', 'ret'] },
+      { url: `https://user/sec${at}git.example.test/org/repo.git`, forbidden: ['user/sec', '/sec'] },
+      { url: `https://user:sec\\ret${at}git.example.test/org/repo.git`, forbidden: ['sec', 'ret'] },
+      { url: `${sshPrefix}user:sec/ret${at}git.example.test/org/repo.git`, forbidden: ['sec', 'ret'] },
+      { url: `git_helper::https://user:s3cr3t${at}git.example.test/org/repo.git`, forbidden: ['s3cr3t'] },
+      { url: "ext::sh -c 'curl -H token=s3cr3t'", forbidden: ['s3cr3t', 'curl'] },
+      { url: `user:sec/ret${at}git.example.test:org/repo.git`, forbidden: ['sec/ret', 'sec', 'ret'] },
+      { url: `https://tok_secretToken?x${at}git.example.test/org/repo.git`, forbidden: ['tok_secretToken', 'tok_secrettoken'] },
+      { url: `${sshPrefix}tok_SecretToken#x${at}git.example.test/org/repo.git`, forbidden: ['tok_SecretToken'] },
+      { url: `tok_secret::pass${at}github.com:example-org/example-repo.git`, forbidden: ['tok_secret', 'pass'] },
+      { url: `tok_secret::https://a/b${at}git.example.test/org/repo.git`, forbidden: ['tok_secret'] },
+      { url: `tok_secret::https://pass${at}git.example.test/org/repo.git`, forbidden: ['tok_secret', 'pass'] },
+    ];
+
+    for (const { url, forbidden } of cases) {
+      const res = detectRepoFromGit(repo, gitWith(url));
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        for (const secret of forbidden) {
+          expect(res.detail).not.toContain(secret);
+        }
+      }
+    }
+
+    expect(parseGitHubRemote('https://github.com:example-org/example-repo.git')).toBeNull();
+    expect(parseGitHubRemote(`https://evil.example?next=${at}github.com/example-org/example-repo.git`)).toBeNull();
+    expect(parseGitHubRemote(`https://evil.example#x${at}github.com/example-org/example-repo.git`)).toBeNull();
+    expect(parseGitHubRemote(`https://evil.example\\x${at}github.com/example-org/example-repo.git`)).toBeNull();
+    expect(parseGitHubRemote(`${sshPrefix}git${at}github.com:443/example-org/example-repo.git`)).toEqual({
+      owner: 'example-org',
+      name: 'example-repo',
+      slug: 'example-org/example-repo',
+    });
+  });
+
+  test('uses shared roadmap parser for duplicate Track headings and hardens staged Group/path handling', () => {
+    // Duplicate active Track 1A after a backtick fence closed with a trailing tab.
+    const fenceRepo = freshDir('fence-tab-dup');
+    writeFileSync(
+      join(fenceRepo, 'ROADMAP.md'),
+      [
+        '# Roadmap',
+        '',
+        '## Current Plan',
+        '',
+        '### Group 1: Active',
+        '',
+        '#### Track 1A: First',
+        '_id: wi-111111_',
+        '',
+        '```md',
+        'example',
+        '```\t',
+        '',
+        '#### Track 1A: Duplicate',
+        '_id: wi-222222_',
+        '',
+      ].join('\n'),
+    );
+    expect(loadFilesPlan(fenceRepo)).toMatchObject({ ok: false, code: 'duplicate_track_heading' });
+
+    // Non-Track heading `### Track 1B notes` in Current Plan must not falsely collide with recycled shipped Track 1B.
+    const notesRepo = freshDir('non-track-heading');
+    writeFileSync(
+      join(notesRepo, 'ROADMAP.md'),
+      [
+        '# Roadmap',
+        '',
+        '## Current Plan',
+        '',
+        '### Group 1: Active',
+        '',
+        '### Track 1B notes',
+        '',
+        '#### Track 1A: Active',
+        '_id: wi-111111_',
+        '',
+        '## Shipped',
+        '',
+        '#### Track 1B: First shipped ✓ Shipped',
+        '_id: wi-222222_',
+        '',
+        '#### Track 1B: Recycled shipped ✓ Shipped',
+        '_id: wi-333333_',
+        '',
+      ].join('\n'),
+    );
+    expect(loadFilesPlan(notesRepo)).toMatchObject({ ok: true });
+
+    // renderStagedRoadmap strips `✓ Complete` from open Group option labels so staged ROADMAP.md parses as open.
+    const snap: RemotePlanSnapshot = {
+      schema: SNAPSHOT_SCHEMA,
+      fetchedAt: '2026-12-01T00:00:00Z',
+      repo: 'example-org/example-repo',
+      projectNumber: 1,
+      projectTitle: 'Example Plan',
+      fingerprint: '0'.repeat(64),
+      groupOptions: [{ id: 'opt_1', name: 'Group 1: Active ✓ Complete' }],
+      members: [
+        {
+          workItemId: 'wi-a1b2c3',
+          kind: 'track',
+          issueNumber: 10,
+          issueNodeId: 'I_10',
+          title: 'Track 1A: Open item',
+          state: 'OPEN',
+          url: 'https://github.com/example-org/example-repo/issues/10',
+          authorLogin: 'example-owner',
+          updatedAt: '2026-12-01T00:00:00Z',
+          inProject: true,
+          projectItemId: 'PVTI_10',
+          groupOptionId: 'opt_1',
+          groupOptionName: 'Group 1: Active ✓ Complete',
+          seq: 1,
+          blockedByWorkItemIds: [],
+          blockedByIssueNumbers: [],
+          markerId: 'wi-a1b2c3',
+          markerValid: true,
+          groupFieldCreator: 'example-owner',
+          seqFieldCreator: 'example-owner',
+        },
+      ],
+      excluded: [],
+      warnings: [],
+    };
+    const stagedMd = renderStagedRoadmap(snap);
+    const reparsed = parseRoadmap(stagedMd);
+    expect(reparsed.errors).toEqual([]);
+    expect(reparsed.value.groups[0]?.state).toBe('current-plan');
+    expect(reparsed.value.tracks[0]?.state).not.toBe('shipped');
+
+    // Inline-complete Track inside an active Group may share a recycled label with an archived/shipped Track.
+    const recycledActiveGroupRepo = freshDir('inline-complete-recycled');
+    writeFileSync(
+      join(recycledActiveGroupRepo, 'ROADMAP.md'),
+      [
+        '# Roadmap',
+        '',
+        '## Current Plan',
+        '',
+        '### Group 1: Active',
+        '',
+        '#### Track 1A: Finished ✓ Shipped',
+        '_id: wi-111111_',
+        '',
+        '## Shipped',
+        '',
+        '#### Track 1A: Earlier ✓ Shipped',
+        '_id: wi-222222_',
+        '',
+      ].join('\n'),
+    );
+    expect(loadFilesPlan(recycledActiveGroupRepo)).toMatchObject({ ok: true });
+
+    // Active Track in ## Current Plan / ### Group 1 colliding with a duplicate in ## Shipped / ### Group 2 is rejected.
+    const dupGroupRepo = freshDir('dup-active-vs-shipped-group');
+    writeFileSync(
+      join(dupGroupRepo, 'ROADMAP.md'),
+      '# Roadmap\n\n## Current Plan\n\n### Group 1: Active\n\n#### Track 1A: Active\n_id: wi-aaaaaa_\n\n## Shipped\n\n### Group 2: Earlier\n\n#### Track 1A: Earlier ✓ Shipped\n_id: wi-bbbbbb_\n',
+    );
+    expect(loadFilesPlan(dupGroupRepo)).toMatchObject({ ok: false, code: 'duplicate_track_heading' });
+
+    // Ungrouped recycled Tracks under ## Shipped without inline ✓ Shipped suffix remain accepted.
+    const ungroupedShippedRepo = freshDir('ungrouped-shipped-recycled');
+    writeFileSync(
+      join(ungroupedShippedRepo, 'ROADMAP.md'),
+      '# Roadmap\n\n## Shipped\n\n#### Track 1B: First\n_id: wi-222222_\n\n#### Track 1B: Recycled\n_id: wi-333333_\n',
+    );
+    expect(loadFilesPlan(ungroupedShippedRepo)).toMatchObject({ ok: true });
+
+    // writeStagingFiles rejects empty string and `${symlinkToDir}/.` instead of following them.
+    expect(() => writeStagingFiles('', snap)).toThrow(/cannot be empty/);
+    const realTarget = freshDir('real-staging');
+    const symlinkDir = join(freshDir('symlink-parent'), 'staging-link');
+    symlinkSync(realTarget, symlinkDir);
+    expect(() => writeStagingFiles(`${symlinkDir}/.`, snap)).toThrow(/is not a regular directory/);
   });
 });
