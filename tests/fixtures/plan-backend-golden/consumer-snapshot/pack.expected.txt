@@ -1,0 +1,122 @@
+BINS:
+- bin 1 layer=0 ← {} : 228P 228N 228Q
+- bin 2 layer=1 ← {228N} : 228L 228M
+- bin 3 layer=2 ← {228L,228P,228N,228Q,228M} : 233L 255A 233I 233K 233A 233F
+- bin 4 layer=3 ← {228N,233A} : 233H
+- bin 5 layer=4 ← {233I,233H,233A,228M,233F} : 238E 238G 238A
+- bin 6 layer=5 ← {228N,238E,238G,233I,233H,238A} : 238H
+- bin 7 layer=6 ← {233L,228N,238E,233H,238A,238H,233A} : 235C 235G 235D
+- bin 8 layer=7 ← {235G,233H,233A,235D} : 251E 251B
+- bin 9 layer=7 ← {235C,238A,233A,228M} : 235E
+- bin 10 layer=8 ← {235C,235G,233H,251E,251B} : 230F 230I
+- bin 11 layer=8 ← {238E,235C,238H,251E} : 251C
+- bin 12 layer=9 ← {228N,235G,230F,251E,230I,235D} : 232G 232C
+- bin 13 layer=10 ← {232G,238G,230F} : 256B 256A
+- bin 14 layer=11 ← {256A,228M,235E} : 252A
+- bin 15 layer=12 ← {238G,233I,238A,230F,233A,256A,228M,252A} : 234B 234F
+- bin 16 layer=13 ← {234B,232C,230F} : 239D
+- bin 17 layer=14 ← {234B,238G,256B,230F,239D} : 239A
+- bin 18 layer=15 ← {235G,239A,256B,230F,239D} : 245D 245B
+- bin 19 layer=16 ← {245D,239A,245B,228Q,239D} : 247B 247D
+- bin 20 layer=17 ← {247B,238E,235C,247D,239A,256B,233K,239D,251C,233F} : 248A 248D
+- bin 21 layer=18 ← {247B,248A,247D,255A} : 248E
+- bin 22 layer=19 ← {248A,248E} : 253A
+- bin 23 layer=20 ← {253A,248E,248D} : 254A
+- bin 24 layer=20 ← {253A,245D,248E,247D,233A,234F} : 253B
+- bin 25 layer=21 ← {247B,254A,253B,234F} : 254B
+CRITICAL_PATH: 22 waves through 228P → 228L → 233L → 233H → 238E → 238H → 235C → 251E → 230F → 232G → 256B → 252A → 234B → 239D → 239A → 245D → 247B → 248A → 248E → 253A → 254A → 254B
+TRACK_EDGES (a Track may start once every Track it lists has landed):
+- 228P ← {}
+- 228N ← {}
+- 228Q ← {}
+- 228L ← {228N same-code}
+- 228M ← {228N same-code}
+- 233L ← {228L same-code, 228P same-code}
+- 255A ← {228Q prerequisite}
+- 233I ← {228N same-code}
+- 233K ← {228Q prerequisite}
+- 233A ← {228M same-code}
+- 233F ← {228L same-code}
+- 233H ← {228N same-code, 233A same-code}
+- 238E ← {233L same-code, 233I same-code, 233F same-code}
+- 238G ← {233I same-code}
+- 238A ← {233H same-code, 233A same-code, 228M same-code}
+- 238H ← {228N same-code, 238E same-code, 238G same-code, 233I same-code, 233H same-code, 238A same-code}
+- 235C ← {233L same-code, 238E same-code, 238H same-code}
+- 235G ← {228N same-code, 255A same-code, 233H same-code, 238H same-code, 233A same-code}
+- 235D ← {238A same-code, 233A same-code}
+- 251E ← {235G same-code, 233H same-code, 233A same-code}
+- 251B ← {235C same-code, 235D same-code}
+- 235E ← {235C same-code, 238A same-code, 233A same-code, 228M same-code}
+- 230F ← {235C same-code, 251B same-code}
+- 230I ← {235G same-code, 233H same-code, 251E same-code}
+- 251C ← {238E same-code, 235C same-code, 238H same-code, 251E same-code}
+- 232G ← {251E same-code, 230I same-code, 235D same-code}
+- 232C ← {228N same-code, 235G same-code, 230F same-code}
+- 256B ← {232G same-code, 232C same-code, 238G same-code, 230F same-code}
+- 256A ← {232G same-code, 232C same-code}
+- 252A ← {256A same-code, 228M same-code, 235E same-code}
+- 234B ← {238G same-code, 233I same-code, 230F same-code, 233A same-code, 256A same-code, 252A same-code}
+- 234F ← {238A same-code, 228M same-code, 252A same-code}
+- 239D ← {234B same-code, 232C same-code, 256B same-code, 230F same-code}
+- 239A ← {234B same-code, 238G same-code, 256B same-code, 230F same-code, 239D same-code}
+- 245D ← {235G same-code, 256B same-code, 239D same-code, 234F same-code}
+- 245B ← {239A same-code, 230F same-code}
+- 247B ← {245D same-code, 239A prerequisite, 245B same-code}
+- 247D ← {245D same-code, 228Q prerequisite, 239D same-code}
+- 248A ← {247B same-code, 238E same-code, 235C same-code, 256B same-code, 239D same-code, 251C same-code, 233F same-code}
+- 248D ← {247D prerequisite, 239A same-code, 233K prerequisite}
+- 248E ← {247B same-code, 248A same-code, 247D same-code, 255A same-code}
+- 253A ← {248A same-code, 248E same-code}
+- 254A ← {253A same-code, 248E prerequisite, 248D prerequisite}
+- 253B ← {253A same-code, 245D same-code, 248E same-code, 247D same-code, 233A same-code, 234F same-code}
+- 254B ← {247B same-code, 254A same-code, 253B same-code, 234F same-code}
+SAME_CODE_TO_WRITE (write each on the later Track's _blocked-by: line, name the shared file in its card, then re-pack):
+- 228L ← 228N: docs/runbook/managers.md, tests/test_app_manager.py
+- 228M ← 228N: docs/runbook/review-and-ship.md
+- 233L ← 228L: .claude/skills/app-manager/SKILL.md, docs/runbook/managers.md
+- 233H ← 233A: tests/test_advance.py
+- 238E ← 233L: docs/runbook/managers.md
+- 238H ← 238E: docs/runbook/managers.md
+- 238H ← 238G: docs/runbook/board.md
+- 238H ← 238A: docs/runbook/review-and-ship.md
+- 235C ← 238H: docs/runbook/managers.md
+- 235G ← 255A: .gstack/pregate.json, tests/pregate_map.py
+- 251B ← 235C: src/example_app/cmd_common.py
+- 235E ← 235C: src/example_app/invocation.py
+- 251C ← 251E: docs/runbook/review-and-ship.md
+- 256B ← 232C: docs/designs/app-store.md
+- 256A ← 232C: docs/runbook/managers.md
+- 239D ← 256B: plugins/exapp/server/constants.ts, tests/test_app_store.py
+- 239A ← 239D: tests/test_app_store.py
+- 245D ← 234F: docs/runbook/review-and-ship.md
+- 248E ← 248A: src/example_app/invocation.py
+- 253B ← 253A: docs/runbook/review-and-ship.md
+- 254B ← 254A: docs/agent-runbook.md
+DEPENDS (write on the later Group after you name the bins):
+- bin 2: `_Depends on: Group <bin 1>_`
+- bin 3: `_Depends on: Group <bin 1>, Group <bin 2>_`
+- bin 4: `_Depends on: Group <bin 1>, Group <bin 3>_`
+- bin 5: `_Depends on: Group <bin 2>, Group <bin 3>, Group <bin 4>_`
+- bin 6: `_Depends on: Group <bin 1>, Group <bin 3>, Group <bin 4>, Group <bin 5>_`
+- bin 7: `_Depends on: Group <bin 1>, Group <bin 3>, Group <bin 4>, Group <bin 5>, Group <bin 6>_`
+- bin 8: `_Depends on: Group <bin 3>, Group <bin 4>, Group <bin 7>_`
+- bin 9: `_Depends on: Group <bin 2>, Group <bin 3>, Group <bin 5>, Group <bin 7>_`
+- bin 10: `_Depends on: Group <bin 4>, Group <bin 7>, Group <bin 8>_`
+- bin 11: `_Depends on: Group <bin 5>, Group <bin 6>, Group <bin 7>, Group <bin 8>_`
+- bin 12: `_Depends on: Group <bin 1>, Group <bin 7>, Group <bin 8>, Group <bin 10>_`
+- bin 13: `_Depends on: Group <bin 5>, Group <bin 10>, Group <bin 12>_`
+- bin 14: `_Depends on: Group <bin 2>, Group <bin 9>, Group <bin 13>_`
+- bin 15: `_Depends on: Group <bin 2>, Group <bin 3>, Group <bin 5>, Group <bin 10>, Group <bin 13>, Group <bin 14>_`
+- bin 16: `_Depends on: Group <bin 10>, Group <bin 12>, Group <bin 15>_`
+- bin 17: `_Depends on: Group <bin 5>, Group <bin 10>, Group <bin 13>, Group <bin 15>, Group <bin 16>_`
+- bin 18: `_Depends on: Group <bin 7>, Group <bin 10>, Group <bin 13>, Group <bin 16>, Group <bin 17>_`
+- bin 19: `_Depends on: Group <bin 1>, Group <bin 16>, Group <bin 17>, Group <bin 18>_`
+- bin 20: `_Depends on: Group <bin 3>, Group <bin 5>, Group <bin 7>, Group <bin 11>, Group <bin 13>, Group <bin 16>, Group <bin 17>, Group <bin 19>_`
+- bin 21: `_Depends on: Group <bin 3>, Group <bin 19>, Group <bin 20>_`
+- bin 22: `_Depends on: Group <bin 20>, Group <bin 21>_`
+- bin 23: `_Depends on: Group <bin 20>, Group <bin 21>, Group <bin 22>_`
+- bin 24: `_Depends on: Group <bin 3>, Group <bin 15>, Group <bin 18>, Group <bin 19>, Group <bin 21>, Group <bin 22>_`
+- bin 25: `_Depends on: Group <bin 15>, Group <bin 19>, Group <bin 23>, Group <bin 24>_`
+FOLDER_ONLY (collide only through a folder entry; name files where the code shows them, then re-pack):
+- (none)

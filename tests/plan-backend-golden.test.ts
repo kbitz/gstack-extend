@@ -15,6 +15,20 @@ const COMMANDS = [
   { bin: 'roadmap-id', args: ['migrate', '--dry-run'], golden: 'id-migrate' },
 ];
 
+type GoldenExpectation = {
+  exitCode: number;
+  stream: 'stdout' | 'stderr';
+};
+
+const DEFAULT_EXPECTATION: GoldenExpectation = { exitCode: 0, stream: 'stdout' };
+
+// Refusal goldens lock exact exit code and stderr bytes when a fixture intentionally triggers a refusal.
+const EXPECTED_REFUSALS: Record<string, Record<string, number>> = {
+  'consumer-snapshot': {
+    'id-migrate': 1,
+  },
+};
+
 const IDENTIFIER_PATTERNS = {
   email: /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/,
   'home path': /\/(?:Users|home)\/[^\s/`]+|\b[A-Z]:\\Users\\[^\s\\`]+/i,
@@ -96,8 +110,17 @@ function replaceBuffer(haystack: Buffer, needle: Buffer, replacement: Buffer): B
   return Buffer.concat(parts);
 }
 
-function checkGolden(path: string, label: string, result: RunBinRawResult, repo: string, update: boolean): void {
-  if (result.exitCode !== 0 || result.stderr.length !== 0 || result.stdout.length === 0) {
+function checkGolden(
+  path: string,
+  label: string,
+  result: RunBinRawResult,
+  repo: string,
+  update: boolean,
+  expectation: GoldenExpectation = DEFAULT_EXPECTATION,
+): void {
+  const goldenStream = result[expectation.stream];
+  const otherStream = expectation.stream === 'stdout' ? result.stderr : result.stdout;
+  if (result.exitCode !== expectation.exitCode || otherStream.length !== 0 || goldenStream.length === 0) {
     const action = update ? 'refusing to update golden' : 'invalid command output';
     throw new Error(
       `[${label}] ${action} (exit=${result.exitCode}, stderr bytes=${result.stderr.length}, ` +
@@ -105,7 +128,7 @@ function checkGolden(path: string, label: string, result: RunBinRawResult, repo:
     );
   }
 
-  const normalized = replaceBuffer(result.stdout, Buffer.from(repo, 'utf8'), Buffer.from('<TMPDIR>', 'utf8'));
+  const normalized = replaceBuffer(goldenStream, Buffer.from(repo, 'utf8'), Buffer.from('<TMPDIR>', 'utf8'));
   const normalizedText = normalized.toString('utf8');
   assertScrubbed(normalizedText, label);
   if (update) {
@@ -137,8 +160,10 @@ describe('files-mode planning goldens', () => {
 
   const fixtures = loadFixtures(FIXTURES);
 
-  test('fixture tree includes the repository snapshot and uses generic names', () => {
-    expect(fixtures.map(({ name }) => name)).toContain('repo-snapshot');
+  test('fixture tree includes repository and consumer snapshots and uses generic names', () => {
+    const names = fixtures.map(({ name }) => name);
+    expect(names).toContain('repo-snapshot');
+    expect(names).toContain('consumer-snapshot');
     for (const { name, dir } of fixtures) {
       expect(name).toMatch(/^[a-z0-9-]+$/);
       expect(statSync(join(dir, 'files')).isDirectory()).toBe(true);
@@ -170,7 +195,11 @@ describe('files-mode planning goldens', () => {
             expect(readFileSync(join(repo, path)).equals(before[index]), path).toBe(true);
           }
         }
-        checkGolden(join(fix.dir, `${golden}.expected.txt`), label, result, repo, UPDATE);
+        const refusalExitCode = EXPECTED_REFUSALS[fix.name]?.[golden];
+        const expectation = refusalExitCode !== undefined
+          ? { exitCode: refusalExitCode, stream: 'stderr' as const }
+          : undefined;
+        checkGolden(join(fix.dir, `${golden}.expected.txt`), label, result, repo, UPDATE, expectation);
       }, 60_000);
     }
   }
@@ -184,6 +213,37 @@ describe('files-mode planning goldens', () => {
     const original = 'original\r\n\n';
     writeFileSync(path, original);
     expect(() => checkGolden(path, 'test', result, baseTmp, true)).toThrow('refusing to update golden');
+    expect(readFileSync(path, 'utf8')).toBe(original);
+  });
+
+  test('refusal expectation seeds and compares stderr bytes for expected non-zero exit', () => {
+    const path = join(baseTmp, 'refusal.expected.txt');
+    const repo = join(baseTmp, 'refusal-repo');
+    const expectation: GoldenExpectation = { exitCode: 1, stream: 'stderr' };
+    const result = {
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.from(`REFUSED ${repo}/docs/roadmap-shipped.md:11\n`),
+      exitCode: 1,
+    };
+    checkGolden(path, 'refusal', result, repo, true, expectation);
+    expect(readFileSync(path, 'utf8')).toBe('REFUSED <TMPDIR>/docs/roadmap-shipped.md:11\n');
+    expect(() => checkGolden(path, 'refusal', result, repo, false, expectation)).not.toThrow();
+    expect(() =>
+      checkGolden(path, 'refusal', { ...result, stderr: Buffer.from('other\n') }, repo, false, expectation),
+    ).toThrow('golden drift');
+  });
+
+  test.each([
+    { stdout: Buffer.alloc(0), stderr: Buffer.from('refused\n'), exitCode: 0 },
+    { stdout: Buffer.from('unexpected\n'), stderr: Buffer.from('refused\n'), exitCode: 1 },
+    { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), exitCode: 1 },
+  ])('refusal expectation preserves the golden on invalid output (%j)', (result) => {
+    const path = join(baseTmp, 'existing-refusal.expected.txt');
+    const original = 'original refusal\n';
+    writeFileSync(path, original);
+    const expectation: GoldenExpectation = { exitCode: 1, stream: 'stderr' };
+    expect(() => checkGolden(path, 'refusal', result, baseTmp, true, expectation))
+      .toThrow('refusing to update golden');
     expect(readFileSync(path, 'utf8')).toBe(original);
   });
 

@@ -1,0 +1,11 @@
+### [review:files=src/example_app/board_publish.py|tests/test_board_publish.py] Placeholder title
+- **ID:** wi-7cd1de
+- **Filed by:** worker
+- **Description:** Placeholder text.
+- **Evidence:** Placeholder text.
+- **Found in:** src/example_app/board_publish.py:1020
+- **Upstream severity:** INFORMATIONAL
+- **Context:** Placeholder text.
+- **Effort:** ?
+- **Test gap:** Placeholder text.
+- **Hypothesis (untested):** Placeholder text.

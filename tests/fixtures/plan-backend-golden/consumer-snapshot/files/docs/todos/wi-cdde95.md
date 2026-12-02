@@ -1,0 +1,11 @@
+### [review:files=tests/pregate_map.py|tests/test_pregate_map.py] Placeholder title
+- **ID:** wi-cdde95
+- **Test gap:** Placeholder text.
+- **Description:** Placeholder text.
+- **Hypothesis (untested):** Placeholder text.
+- **Upstream severity:** INFORMATIONAL
+- **Found in:** tests/pregate_map.py:487
+- **Evidence:** Placeholder text.
+- **Context:** Placeholder text.
+- **Revisit when:** Placeholder text.
+- **Effort:** ?

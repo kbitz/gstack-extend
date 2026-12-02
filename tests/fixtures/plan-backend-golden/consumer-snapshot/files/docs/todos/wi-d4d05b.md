@@ -1,0 +1,11 @@
+### [review:files=plugins/exapp/server/watch.ts] Placeholder title
+- **ID:** wi-d4d05b
+- **Filed by:** worker
+- **Test gap:** Placeholder text.
+- **Description:** Placeholder text.
+- **Hypothesis (untested):** Placeholder text.
+- **Upstream severity:** INFORMATIONAL
+- **Found in:** plugins/exapp/server/watch.ts:1033
+- **Evidence:** Placeholder text.
+- **Context:** Placeholder text.
+- **Effort:** ?

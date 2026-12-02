@@ -1,0 +1,1346 @@
+## VOCAB_LINT
+STATUS: pass
+FINDINGS:
+- (none)
+
+## STRUCTURE
+STATUS: pass
+FINDINGS:
+- (none)
+
+## STATE_SECTIONS
+STATUS: pass
+FINDINGS:
+- (none)
+GRAMMAR: v2
+SECTIONS_PRESENT: In Progress, Current Plan, Future, Shipped
+
+## PHASES
+STATUS: skip
+PHASES:
+- (none declared)
+
+## PHASE_INVARIANTS
+STATUS: skip
+FINDINGS:
+- (none declared)
+
+## VERSION_TAG_STALENESS
+STATUS: pass
+FINDINGS:
+- (none)
+
+## VERSION
+CURRENT: 0.5.189
+SOURCE: VERSION
+LATEST_TAG: (none)
+PROGRESS_LATEST: 0.5.185
+CHANGELOG_LATEST: 0.5.189
+RECOMMEND: none
+STATUS: warn
+FINDINGS:
+- No local git tags found — consider tagging releases (git tag v0.5.189)
+
+
+## TAXONOMY
+STATUS: pass
+FINDINGS:
+- (none)
+
+## DOC_LOCATION
+STATUS: pass
+FINDINGS:
+- (none)
+
+## DOC_TYPE_MISMATCH
+STATUS: pass
+FINDINGS:
+- (none)
+
+## ARCHIVE_CANDIDATES
+STATUS: pass
+FINDINGS:
+- (none)
+
+## DEPENDENCIES
+STATUS: pass
+FINDINGS:
+- (none)
+
+## GROUP_DEPS
+STATUS: pass
+FINDINGS:
+- All Group-level dependencies valid (22 groups)
+ADJACENCY:
+- Group 1 ← {}
+- Group 2 ← {}
+- Group 3 ← {}
+- Group 4 ← {}
+- Group 49 ← {}
+- Group 228 ← {}
+- Group 230 ← {233,235,251}
+- Group 232 ← {228,235,251,230}
+- Group 233 ← {228}
+- Group 234 ← {228,233,238,230,256,252}
+- Group 235 ← {228,233,238}
+- Group 238 ← {228,233}
+- Group 239 ← {238,230,232,256,234}
+- Group 245 ← {235,230,256,239}
+- Group 247 ← {228,239,245}
+- Group 248 ← {233,255,238,235,251,256,239,247}
+- Group 251 ← {233,238,235}
+- Group 252 ← {228,235,256}
+- Group 253 ← {233,234,245,247,248}
+- Group 254 ← {234,247,248,253}
+- Group 255 ← {228}
+- Group 256 ← {238,230,232}
+
+## TASK_LIST
+STATUS: info
+TASK: group=228|track=228L|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=228|track=228L|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=228|track=228L|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=228|track=228M|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=228|track=228N|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=228|track=228N|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=228|track=228N|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=228|track=228P|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=228|track=228Q|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=228|track=228Q|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=233|track=233H|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=233|track=233H|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=233|track=233H|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=233|track=233I|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=233|track=233I|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=233|track=233I|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=233|track=233A|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=233|track=233A|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=233|track=233A|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=233|track=233A|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=233|track=233F|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=233|track=233K|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=233|track=233L|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=233|track=233L|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=233|track=233L|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=255|track=255A|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=238|track=238H|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=238|track=238H|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=238|track=238A|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=238|track=238A|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=238|track=238E|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=238|track=238E|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=238|track=238E|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=238|track=238G|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=238|track=238G|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=238|track=238G|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=238|track=238G|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=238|track=238G|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=235|track=235G|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=235|track=235G|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=235|track=235D|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=235|track=235E|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=235|track=235C|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=235|track=235C|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=235|track=235C|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=251|track=251E|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=251|track=251B|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=251|track=251C|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=230|track=230I|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=230|track=230F|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=230|track=230F|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=230|track=230F|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=230|track=230F|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=232|track=232G|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=232|track=232G|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=232|track=232C|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=232|track=232C|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=232|track=232C|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=256|track=256A|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=256|track=256A|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=256|track=256B|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=256|track=256B|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=256|track=256B|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=252|track=252A|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=252|track=252A|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=252|track=252A|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=234|track=234B|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=234|track=234B|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=234|track=234B|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=234|track=234B|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=234|track=234F|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=239|track=239A|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=239|track=239A|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=239|track=239A|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=239|track=239D|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=239|track=239D|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=245|track=245B|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=245|track=245B|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=245|track=245B|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=245|track=245D|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=245|track=245D|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=245|track=245D|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=245|track=245D|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=245|track=245D|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=247|track=247B|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=247|track=247B|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=247|track=247B|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=247|track=247D|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=248|track=248D|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=248|track=248D|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=248|track=248E|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=248|track=248E|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=248|track=248A|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=248|track=248A|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=248|track=248A|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=248|track=248A|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=253|track=253A|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=253|track=253A|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=253|track=253A|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=253|track=253B|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=253|track=253B|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=254|track=254A|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=254|track=254A|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=254|track=254A|title=Placeholder label|effort=S|files=|complete=0
+TASK: group=254|track=254B|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=254|track=254B|title=Placeholder label|effort=M|files=|complete=0
+TASK: group=254|track=254B|title=Placeholder label|effort=S|files=|complete=0
+TOTAL_TASKS: 107
+TOTAL_CURRENT: 107
+TOTAL_FUTURE: 0
+
+## STRUCTURAL_FITNESS
+STATUS: info
+GROUP_COUNT: 17
+TRACK_COUNT: 45
+TASK_COUNT: 107
+GROUP_SIZES: 228=10,233=15,255=1,238=12,235=7,251=3,230=5,232=5,256=5,252=3,234=5,239=5,245=8,247=4,248=8,253=5,254=6
+TRACK_SIZES: 228L=3,228M=1,228N=3,228P=1,228Q=2,233H=3,233I=3,233A=4,233F=1,233K=1,233L=3,255A=1,238H=2,238A=2,238E=3,238G=5,235G=2,235D=1,235E=1,235C=3,251E=1,251B=1,251C=1,230I=1,230F=4,232G=2,232C=3,256A=2,256B=3,252A=3,234B=4,234F=1,239A=3,239D=2,245B=3,245D=5,247B=3,247D=1,248D=2,248E=2,248A=4,253A=3,253B=2,254A=3,254B=3
+IMBALANCE_RATIO: 15.00
+
+## IN_FLIGHT_GROUPS
+STATUS: info
+IN_FLIGHT: 228
+COMPLETE: 1 2 3 4 49
+PRIMARY: 228
+
+## ORIGIN_STATS
+STATUS: info
+TOTAL_OPEN_ORIGIN: 0
+BY_GROUP: 
+
+## SIZE
+STATUS: fail
+FINDINGS:
+- 228L: files=12 exceeds max_files_per_track=8
+- 228N: files=18 exceeds max_files_per_track=8
+- 233H: files=11 exceeds max_files_per_track=8
+- 233I: files=15 exceeds max_files_per_track=8
+- 233A: session_weight=6 exceeds max_session_weight=4 — split into multiple Tracks
+- 233A: files=13 exceeds max_files_per_track=8
+- 233F: files=10 exceeds max_files_per_track=8
+- 233L: files=9 exceeds max_files_per_track=8
+- 238E: files=9 exceeds max_files_per_track=8
+- 238G: session_weight=8 exceeds max_session_weight=4 — split into multiple Tracks
+- 238G: files=19 exceeds max_files_per_track=8
+- 235G: files=9 exceeds max_files_per_track=8
+- 235C: files=14 exceeds max_files_per_track=8
+- 230F: session_weight=6 exceeds max_session_weight=4 — split into multiple Tracks
+- 230F: files=22 exceeds max_files_per_track=8
+- 232C: files=11 exceeds max_files_per_track=8
+- 256B: files=15 exceeds max_files_per_track=8
+- 234B: files=14 exceeds max_files_per_track=8
+- 239A: files=15 exceeds max_files_per_track=8
+- 239D: files=17 exceeds max_files_per_track=8
+- 245B: files=9 exceeds max_files_per_track=8
+- 245D: session_weight=8 exceeds max_session_weight=4 — split into multiple Tracks
+- 245D: files=20 exceeds max_files_per_track=8
+- 247B: files=15 exceeds max_files_per_track=8
+- 248D: files=12 exceeds max_files_per_track=8
+- 248E: files=14 exceeds max_files_per_track=8
+- 248A: session_weight=6 exceeds max_session_weight=4 — split into multiple Tracks
+- 248A: files=24 exceeds max_files_per_track=8
+- 253A: files=9 exceeds max_files_per_track=8
+- 254A: files=9 exceeds max_files_per_track=8
+
+WEIGHT_WARN:
+- 228N: session_weight=5 > max_session_weight=4 — warn (hard-fail is ≥6); set roadmap_max_session_weight if this repo ships weight-5 as one PR
+- 235C: session_weight=5 > max_session_weight=4 — warn (hard-fail is ≥6); set roadmap_max_session_weight if this repo ships weight-5 as one PR
+- 256B: session_weight=5 > max_session_weight=4 — warn (hard-fail is ≥6); set roadmap_max_session_weight if this repo ships weight-5 as one PR
+- 252A: session_weight=5 > max_session_weight=4 — warn (hard-fail is ≥6); set roadmap_max_session_weight if this repo ships weight-5 as one PR
+- 234B: session_weight=5 > max_session_weight=4 — warn (hard-fail is ≥6); set roadmap_max_session_weight if this repo ships weight-5 as one PR
+- 239A: session_weight=5 > max_session_weight=4 — warn (hard-fail is ≥6); set roadmap_max_session_weight if this repo ships weight-5 as one PR
+- 245B: session_weight=5 > max_session_weight=4 — warn (hard-fail is ≥6); set roadmap_max_session_weight if this repo ships weight-5 as one PR
+- 247B: session_weight=5 > max_session_weight=4 — warn (hard-fail is ≥6); set roadmap_max_session_weight if this repo ships weight-5 as one PR
+- 254B: session_weight=5 > max_session_weight=4 — warn (hard-fail is ≥6); set roadmap_max_session_weight if this repo ships weight-5 as one PR
+MAX_TASKS_PER_TRACK: 5
+MAX_SESSION_WEIGHT: 4
+MAX_LOC_PER_TRACK: 300
+MAX_FILES_PER_TRACK: 8
+
+## COLLISIONS
+STATUS: fail
+FINDINGS:
+- 228L-228N: [docs/runbook/managers.md,tests/test_app_manager.py] [PARALLEL]
+- 228M-228N: [docs/runbook/review-and-ship.md] [PARALLEL]
+- 233H-233A: [tests/test_advance.py] [PARALLEL]
+- 238H-238A: [docs/runbook/review-and-ship.md] [PARALLEL]
+- 238H-238E: [docs/runbook/managers.md] [PARALLEL]
+- 238H-238G: [docs/runbook/board.md] [PARALLEL]
+- 235E-235C: [src/example_app/invocation.py] [PARALLEL]
+- 251E-251C: [docs/runbook/review-and-ship.md] [PARALLEL]
+- 239A-239D: [tests/test_app_store.py] [PARALLEL]
+- 248E-248A: [src/example_app/invocation.py] [PARALLEL]
+- 253A-253B: [docs/runbook/review-and-ship.md] [PARALLEL]
+- 254A-254B: [docs/agent-runbook.md] [PARALLEL]
+
+MAX_TRACKS_PER_GROUP: 6
+SHARED_INFRA_STATUS: missing
+
+## PACKING
+STATUS: fail
+FINDINGS:
+- written Groups do not match packer bins — re-run /roadmap Step 2 (draft Tracks, then bin/roadmap-pack)
+- written groups [228L,228M,228N,228P,228Q | 230F,230I | 232C,232G | 233A,233F,233H,233I,233K,233L | 234B,234F | 235C,235D,235E,235G | 238A,238E,238G,238H | 239A,239D | 245B,245D | 247B,247D | 248A,248D,248E | 251B,251C,251E | 252A | 253A,253B | 254A,254B | 255A | 256A,256B]
+- packer bins    [228L,228M | 228N,228P,228Q | 230F,230I | 232C,232G | 233A,233F,233I,233K,233L,255A | 233H | 234B,234F | 235C,235D,235G | 235E | 238A,238E,238G | 238H | 239A | 239D | 245B,245D | 247B,247D | 248A,248D | 248E | 251B,251E | 251C | 252A | 253A | 253B | 254A | 254B | 256A,256B]
+- Track 228L ← 228N same-code edge is missing from Track 228L's `_blocked-by:` (shared: docs/runbook/managers.md, tests/test_app_manager.py) — write it there and re-pack
+- Track 228M ← 228N same-code edge is missing from Track 228M's `_blocked-by:` (shared: docs/runbook/review-and-ship.md) — write it there and re-pack
+- Track 233L ← 228L same-code edge is missing from Track 233L's `_blocked-by:` (shared: .claude/skills/app-manager/SKILL.md, docs/runbook/managers.md) — write it there and re-pack
+- Track 233H ← 233A same-code edge is missing from Track 233H's `_blocked-by:` (shared: tests/test_advance.py) — write it there and re-pack
+- Track 238E ← 233L same-code edge is missing from Track 238E's `_blocked-by:` (shared: docs/runbook/managers.md) — write it there and re-pack
+- Track 238H ← 238E same-code edge is missing from Track 238H's `_blocked-by:` (shared: docs/runbook/managers.md) — write it there and re-pack
+- Track 238H ← 238G same-code edge is missing from Track 238H's `_blocked-by:` (shared: docs/runbook/board.md) — write it there and re-pack
+- Track 238H ← 238A same-code edge is missing from Track 238H's `_blocked-by:` (shared: docs/runbook/review-and-ship.md) — write it there and re-pack
+- Track 235C ← 238H same-code edge is missing from Track 235C's `_blocked-by:` (shared: docs/runbook/managers.md) — write it there and re-pack
+- Track 235G ← 255A same-code edge is missing from Track 235G's `_blocked-by:` (shared: .gstack/pregate.json, tests/pregate_map.py) — write it there and re-pack
+- Track 251B ← 235C same-code edge is missing from Track 251B's `_blocked-by:` (shared: src/example_app/cmd_common.py) — write it there and re-pack
+- Track 235E ← 235C same-code edge is missing from Track 235E's `_blocked-by:` (shared: src/example_app/invocation.py) — write it there and re-pack
+- Track 251C ← 251E same-code edge is missing from Track 251C's `_blocked-by:` (shared: docs/runbook/review-and-ship.md) — write it there and re-pack
+- Track 256B ← 232C same-code edge is missing from Track 256B's `_blocked-by:` (shared: docs/designs/app-store.md) — write it there and re-pack
+- Track 256A ← 232C same-code edge is missing from Track 256A's `_blocked-by:` (shared: docs/runbook/managers.md) — write it there and re-pack
+- Track 239D ← 256B same-code edge is missing from Track 239D's `_blocked-by:` (shared: plugins/exapp/server/constants.ts, tests/test_app_store.py) — write it there and re-pack
+- Track 239A ← 239D same-code edge is missing from Track 239A's `_blocked-by:` (shared: tests/test_app_store.py) — write it there and re-pack
+- Track 245D ← 234F same-code edge is missing from Track 245D's `_blocked-by:` (shared: docs/runbook/review-and-ship.md) — write it there and re-pack
+- Track 248E ← 248A same-code edge is missing from Track 248E's `_blocked-by:` (shared: src/example_app/invocation.py) — write it there and re-pack
+- Track 253B ← 253A same-code edge is missing from Track 253B's `_blocked-by:` (shared: docs/runbook/review-and-ship.md) — write it there and re-pack
+- Track 254B ← 254A same-code edge is missing from Track 254B's `_blocked-by:` (shared: docs/agent-runbook.md) — write it there and re-pack
+
+BINS: 25
+TRACK_EDGES:
+- 228P ← {}
+- 228N ← {}
+- 228Q ← {}
+- 228L ← {228N same-code}
+- 228M ← {228N same-code}
+- 233L ← {228L same-code, 228P same-code}
+- 255A ← {228Q prerequisite}
+- 233I ← {228N same-code}
+- 233K ← {228Q prerequisite}
+- 233A ← {228M same-code}
+- 233F ← {228L same-code}
+- 233H ← {228N same-code, 233A same-code}
+- 238E ← {233L same-code, 233I same-code, 233F same-code}
+- 238G ← {233I same-code}
+- 238A ← {233H same-code, 233A same-code, 228M same-code}
+- 238H ← {228N same-code, 238E same-code, 238G same-code, 233I same-code, 233H same-code, 238A same-code}
+- 235C ← {233L same-code, 238E same-code, 238H same-code}
+- 235G ← {228N same-code, 255A same-code, 233H same-code, 238H same-code, 233A same-code}
+- 235D ← {238A same-code, 233A same-code}
+- 251E ← {235G same-code, 233H same-code, 233A same-code}
+- 251B ← {235C same-code, 235D same-code}
+- 235E ← {235C same-code, 238A same-code, 233A same-code, 228M same-code}
+- 230F ← {235C same-code, 251B same-code}
+- 230I ← {235G same-code, 233H same-code, 251E same-code}
+- 251C ← {238E same-code, 235C same-code, 238H same-code, 251E same-code}
+- 232G ← {251E same-code, 230I same-code, 235D same-code}
+- 232C ← {228N same-code, 235G same-code, 230F same-code}
+- 256B ← {232G same-code, 232C same-code, 238G same-code, 230F same-code}
+- 256A ← {232G same-code, 232C same-code}
+- 252A ← {256A same-code, 228M same-code, 235E same-code}
+- 234B ← {238G same-code, 233I same-code, 230F same-code, 233A same-code, 256A same-code, 252A same-code}
+- 234F ← {238A same-code, 228M same-code, 252A same-code}
+- 239D ← {234B same-code, 232C same-code, 256B same-code, 230F same-code}
+- 239A ← {234B same-code, 238G same-code, 256B same-code, 230F same-code, 239D same-code}
+- 245D ← {235G same-code, 256B same-code, 239D same-code, 234F same-code}
+- 245B ← {239A same-code, 230F same-code}
+- 247B ← {245D same-code, 239A prerequisite, 245B same-code}
+- 247D ← {245D same-code, 228Q prerequisite, 239D same-code}
+- 248A ← {247B same-code, 238E same-code, 235C same-code, 256B same-code, 239D same-code, 251C same-code, 233F same-code}
+- 248D ← {247D prerequisite, 239A same-code, 233K prerequisite}
+- 248E ← {247B same-code, 248A same-code, 247D same-code, 255A same-code}
+- 253A ← {248A same-code, 248E same-code}
+- 254A ← {253A same-code, 248E prerequisite, 248D prerequisite}
+- 253B ← {253A same-code, 245D same-code, 248E same-code, 247D same-code, 233A same-code, 234F same-code}
+- 254B ← {247B same-code, 254A same-code, 253B same-code, 234F same-code}
+
+## PARALLELISM_BUDGET
+IN_FLIGHT_TRACKS: 5
+CAP: 6
+PER_GROUP: 228=5
+COMPLETE_TRACKS: 1A 2A 3A 4A 5A 6A 7A 8A 7B 9A 10A 11A 12A 13A 14A 15A 19A 20A 21A 23A 23B 26A 29A 27A 36A 37A 35A 42A 48A 50A 16A 17A 18A 40A 51A 44A 43A 53A 58A 28A 60A 57A 54A 52A 45A 61A 65A 62A 56A 39A 72A 74A 75A 76A 64A 81A 82A 83A 79A 63A 84A 85A 87A 88A 86A 92A 96A 92B 101A 102A 96B 55A 104A 108A 103A 107A 94A 104B 98A 105A 110A 109B 109A 110B 114A 94C 115A 116A 113A 94B 99B 117A 118A 66A 119A 123A 123E 135A 130A 130B 131A 120A 138A 120C 120D 136A 139A 141B 129A 141A 143A 143B 144B 145A 143C 144C 146B 144A 146C 146A 144D 168A 163A 164A 167A 144G 170A 169A 170B 149A 170C 172C 172B 150A 166A 172A 173A 177A 174B 177B 177C 174A 175B 182A 178A 182B 176B 179A 176C 203A 186B 176A 183E 183D 183C 225B 183A 208A 225C 225A 225D 206B 226C 227B 227A 227C 226D 226G 226A 226I 226F 226K 226H 226J 226N 226P 226L 226M 226O 228C 228G 231C 228K 228J 228I 228A 231G 231I 231H 228H 229H 228O
+STATUS: pass
+FINDINGS:
+- (none)
+
+## FUTURE
+STATUS: pass
+FINDINGS:
+- (none)
+FUTURE_BULLET_COUNT: 108
+FUTURE_SOURCE: file
+
+## STYLE_LINT
+STATUS: warn
+FINDINGS:
+unordered collision 235E ∥ 230F — declare _blocked-by or accept arbitrary order
+unordered collision 251C ∥ 230I — declare _blocked-by or accept arbitrary order
+unordered collision 251C ∥ 252A — declare _blocked-by or accept arbitrary order
+unordered collision 251C ∥ 234F — declare _blocked-by or accept arbitrary order
+unordered collision 251C ∥ 245D — declare _blocked-by or accept arbitrary order
+
+
+## DOC_INVENTORY
+STATUS: info
+FILES:
+- CHANGELOG.md: 0 TODO patterns (root doc)
+- docs/PROGRESS.md: 0 TODO patterns (project doc)
+- docs/ROADMAP.md: 2 TODO patterns (project doc)
+- docs/SPEC.md: 0 TODO patterns (project doc)
+- docs/TODOS.md: 1 TODO patterns (project doc)
+- docs/roadmap-future.md: 0 TODO patterns (unknown)
+- docs/roadmap-shipped.md: 140 TODO patterns (unknown)
+- docs/todos/wi-0168d6.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-026955.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-029c14.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-047040.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-04a895.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-04bdeb.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-04e0ec.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-0547ac.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-059a3a.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-066fe0.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-06abe1.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-06b495.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-08af7c.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-08e8b3.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-0a3e1c.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-0a60cf.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-0a69ff.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-0d31d3.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-0e143b.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-0e7474.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-0f8a4b.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-10ce9f.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-13f88b.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-141f44.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-142072.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-154772.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-164a2d.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-167d24.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-1776c5.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-191f2f.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-1a342a.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-1d6466.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-1d80f8.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-208bdb.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-2298a9.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-2599b8.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-263bac.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-2696ca.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-285ef3.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-28cde7.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-293448.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-2c3b83.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-2c8886.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-2d7723.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-2fe376.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-30efe6.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-310afc.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-32fa41.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-34af5e.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-358b9f.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-36296a.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-37b0cb.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-3dcf44.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-3f86c0.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-4276be.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-43d87a.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-442c15.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-4652e1.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-46c701.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-46d289.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-4a6149.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-4b023c.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-4e1991.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-4e80cc.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-4fb95f.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-50275a.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-50f42f.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-53b02a.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-5778a6.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-5b0087.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-5b3f49.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-5c84b0.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-5ce45c.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-5f0f97.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-628bc5.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-66ba4b.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-681bd5.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-717e16.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-72bfd1.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-757d79.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-7682f9.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-7cd1de.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-7ce372.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-7ce502.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-7dbe39.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-7e3d46.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-801e1f.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-802513.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-80719a.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-81fee2.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-83b400.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-83d8b9.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-862a3d.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-86466f.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-88dd84.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-89d458.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-8def88.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-8f2056.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-92057c.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-92e48a.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-9320e8.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-9348ae.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-956814.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-97455c.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-99ddb2.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-9aba51.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-9b88a3.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-9c1324.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-9eea03.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-9f1bf5.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-9f56ba.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-9fbd01.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-a02f47.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-a19a49.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-a2a9d6.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-a37529.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-a62a1d.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-a63ce9.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-a8f363.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-ab60f6.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-ac5404.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-ad6663.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-ae2205.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-af9a59.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-b323ee.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-b36d12.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-b6289e.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-b8ef98.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-bc1e76.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-c0562a.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-c247cc.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-c29ded.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-c2fb66.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-c45f8c.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-c72926.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-c80e82.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-c9bfb5.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-ca7083.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-caf3d1.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-cc0f07.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-cdde95.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-cfdb63.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-d2a515.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-d3f70f.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-d45258.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-d4d05b.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-d6a9ab.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-d720ef.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-d91f29.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-dbbf0a.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-dd9cb4.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-df15fa.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-e0933b.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-e39b63.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-e39f7c.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-e3eb1c.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-e4beb6.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-e94ab6.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-e94c5f.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-e965a3.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-ea9354.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-ebda3c.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-ec3cf8.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-ee0e1b.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-ef5406.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-f05f8d.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-f128d2.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-f15858.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-f20584.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-f254e6.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-f38356.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-f693c2.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-f71afb.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-f82fd1.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-f92aa2.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-f9c6c3.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-faec0e.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-fb044f.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-fbdc5a.md: 0 TODO patterns (intake doc)
+- docs/todos/wi-fca2b4.md: 0 TODO patterns (intake doc)
+
+TOTAL_FILES: 187
+
+## SCATTERED_TODOS
+STATUS: found
+FINDINGS:
+- docs/roadmap-shipped.md: 140 items
+
+TOTAL_SCATTERED: 140
+
+## UNPROCESSED
+ITEMS: 688
+INTAKE_FILES: 180
+LEGACY_BULLETS: 0
+COMPACT_BULLETS: 0
+STATUS: found
+FINDINGS:
+- 688 unprocessed items awaiting triage (508 in TODOS.md, 180 in docs/todos/)
+
+## TODO_FORMAT
+HEADINGS: 688
+LEGACY_BULLETS: 0
+COMPACT_BULLETS: 0
+INTAKE_FILES: 180
+STATUS: pass
+FINDINGS:
+- (none)
+
+## WORK_ITEM_IDS
+STATUS: fail
+FINDINGS:
+- MISSING_ID: TODOS.md:290 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:300 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:310 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:320 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:330 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:340 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:350 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:360 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:370 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:380 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:390 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:400 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:410 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:420 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:430 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:440 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:450 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:460 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:470 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:480 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:490 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:500 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:510 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:520 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:530 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:540 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:550 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:560 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:570 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:580 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:590 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:600 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:610 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:620 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:630 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:640 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:650 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:660 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:670 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:680 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:691 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:702 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:713 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:724 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:735 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:746 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:757 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:768 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:779 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:788 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:797 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:806 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:815 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:824 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:833 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:844 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:855 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:866 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:877 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:888 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:899 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:910 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:921 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:932 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:942 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:952 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:962 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:972 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:982 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:993 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1004 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1015 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1025 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1035 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1045 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1055 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1066 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1077 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1088 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1099 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1110 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1121 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1132 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1143 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1154 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1165 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1176 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1187 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1198 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1209 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1220 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1231 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1242 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1252 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1262 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1272 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1282 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1291 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1300 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1309 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1318 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1327 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1336 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1345 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1354 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1364 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1374 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1384 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1394 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1404 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1414 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1424 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1434 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1444 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1454 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1464 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1474 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1484 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1494 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1504 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1514 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1524 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1534 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1544 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1554 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1564 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1574 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1584 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1594 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1604 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1614 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1624 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1634 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1644 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1654 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1664 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1674 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1684 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1694 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1704 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1714 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1724 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1734 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1744 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1754 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1764 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1774 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1784 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1794 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1804 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1814 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1824 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1834 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1844 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1854 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1864 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1874 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1884 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1894 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1904 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1914 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1924 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1934 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1944 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1954 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1964 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1974 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1984 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:1995 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2005 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2015 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2025 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2035 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2045 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2055 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2065 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2075 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2085 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2095 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2105 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2115 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2125 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2135 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2145 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2155 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2165 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2175 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2185 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2195 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2205 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2215 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2225 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2235 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2245 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2255 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2265 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2275 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2285 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2295 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2305 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2315 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2325 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2335 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2345 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2355 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2365 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2375 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2385 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2395 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2405 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2415 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2425 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2435 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2445 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2455 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2465 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2475 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2485 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2495 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2505 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2516 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2526 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2536 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2546 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2556 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2566 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2576 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2586 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2596 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2606 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2616 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2626 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2636 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2646 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2656 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2666 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2676 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2686 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2696 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2706 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2716 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2726 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2736 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2746 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2756 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2766 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2776 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2786 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2796 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2806 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2816 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2826 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2836 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2846 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2856 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2866 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2876 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2887 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2897 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2907 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2917 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2927 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2937 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2948 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2958 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2968 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2978 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2988 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:2998 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3008 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3018 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3028 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3038 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3048 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3058 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3068 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3078 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3088 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3098 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3108 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3118 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3128 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3138 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3148 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3158 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3168 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3178 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3188 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3198 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3208 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3218 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3228 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3238 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3249 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3259 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3269 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3279 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3289 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3299 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3310 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3320 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3330 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3340 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3350 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3360 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3370 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3380 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3391 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3401 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3411 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3421 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3431 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3441 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3451 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3461 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3472 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3482 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3492 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3502 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3512 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3522 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3532 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3542 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3552 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3562 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3573 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3584 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3594 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3604 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3614 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3624 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3634 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3644 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3654 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3664 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3674 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3684 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3694 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3704 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3714 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3724 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3734 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3744 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3754 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3764 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3774 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3784 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3794 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3804 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3814 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3824 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3834 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3844 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3854 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3864 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3874 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3884 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3894 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3904 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3914 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3924 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3934 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3944 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3954 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3964 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3974 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3984 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:3994 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4004 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4014 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4024 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4034 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4044 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4054 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4064 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4074 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4084 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4094 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4104 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4114 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4124 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4134 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4144 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4154 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4164 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4174 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4184 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4194 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4204 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4214 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4224 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4234 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4244 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4254 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4264 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4274 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4284 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4294 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4304 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4314 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4324 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4334 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4344 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4354 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4364 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4374 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4384 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4394 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4404 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4414 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4424 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4434 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4444 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4454 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4463 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4474 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4485 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4496 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4507 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4518 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4529 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4540 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4551 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4561 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4571 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4581 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4591 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4601 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4611 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4618 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4628 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4638 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4648 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4658 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4668 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4678 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4688 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4698 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4708 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4718 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4728 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4738 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4748 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4758 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4768 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4778 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4788 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4798 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4808 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4818 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4828 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4838 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4848 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4858 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4868 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4878 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4889 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4900 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4911 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4922 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4933 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4944 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4955 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: TODOS.md:4966 (Placeholder title) — missing - **ID:** wi-<hex> bullet
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: docs/roadmap-future.md (Placeholder label.) — missing **ID:** wi-<hex>
+- MISSING_ID: ROADMAP.md Track 233A — missing _id: wi-<hex>_
+- MISSING_ID: ROADMAP.md Track 235C — missing _id: wi-<hex>_
+- MISSING_ID: ROADMAP.md Track 230F — missing _id: wi-<hex>_
+- MISSING_ID: ROADMAP.md Track 256A — missing _id: wi-<hex>_
+- MISSING_ID: ROADMAP.md Track 252A — missing _id: wi-<hex>_
+- MISSING_ID: ROADMAP.md Track 234B — missing _id: wi-<hex>_
+- MISSING_ID: ROADMAP.md Track 239D — missing _id: wi-<hex>_
+- MISSING_ID: ROADMAP.md Track 248A — missing _id: wi-<hex>_
+- MISSING_ID: ROADMAP.md Track 253B — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 1A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 2A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 3A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 4A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 5A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 6A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 7A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 8A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 7B — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 9A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 10A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 11A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 12A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 13A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 14A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 15A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 19A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 20A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 21A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 23A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 23B — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 26A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 29A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 27A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 36A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 37A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 35A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 42A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 48A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 50A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 16A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 17A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 18A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 40A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 51A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 44A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 43A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 53A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 58A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 28A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 60A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 57A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 54A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 52A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 45A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 61A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 65A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 62A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 56A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 39A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 72A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 74A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 75A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 76A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 64A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 81A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 82A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 83A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 79A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 63A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 84A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 85A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 87A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 88A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 86A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 92A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 96A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 92B — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 101A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 102A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 96B — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 55A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 104A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 108A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 103A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 107A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 94A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 104B — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 98A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 105A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 110A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 109B — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 109A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 110B — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 114A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 94C — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 115A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 116A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 113A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 94B — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 99B — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 117A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 118A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 66A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 119A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 123A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 123E — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 135A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 130A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 130B — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 131A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 120A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 138A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 120C — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 120D — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 136A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 139A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 141B — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 129A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 141A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 143A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 143B — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 144B — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 145A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 143C — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 144C — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 146B — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 144A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 146C — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 146A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 144D — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 168A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 163A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 164A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 167A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 144G — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 170A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 169A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 170B — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 149A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 170C — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 172C — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 172B — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 150A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 166A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 172A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 173A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 177A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 174B — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 177B — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 177C — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 174A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 175B — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 182A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 178A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 182B — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 176B — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 179A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 176C — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 203A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 186B — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 176A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 225A — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 206B — missing _id: wi-<hex>_
+- MISSING_ID: docs/roadmap-shipped.md Track 226M — missing _id: wi-<hex>_
+- Hint: run `bin/roadmap-id migrate` to assign work-item IDs to existing records.
+
+
+## MODE
+DETECTED: triage
+REASON: Valid Groups > Tracks structure found (17 groups)

@@ -1,0 +1,11 @@
+### [review:files=src/example_app/cmd_advance_preflight.py|src/example_app/cmd_advance_drive.py|tests/test_retry.py] Placeholder title
+- **ID:** wi-dbbf0a
+- **Filed by:** worker
+- **Test gap:** Placeholder text.
+- **Description:** Placeholder text.
+- **Hypothesis (untested):** Placeholder text.
+- **Upstream severity:** INFORMATIONAL
+- **Found in:** src/example_app/cmd_advance_preflight.py:1082
+- **Evidence:** Placeholder text.
+- **Context:** Placeholder text.
+- **Effort:** ?

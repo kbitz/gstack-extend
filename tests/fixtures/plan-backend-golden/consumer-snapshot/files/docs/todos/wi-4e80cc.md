@@ -1,0 +1,11 @@
+### [review:files=src/example_app/cmd_common.py|src/example_app/cmd_advance.py|tests/test_retry.py] Placeholder title
+- **ID:** wi-4e80cc
+- **Filed by:** worker
+- **Test gap:** Placeholder text.
+- **Description:** Placeholder text.
+- **Hypothesis (untested):** Placeholder text.
+- **Upstream severity:** INFORMATIONAL
+- **Found in:** src/example_app/cmd_common.py:1889
+- **Evidence:** Placeholder text.
+- **Context:** Placeholder text.
+- **Effort:** ?
