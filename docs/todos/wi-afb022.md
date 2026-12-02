@@ -1,0 +1,11 @@
+### [review:files=skills/implement.md|docs/workflow-handoffs.md|tests/skill-protocols-implement.test.ts|tests/handoff-contract.test.ts] Test gap: Exercise the regression base check across export and handoff edge cases
+- **ID:** wi-afb022
+- **Filed by:** worker
+- **Test gap:** no demonstrated defect; filed under test-gaps=record
+- **Description:** The protocol and parser tests cover the core result format. They do not exercise export input and overlay isolation, dependency writes, launcher cleanup, mixed selected outcomes and per-file reporting, or an unfamiliar advisory value end to end.
+- **Hypothesis (untested):** Add a bounded fixture or installed-agent evaluation with a skipped selected case, filtered-out cases, a deletion-only change, and mixed file outcomes. Verify runtime behavior before adding string assertions. Only exercise crash or timeout behavior under the approved assertion rule.
+- **Upstream severity:** INFORMATIONAL
+- **Found in:** skills/implement.md:506 and docs/workflow-handoffs.md:657
+- **Evidence:** Audit-only coverage on 9565e0a found nine uncovered paths and no regression. Existing producer and consumer probes passed.
+- **Context:** Filed by /review-and-prep on https://github.com/kbitz/gstack-extend/pull/360 at 9565e0a (2026-12-02).
+- **Effort:** ? (user triages in /roadmap)

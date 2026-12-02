@@ -503,6 +503,57 @@ exact commands, working directory, outcomes, and any checks not run with the
 reason. Distinguish pre-existing failures from regressions only when there is
 evidence. Judge checks by exit status, not by prose inside logs.
 
+**Regression base check.** For a plan or card describing a defect fix whose
+changes add or modify a regression test, run only those test cases against the
+base revision before handing off. Resolve the base revision with
+`git merge-base HEAD <target base>`, using the target base the handoff names.
+From the repository root, export that revision with `git archive` into a new
+private directory under `<state-root>/projects/<slug>/implement/`, or `~/scratch/gstack-implement/`
+when that project directory is absent — a scratch export outside the work tree,
+never a worktree or branch. Verify the export preserves the base source,
+configuration and shared fixtures the run relies on. Treat missing or altered
+inputs as setup errors. Copy in the work tree's versions of the added or
+modified test files and the test-only fixtures they read, and no other change
+from this work. For a file containing both a test and the fix, apply only the
+test changes to the exported file. Before linking installed dependencies,
+check that the versions and patches the test uses match the base and that the
+code under test and its local packages resolve inside the export. Check
+editable installs and workspace links as part of that resolution. Keep runner
+writes inside the export. Report `could not run` when these checks cannot be
+met. Never install dependencies or let the runner install them.
+
+Start the base run through the launcher like any other check, with an
+independently written command that enters the export and selects only those
+cases. Use the runner's name or ID filter, or run a file containing only those
+cases. Record the exact command and working directory in `Checks run`. Use
+launcher recovery for a `lost` run before classifying it or removing the export.
+Remove the export after a failed setup before launch or when all attempts have
+finished and runner cleanup is confirmed. When cleanup cannot be
+confirmed, retain the export and record its path under `Pending verification:`.
+
+Classify each file from the exit status and, for this check alone, its log.
+First use `could not run` for an incomplete selection or run, including zero
+matches, skipped cases, a failed export, or a run that ended `lost` or `not completed`.
+An import, collection or setup error is `could not run`, not reproduced. Treat
+missing inputs the test relies on, including Git metadata, as setup errors.
+A selected case failing before an assertion or for a reason unrelated to the
+defect makes its file `could not run`, even when another case reached its assertion.
+For a completed selection, use `reproduced` when a selected case fails on an
+assertion that checks the defect, and `did not reproduce` when every selected
+case passes.
+Use `not applicable` when the plan is not a defect fix or the work adds or
+modifies no regression test. A `reproduced` result satisfies this check. The
+local implementation-defect rule below still governs checks on the fix.
+Report the result observed. Never weaken, skip or delete a test to change it.
+When several test files apply, report the weakest result (`did not reproduce`, then
+`could not run`, then `reproduced`) and name each file with its own result.
+
+Where a new regression test imports a symbol the fix adds, a direct import can
+fail at load. Prefer an entry point present on the base, or use a guarded
+dynamic import so the test can assert the defect and still check the fixed
+behavior. Use an existence assertion only when absence is the defect. Report
+`could not run` with the import reason when the test cannot make that assertion.
+
 Carry genuinely required manual/external verification forward explicitly:
 item, action, expected result, and why it is pending. Do not invent manual
 testing for every task, claim unrun checks passed, or use pending verification
@@ -572,6 +623,15 @@ implementation. Still list required follow-up in `Pending verification:`.
 never credits `Ran:` as verified evidence, and targets `Could not verify:`
 entries first in cycle 1.
 
+Every successful H-A handoff carries exactly one `Regression base check:` line
+immediately after the `- Full suite:` row and before `Pending verification:`,
+in the form `<result>; <test file or reason>` with `<result>` from Step 3.
+After `; `, name the test file and cases for `reproduced`, the test file and
+why it passes on the base for `did not reproduce`, and the reason for
+`could not run` or `not applicable`. List each `could not run` file or whole
+check under `Could not verify:`, whatever the combined result. A `did not
+reproduce` result makes the handoff `done-with-concerns`, with its reason on this line.
+
 Before emitting the prompt, write its exact bytes to a temp file outside the
 repo. Run the Coverage check on that prompt file, never on a rows-only checklist
 file. Then confirm
@@ -582,7 +642,12 @@ prompt file that the `Verification:` block is present in exact shape — bare
 `Verification:` followed immediately (no blank lines) by `  Ran:` with one or
 more `  - ` bullets and `  Could not verify:` with one or more `  - ` bullets
 (each bullet on one line, using `  - none` alone when a sub-list is empty).
-Rebuild from the template if the block is missing or reshaped. Before writing a separate
+Rebuild from the template if the block is missing or reshaped. Then confirm
+that both `grep -c '^Regression base check:' <that file>` and
+`grep -cE '^Regression base check: (reproduced|did not reproduce|could not run|not applicable); [^ <]' <that file>`
+print `1`. Check that the full reason is filled in on that line and it sits
+directly between the Full suite row and `Pending verification:`. Rebuild it
+from the template when any check fails. Before writing a separate
 handoff or checklist file, write its exact bytes to a temp file too. Scan both
 prompt and file text with `gstack-redact --from-file` when available; otherwise
 inspect manually. Emit or save only the scanned text. Strip environment prefixes and URL credentials from
@@ -632,6 +697,7 @@ Coverage: <n> DEFERRED BY USER, <n> BLOCKED; <every item, disposition, evidence;
 Decisions/deviations: <equivalent approaches and explicit scope decisions, or none>
 Checks run: <exact targeted commands, cwd, outcomes, reasons; or none targeted and why>
 - Full suite: not run at this stage; left to /review-and-prep and /ship-and-land under their test policy.
+Regression base check: <reproduced|did not reproduce|could not run|not applicable>; <test file or reason>
 Pending verification: <items, actions, expected results, reasons, or none>
 Verification:
   Ran:
@@ -652,7 +718,8 @@ after it:
 Stage handoff: stage-handoff/v1; stage: implement; next: <review-and-prep|none>; status: <done|done-with-concerns|blocked|needs-context>; head: <full HEAD SHA|none>; plan-sha256: <SHA-256|none>
 
 The prompt above is `next: review-and-prep` with `status: done`, or
-`done-with-concerns` when Pending verification or Risks name an open item. `head` is
+`done-with-concerns` when Pending verification or Risks name an open item or
+the Regression base check reports `did not reproduce`. `head` is
 `git rev-parse HEAD` and `plan-sha256` is `shasum -a 256` of the plan file, or `none`
 when no single plan file was readable.
 

@@ -254,6 +254,7 @@ Coverage: <n> DEFERRED BY USER, <n> BLOCKED; <every item, disposition, evidence;
 Decisions/deviations: <equivalent approaches and explicit scope decisions, or none>
 Checks run: <exact targeted commands, cwd, outcomes, reasons; or none targeted and why>
 - Full suite: not run at this stage; left to /review-and-prep and /ship-and-land under their test policy.
+Regression base check: <reproduced|did not reproduce|could not run|not applicable>; <test file or reason>
 Pending verification: <items, actions, expected results, reasons, or none>
 Verification:
   Ran:
@@ -266,6 +267,68 @@ Preserve: <unrelated changes, or none>
 These are implementation notes and targeted checks, not a completed review.
 Apply /review-and-prep's own scope, review, testing, and readiness gates.
 Stay in this workspace and branch; uncommitted implementation lives here.`);
+  });
+
+  // Value: protects=implement runs defect-fix regression tests on the base in a scratch export, classifies load errors as could not run, emits one Regression base check line verified pre-emit, and marks did not reproduce as done-with-concerns; fails_when=Step 3 rules, template line placement, pre-emit ERE, or stage-status rule drift; why_new=regression base check in /implement; seam=ERE extracted from skill text and evaluated against H-A template variants; no_claim=installed-agent runtime compliance
+  test('requires regression base check on defect fixes with pre-emit ERE and done-with-concerns rule', () => {
+    expect(normalized).toContain('For a plan or card describing a defect fix whose changes add or modify a regression test, run only those test cases against the base revision before handing off.');
+    expect(normalized).toContain('Resolve the base revision with `git merge-base HEAD <target base>`');
+    expect(normalized).toContain('From the repository root, export that revision with `git archive` into a new private directory under `<state-root>/projects/<slug>/implement/`, or `~/scratch/gstack-implement/` when that project directory is absent — a scratch export outside the work tree, never a worktree or branch.');
+    expect(normalized).toContain('check that the versions and patches the test uses match the base and that the code under test and its local packages resolve inside the export');
+    expect(normalized).toContain('enters the export and selects only those cases');
+    expect(normalized).toContain('`reproduced` when a selected case fails on an assertion that checks the defect');
+    expect(normalized).toContain('`did not reproduce` when every selected case passes');
+    expect(normalized).toContain('`could not run` for an incomplete selection or run, including zero matches, skipped cases');
+    expect(normalized).toContain('An import, collection or setup error is `could not run`, not reproduced');
+    expect(normalized).toContain('`not applicable` when the plan is not a defect fix or the work adds or modifies no regression test');
+    expect(normalized).toContain('Where a new regression test imports a symbol the fix adds, a direct import can fail at load. Prefer an entry point present on the base, or use a guarded dynamic import so the test can assert the defect and still check the fixed behavior. Use an existence assertion only when absence is the defect. Report `could not run` with the import reason');
+
+    const handoff = /^```text\n(Run \/review-and-prep[\s\S]*?)\n```/m.exec(content)![1]!;
+    const lines = handoff.split('\n');
+    const regLine = 'Regression base check: <reproduced|did not reproduce|could not run|not applicable>; <test file or reason>';
+    const indices = lines.map((l, i) => (l === regLine ? i : -1)).filter((i) => i >= 0);
+    expect(indices).toHaveLength(1);
+    const idx = indices[0]!;
+    expect(lines[idx - 1]).toBe('- Full suite: not run at this stage; left to /review-and-prep and /ship-and-land under their test policy.');
+    expect(lines[idx + 1]).toStartWith('Pending verification: ');
+
+    const preEmit = normalized.slice(normalized.indexOf('Before emitting the prompt'), normalized.indexOf('For a long checklist'));
+    const eres = [...preEmit.matchAll(/`grep -cE '([^']+)' <that file>`/g)].map((m) => m[1]!);
+    expect(eres).toHaveLength(2);
+    expect(eres[0]).toStartWith('^Coverage:');
+    const regEre = new RegExp(eres[1]!);
+    const labelPattern = /`grep -c '(\^Regression base check:)' <that file>`/.exec(preEmit)?.[1];
+    expect(labelPattern).toBeDefined();
+    const labelEre = new RegExp(labelPattern!);
+    const countMatches = (pattern: RegExp, text: string) => text.split('\n').filter((line) => pattern.test(line)).length;
+
+    for (const filled of [
+      'Regression base check: reproduced; tests/foo.test.ts ("rejects empty input")',
+      'Regression base check: did not reproduce; tests/foo.test.ts passes on base because helper already guarded empty input',
+      'Regression base check: could not run; tests/foo.test.ts imports new symbol added by this fix',
+      'Regression base check: not applicable; feature addition, not a defect fix',
+    ]) {
+      const prompt = handoff.replace(regLine, filled);
+      expect(countMatches(regEre, prompt), filled).toBe(1);
+      expect(countMatches(labelEre, prompt), filled).toBe(1);
+    }
+    for (const invalid of [
+      regLine,
+      'Regression base check: passed; tests/foo.test.ts',
+      'Regression base check: reproduced; <test file or reason>',
+      'Regression base check: reproduced; ',
+      'Regression base check: reproduced;',
+    ]) {
+      expect(countMatches(regEre, handoff.replace(regLine, invalid)), invalid).toBe(0);
+    }
+    const duplicate = handoff.replace(regLine, `Regression base check: reproduced; tests/foo.test.ts\n${regLine}`);
+    expect(countMatches(regEre, duplicate)).toBe(1);
+    expect(countMatches(labelEre, duplicate)).toBe(2);
+
+    expect(normalized).toContain('A `did not reproduce` result makes the handoff `done-with-concerns`, with its reason on this line.');
+    expect(normalized).toContain(
+      'The prompt above is `next: review-and-prep` with `status: done`, or `done-with-concerns` when Pending verification or Risks name an open item or the Regression base check reports `did not reproduce`.',
+    );
   });
 
   test('does not auto-invoke later workflow stages or authorize git/PR mutations', () => {
