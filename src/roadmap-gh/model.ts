@@ -9,12 +9,12 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
-  realpathSync,
+  readlinkSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, parse, resolve } from 'node:path';
 import { findDoc } from '../audit/lib/planning-docs.ts';
 import { extractInlineBulletId, futureBulletParts, isValidWorkItemId } from '../audit/lib/work-item-id.ts';
 import {
@@ -985,42 +985,136 @@ export class UnsafeStagingDirError extends Error {
   override name = 'UnsafeStagingDirError';
 }
 
-function assertNoReplaceableAncestor(stagingDir: string): void {
-  let cursor = dirname(stagingDir);
-  let existingAncestor: string | null = null;
-  while (true) {
-    try {
-      lstatSync(cursor);
-      existingAncestor = cursor;
-      break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
-        throw error;
-      }
-    }
-    const parent = dirname(cursor);
-    if (parent === cursor) break;
-    cursor = parent;
-  }
-  if (existingAncestor === null) return;
+const MAX_STAGING_SYMLINK_HOPS = 40;
 
-  let physical = realpathSync(existingAncestor);
+function checkAncestorDirSafety(
+  stagingDir: string,
+  dirPath: string,
+  st: ReturnType<typeof lstatSync>,
+  currentUid: number | null,
+): void {
+  if ((st.mode & 0o022) !== 0 && (st.mode & 0o1000) === 0) {
+    throw new UnsafeStagingDirError(
+      `Staging directory "${stagingDir}" has group- or world-writable ancestor "${dirPath}" without sticky bit.`,
+    );
+  }
+  if (currentUid !== null && st.uid !== currentUid && st.uid !== 0) {
+    throw new UnsafeStagingDirError(
+      `Staging directory "${stagingDir}" has ancestor "${dirPath}" owned by another user (uid ${st.uid}).`,
+    );
+  }
+}
+
+export function assertNoReplaceableAncestor(stagingDir: string): void {
+  const resolved = resolve(stagingDir);
+  const parentDir = dirname(resolved);
   const currentUid = typeof process.getuid === 'function' ? process.getuid() : null;
-  while (true) {
-    const st = lstatSync(physical);
-    if ((st.mode & 0o022) !== 0 && (st.mode & 0o1000) === 0) {
+  const splitRe = process.platform === 'win32' ? /[\\/]+/ : /\/+/;
+
+  // Walk parentDir left-to-right from filesystem root, checking every traversed
+  // directory and symlink (both logical and symlink-expanded physical chains).
+  let cur = parse(parentDir).root;
+  try {
+    const rootStat = lstatSync(cur);
+    checkAncestorDirSafety(stagingDir, cur, rootStat, currentUid);
+  } catch (error) {
+    if (error instanceof UnsafeStagingDirError) throw error;
+    if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw error;
+  }
+
+  const tail = parentDir.slice(cur.length);
+  const queue = tail.split(splitRe).filter((seg) => seg !== '' && seg !== '.');
+  let hops = 0;
+
+  while (queue.length > 0) {
+    const seg = queue.shift()!;
+    if (seg === '' || seg === '.') continue;
+    if (seg === '..') {
+      cur = dirname(cur);
+      try {
+        const upStat = lstatSync(cur);
+        checkAncestorDirSafety(stagingDir, cur, upStat, currentUid);
+      } catch (error) {
+        if (error instanceof UnsafeStagingDirError) throw error;
+        if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw error;
+      }
+      continue;
+    }
+
+    const next = join(cur, seg);
+    let st: ReturnType<typeof lstatSync>;
+    try {
+      st = lstatSync(next);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ENOENT') {
+        break;
+      }
+      throw error;
+    }
+
+    if (st.isSymbolicLink()) {
+      if (currentUid !== null && st.uid !== currentUid && st.uid !== 0) {
+        throw new UnsafeStagingDirError(
+          `Staging directory "${stagingDir}" traverses symlink "${next}" owned by another user (uid ${st.uid}).`,
+        );
+      }
+      if (++hops > MAX_STAGING_SYMLINK_HOPS) {
+        throw new UnsafeStagingDirError(
+          `Staging directory "${stagingDir}" has too many levels of symbolic links at "${next}".`,
+        );
+      }
+      const linkTarget = readlinkSync(next);
+      if (isAbsolute(linkTarget)) {
+        cur = parse(linkTarget).root;
+        try {
+          const rootStat = lstatSync(cur);
+          checkAncestorDirSafety(stagingDir, cur, rootStat, currentUid);
+        } catch (error) {
+          if (error instanceof UnsafeStagingDirError) throw error;
+          if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw error;
+        }
+        queue.unshift(...linkTarget.slice(cur.length).split(splitRe));
+      } else {
+        queue.unshift(...linkTarget.split(splitRe));
+      }
+      continue;
+    }
+
+    if (!st.isDirectory()) {
       throw new UnsafeStagingDirError(
-        `Staging directory "${stagingDir}" has group- or world-writable ancestor "${physical}" without sticky bit.`,
+        `Staging directory "${stagingDir}" has non-directory ancestor "${next}".`,
       );
+    }
+    checkAncestorDirSafety(stagingDir, next, st, currentUid);
+    cur = next;
+  }
+}
+
+export function assertSafeStagingPath(stagingDir: string): void {
+  const resolved = resolve(stagingDir);
+  assertNoReplaceableAncestor(resolved);
+  const currentUid = typeof process.getuid === 'function' ? process.getuid() : null;
+  try {
+    const st = lstatSync(resolved);
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw new UnsafeStagingDirError(`Staging path "${resolved}" is not a regular directory.`);
     }
     if (currentUid !== null && st.uid !== currentUid && st.uid !== 0) {
       throw new UnsafeStagingDirError(
-        `Staging directory "${stagingDir}" has ancestor "${physical}" owned by another user (uid ${st.uid}).`,
+        `Staging directory "${resolved}" is owned by another user (uid ${st.uid}).`,
       );
     }
-    const parent = dirname(physical);
-    if (parent === physical) break;
-    physical = parent;
+    if ((st.mode & 0o022) !== 0) {
+      throw new UnsafeStagingDirError(
+        `Staging directory "${resolved}" is group- or world-writable; pass a private (0700) directory.`,
+      );
+    }
+  } catch (error) {
+    if (error instanceof UnsafeStagingDirError) throw error;
+    if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+      throw error;
+    }
   }
 }
 
@@ -1032,7 +1126,7 @@ function assertNoReplaceableAncestor(stagingDir: string): void {
 export function writeStagingFiles(
   stagingDir: string,
   snapshot: RemotePlanSnapshot,
-  options?: { verifyContainment?: () => void },
+  options?: { verifyContainment?: () => void; rawStagingPath?: string },
 ): WriteStagingResult {
   if (stagingDir.trim() === '') {
     throw new Error('Staging path cannot be empty.');
@@ -1042,16 +1136,19 @@ export function writeStagingFiles(
   const snapshotContent = `${JSON.stringify(snapshot, null, 2)}\n`;
   const roadmapContent = renderStagedRoadmap(snapshot);
 
-  // Verify containment before touching the filesystem, and record whether stagingDir already existed.
+  // Verify containment and path safety before touching the filesystem.
   if (options?.verifyContainment) {
     options.verifyContainment();
   }
-  assertNoReplaceableAncestor(stagingDir);
+  if (options?.rawStagingPath !== undefined) {
+    assertSafeStagingPath(options.rawStagingPath);
+  }
+  assertSafeStagingPath(stagingDir);
   let existedBefore = false;
   try {
     const pre = lstatSync(stagingDir);
     if (pre.isSymbolicLink() || !pre.isDirectory()) {
-      throw new Error(`Staging path "${stagingDir}" is not a regular directory.`);
+      throw new UnsafeStagingDirError(`Staging path "${stagingDir}" is not a regular directory.`);
     }
     existedBefore = true;
   } catch (error) {
@@ -1066,14 +1163,24 @@ export function writeStagingFiles(
   if (options?.verifyContainment) {
     options.verifyContainment();
   }
+  if (options?.rawStagingPath !== undefined) {
+    assertNoReplaceableAncestor(options.rawStagingPath);
+  }
+  assertNoReplaceableAncestor(stagingDir);
+  const currentUid = typeof process.getuid === 'function' ? process.getuid() : null;
   const stagingLstat = lstatSync(stagingDir);
   if (stagingLstat.isSymbolicLink() || !stagingLstat.isDirectory()) {
-    throw new Error(`Staging path "${stagingDir}" is not a regular directory.`);
+    throw new UnsafeStagingDirError(`Staging path "${stagingDir}" is not a regular directory.`);
+  }
+  if (currentUid !== null && stagingLstat.uid !== currentUid && stagingLstat.uid !== 0) {
+    throw new UnsafeStagingDirError(
+      `Staging directory "${stagingDir}" is owned by another user (uid ${stagingLstat.uid}).`,
+    );
   }
   if (!existedBefore) {
     chmodSync(stagingDir, 0o700);
   } else if ((stagingLstat.mode & 0o022) !== 0) {
-    throw new Error(
+    throw new UnsafeStagingDirError(
       `Staging directory "${stagingDir}" is group- or world-writable; pass a private (0700) directory.`,
     );
   }

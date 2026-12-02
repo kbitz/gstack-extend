@@ -73,7 +73,7 @@ Missing, duplicate, malformed, or mismatched markers on admitted issues are surf
 
 - **`Group`** (single-select field): maps active Roadmap Groups (`Group <num>: <name>`) in option order.
 - **`Seq`** (number field): 1-based sequence within each Group.
-- **Native `blocked-by` issue relationships**: maps Track `_blocked-by:` dependencies (resolving both `wi-<hex>` and `Track <id>` references). A Track label shared by two or more work items is refused (`ambiguous_blocker`).
+- **Native `blocked-by` issue relationships**: maps Track `_blocked-by:` dependencies (resolving both `wi-<hex>` and `Track <id>` references). A Track label shared by two or more work items is refused when referenced by an active Track (`ambiguous_blocker`).
 - **GitHub due-date / Date fields**: **left completely untouched** for their usual purpose. `bin/roadmap-gh` never reads due-date values for planning logic and never emits any diff operation touching a Date/due-date field.
 
 ## CLI: `bin/roadmap-gh` (read-only)

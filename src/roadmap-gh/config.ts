@@ -709,22 +709,115 @@ function findGitWorktreeRoot(startDir: string): string | null {
   }
 }
 
+function isTrustedGitWorktreeRoot(dir: string, currentUid: number | null): boolean {
+  try {
+    const dirStat = lstatSync(dir);
+    if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) return false;
+    if ((dirStat.mode & 0o022) !== 0 && (dirStat.mode & 0o1000) === 0) return false;
+    if (currentUid !== null && dirStat.uid !== currentUid && dirStat.uid !== 0) return false;
+
+    const gitStat = lstatSync(join(dir, '.git'));
+    if (gitStat.isSymbolicLink() || (!gitStat.isDirectory() && !gitStat.isFile())) return false;
+    if ((gitStat.mode & 0o022) !== 0) return false;
+    if (currentUid !== null && gitStat.uid !== currentUid && gitStat.uid !== 0) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function findTrustedGitWorktreeRoot(startDir: string): string | null {
+  const currentUid = typeof process.getuid === 'function' ? process.getuid() : null;
+  let cursor = startDir;
+  while (true) {
+    if (cursor !== startDir) {
+      try {
+        const st = lstatSync(cursor);
+        if (currentUid !== null && st.uid !== currentUid && st.uid !== 0) return null;
+      } catch {
+        return null;
+      }
+    }
+    try {
+      if (existsSync(join(cursor, '.git'))) {
+        return cursor === startDir || isTrustedGitWorktreeRoot(cursor, currentUid) ? cursor : null;
+      }
+    } catch {
+      return null;
+    }
+    const parent = dirname(cursor);
+    if (parent === cursor) return null;
+    cursor = parent;
+  }
+}
+
 /**
  * Resolve the enclosing Git worktree root for `start` once.
- * Returns the worktree root only when `start` lies below it; otherwise returns `start` unchanged.
+ * Returns the worktree root only when `start` is an existing directory that lies below a
+ * trusted Git worktree root; otherwise returns `start` unchanged.
  */
 export function resolveRepoRoot(start: string): string {
   let canonicalStart: string;
   try {
-    canonicalStart = canonicalizePath(start);
+    if (!statSync(start).isDirectory()) {
+      return start;
+    }
+    canonicalStart = realpathSync(start);
   } catch {
     return start;
   }
-  const gitRoot = findGitWorktreeRoot(canonicalStart);
+  const gitRoot = findTrustedGitWorktreeRoot(canonicalStart);
   if (gitRoot !== null && gitRoot !== canonicalStart) {
     return gitRoot;
   }
   return start;
+}
+
+function computeDefaultStagingRawPath(
+  containmentRoot: string,
+  opts: Omit<ResolveStagingDirOptions, 'stagingDir'>,
+): { ok: true; rawPath: string } | { ok: false; detail: string; fix: string } {
+  const env = opts.env ?? process.env;
+  const rawHome = env['HOME'] ?? '';
+  let home = rawHome.trim() !== '' && isAbsolute(rawHome) ? rawHome : '';
+  if (home === '') {
+    for (const get of [homedir, () => userInfo().homedir]) {
+      try { const c = get(); if (c && isAbsolute(c)) { home = c; break; } } catch { /* try next */ }
+    }
+  }
+  if (home === '') return { ok: false, detail: 'Unable to determine an absolute HOME directory.', fix: 'Set an absolute HOME or pass --staging-dir <path>.' };
+  const slug = (opts.slug?.trim() || basename(containmentRoot)).replace(/[^A-Za-z0-9._-]+/g, '-');
+  if (slug === '' || slug === '.' || slug === '..') {
+    return { ok: false, detail: `Invalid staging slug "${slug}"`, fix: 'Pass a non-empty slug that is not "." or "..", or pass an explicit --staging-dir outside the repository.' };
+  }
+
+  const rawStateRoot = env.GSTACK_STATE_ROOT?.trim() || env.GSTACK_HOME?.trim() || join(home, '.gstack');
+  let defaultPath = join(home, 'scratch', 'gstack-roadmap-gh', slug, 'staging');
+  if (isAbsolute(rawStateRoot)) {
+    const projectDir = join(rawStateRoot, 'projects', slug);
+    try { if (existsSync(projectDir) && statSync(projectDir).isDirectory()) defaultPath = join(projectDir, 'roadmap-gh', 'staging'); } catch { /* fallback */ }
+  }
+  return { ok: true, rawPath: defaultPath };
+}
+
+/**
+ * Compute the uncanonicalized default staging path so callers can inspect logical
+ * ancestors and leaf symlinks before `resolveStagingDir` dereferences them.
+ */
+export function resolveDefaultStagingRawPath(
+  repoRoot: string,
+  opts: Omit<ResolveStagingDirOptions, 'stagingDir'> = {},
+): string | null {
+  let canonicalRepo: string;
+  try {
+    canonicalRepo = canonicalizePath(repoRoot);
+  } catch {
+    return null;
+  }
+  const gitRoot = findGitWorktreeRoot(canonicalRepo);
+  const containmentRoot = gitRoot !== null && isInsideOrEqual(canonicalRepo, gitRoot) ? gitRoot : canonicalRepo;
+  const res = computeDefaultStagingRawPath(containmentRoot, opts);
+  return res.ok ? res.rawPath : null;
 }
 
 /**
@@ -767,26 +860,9 @@ export function resolveStagingDir(
     return { ok: true, path: candidate, explicit: true };
   }
 
-  const env = opts.env ?? process.env;
-  const rawHome = env['HOME'] ?? '';
-  let home = rawHome.trim() !== '' && isAbsolute(rawHome) ? rawHome : '';
-  if (home === '') {
-    for (const get of [homedir, () => userInfo().homedir]) {
-      try { const c = get(); if (c && isAbsolute(c)) { home = c; break; } } catch { /* try next */ }
-    }
-  }
-  if (home === '') return failStaging('Unable to determine an absolute HOME directory.', 'Set an absolute HOME or pass --staging-dir <path>.');
-  const slug = (opts.slug?.trim() || basename(containmentRoot)).replace(/[^A-Za-z0-9._-]+/g, '-');
-  if (slug === '' || slug === '.' || slug === '..') {
-    return failStaging(`Invalid staging slug "${slug}"`, 'Pass a non-empty slug that is not "." or "..", or pass an explicit --staging-dir outside the repository.');
-  }
-
-  const rawStateRoot = env.GSTACK_STATE_ROOT?.trim() || env.GSTACK_HOME?.trim() || join(home, '.gstack');
-  let defaultPath = join(home, 'scratch', 'gstack-roadmap-gh', slug, 'staging');
-  if (isAbsolute(rawStateRoot)) {
-    const projectDir = join(rawStateRoot, 'projects', slug);
-    try { if (existsSync(projectDir) && statSync(projectDir).isDirectory()) defaultPath = join(projectDir, 'roadmap-gh', 'staging'); } catch { /* fallback */ }
-  }
+  const rawDefault = computeDefaultStagingRawPath(containmentRoot, opts);
+  if (!rawDefault.ok) return failStaging(rawDefault.detail, rawDefault.fix);
+  const defaultPath = rawDefault.rawPath;
 
   let canonicalDefault: string;
   try { canonicalDefault = canonicalizePath(defaultPath); } catch (error) {

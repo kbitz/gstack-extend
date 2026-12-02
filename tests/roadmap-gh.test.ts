@@ -2443,4 +2443,87 @@ describe('Track 116C read-path fixes', () => {
       chmodSync(shared, 0o700);
     }
   });
+
+  test('T2 review: keep an invalid repository path invalid', () => {
+    const repo = freshDir('t2-invalid-path');
+    mkdirSync(join(repo, '.git'), { recursive: true });
+    mkdirSync(join(repo, '.gstack'), { recursive: true });
+    const roadmap = join(repo, 'ROADMAP.md');
+    writeFileSync(roadmap, '# Roadmap\n\n## Current Plan\n\n### Group 1: Core\n\n#### Track 1A: Core\n_id: wi-a1b2c3_\n');
+    writeFileSync(join(repo, '.gstack', 'roadmap-gh-map.json'), `${JSON.stringify(makeBaseIdMap(), null, 2)}\n`);
+
+    for (const path of ['missing-subdir', 'ROADMAP.md']) {
+      const result = runCli(['plan', path], { cwd: repo, ghRunner: makeFixtureGhRunner() });
+      expect(result.exitCode).toBe(2);
+    }
+  });
+
+  test('T2 review: an implicit repository root must have a trusted Git marker', () => {
+    const outer = freshDir('t2-untrusted-git');
+    const child = join(outer, 'child');
+    mkdirSync(join(child, '.gstack'), { recursive: true });
+    writeFileSync(
+      join(child, 'ROADMAP.md'),
+      '# Roadmap\n\n## Current Plan\n\n### Group 1: Core\n\n#### Track 1A: Core\n_id: wi-a1b2c3_\n',
+    );
+    writeFileSync(join(child, '.gstack', 'roadmap-gh-map.json'), `${JSON.stringify(makeBaseIdMap(), null, 2)}\n`);
+
+    const marker = join(outer, '.git');
+    // The enclosing directory's marker is writable by unrelated users.
+    writeFileSync(marker, 'gitdir: metadata\n');
+    try {
+      chmodSync(marker, 0o666);
+      const result = runCli(['plan', '--json'], { cwd: child, ghRunner: makeFixtureGhRunner() });
+      expect(result.exitCode).toBe(0);
+    } finally {
+      chmodSync(marker, 0o600);
+    }
+  });
+
+  test('T4 review: pull refuses an alias through an unsafe parent', () => {
+    const repo = freshDir('t4-alias-repo');
+    mkdirSync(join(repo, '.gstack'), { recursive: true });
+    writeFileSync(join(repo, '.gstack', 'roadmap-gh-map.json'), `${JSON.stringify(makeBaseIdMap(), null, 2)}\n`);
+
+    const shared = freshDir('t4-alias-shared');
+    const target = freshDir('t4-alias-target');
+    const link = join(shared, 'alias');
+    symlinkSync(target, link);
+    const stage = join(link, 'nested', 'stage');
+    const physicalStage = join(realpathSync(target), 'nested', 'stage');
+
+    try {
+      chmodSync(shared, 0o777);
+      const result = runCli(['pull', '--staging-dir', stage, repo], {
+        ghRunner: makeFixtureGhRunner(),
+        env: { ...process.env, HOME: freshDir('t4-alias-home') },
+      });
+      expect(result.exitCode).toBe(2);
+      expect(result.stderr).toContain('ERROR unsafe_staging_dir:');
+      expect(existsSync(physicalStage)).toBe(false);
+
+      // Direct writeStagingFiles also refuses logical symlinks under an unsafe parent.
+      expect(() => writeStagingFiles(stage, makeFutureSnapshot([]))).toThrow(UnsafeStagingDirError);
+    } finally {
+      chmodSync(shared, 0o700);
+    }
+  });
+
+  test('T4 review: pull refuses a staging leaf that is a symlink', () => {
+    const repo = freshDir('t4-leaf-repo');
+    mkdirSync(join(repo, '.gstack'), { recursive: true });
+    writeFileSync(join(repo, '.gstack', 'roadmap-gh-map.json'), `${JSON.stringify(makeBaseIdMap(), null, 2)}\n`);
+
+    const target = freshDir('t4-leaf-target');
+    const leaf = join(freshDir('t4-leaf-parent'), 'stage');
+    symlinkSync(target, leaf);
+
+    const result = runCli(['pull', '--staging-dir', leaf, repo], {
+      ghRunner: makeFixtureGhRunner(),
+      env: { ...process.env, HOME: freshDir('t4-leaf-home') },
+    });
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toContain('ERROR unsafe_staging_dir:');
+    expect(existsSync(join(target, 'snapshot.json'))).toBe(false);
+  });
 });
