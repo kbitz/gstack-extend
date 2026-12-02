@@ -28,7 +28,7 @@ import type { ProjectSingleSelectOption, RemoteIssue, RemotePlanState } from './
 export const SNAPSHOT_SCHEMA = 'roadmap-gh-snapshot/v1' as const;
 export const PLAN_SCHEMA = 'roadmap-gh-plan/v1' as const;
 
-const HIDDEN_MARKER_COMMENT_RE = /^\s*roadmap-gh:id=([^\n]*?)\s*$/;
+const HIDDEN_MARKER_COMMENT_RE = /^\s*roadmap-gh:id=([^\n]*)(?:\n\s*)?$/;
 const GROUP_LABEL_PREFIX_RE = /^Group\s+(\d+)\b/i;
 
 export type ExtractedMarker = {

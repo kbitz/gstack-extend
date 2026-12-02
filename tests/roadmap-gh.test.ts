@@ -1805,15 +1805,43 @@ describe('Track 116B input-parsing hardening', () => {
       line: null,
     });
 
-    // Linear-time scanning on repeated unclosed `<!A` and `<!DOCTYPE ` sequences.
+    // Linear-time scanning on repeated unclosed `<!A`, `<!DOCTYPE `, `<!DOCTYPE[`, and ReDoS whitespace.
     const unclosedDecls = `<div>\n${'<!A'.repeat(20000)}\n${'<!DOCTYPE '.repeat(5000)}`;
     expect(extractWorkItemMarker(unclosedDecls)).toEqual({ id: null, duplicate: false, malformed: [] });
+    expect(extractWorkItemMarker(`${'<!DOCTYPE['.repeat(6500)}]`)).toEqual({ id: null, duplicate: false, malformed: [] });
+    expect(extractWorkItemMarker(`<!-- roadmap-gh:id=${' '.repeat(50000)}\nx -->`)).toEqual({ id: null, duplicate: false, malformed: [] });
     const repeatedDecl = `<div>\n${'<!A'.repeat(20000)}\n${'<!DOCTYPE "a>b" '.repeat(5000)}\n</div>\n\n<!-- roadmap-gh:id=wi-a1b2c3 -->\n`;
     expect(extractWorkItemMarker(repeatedDecl)).toEqual({
       id: 'wi-a1b2c3',
       duplicate: false,
       malformed: [],
     });
+
+    // Multi-chunk DOCTYPE internal subset preserves open quote/comment state across blank lines.
+    const splitQuotedDoctype = [
+      '<!DOCTYPE html [',
+      '  <!ENTITY a "1">',
+      '  <!ENTITY b "foo>',
+      '',
+      '  ]>',
+      '  ">',
+      '',
+      '<!-- roadmap:plan_backend=github -->',
+      ']>',
+      '',
+    ].join('\n');
+    expect(readPlanBackend(splitQuotedDoctype)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+
+    // Unclosed prose `<style>` before a later balanced `<style scoped>x</style>` does not drop a real marker.
+    const laterBalancedStyle = [
+      'Never put <style> in README files.',
+      '',
+      '<!-- roadmap:plan_backend=github -->',
+      '',
+      'To scope CSS use <style scoped>x</style>.',
+      '',
+    ].join('\n');
+    expect(readPlanBackend(laterBalancedStyle)).toEqual({ ok: true, backend: 'github', explicit: true, line: 3 });
   });
 
   test('ignores markers nested inside outer HTML comments and preserves markers after bogus attribute prose', () => {

@@ -24,8 +24,8 @@ export const MAX_GRAPHQL_INT32 = 2_147_483_647;
 
 const REPO_SLUG_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 const GITHUB_LOGIN_RE = /^[A-Za-z0-9][A-Za-z0-9_[\]-]*$/;
-const PLAN_BACKEND_COMMENT_RE = /^[ \t]*roadmap:plan_backend=([^\n]*?)[ \t]*$/;
-const INDENTED_PLAN_BACKEND_RE = /<!--[ \t]*roadmap:plan_backend=[^\n]*?[ \t]*-->/;
+const PLAN_BACKEND_COMMENT_RE = /^[ \t]*roadmap:plan_backend=([^\n]*)$/;
+const INDENTED_PLAN_BACKEND_RE = /<!--[ \t]*roadmap:plan_backend=[^\n]*?-->/;
 
 export type PlanBackendResult =
   | { ok: true; backend: PlanBackend; explicit: boolean; line: number | null }
@@ -82,14 +82,33 @@ function errMsg(e: unknown): string {
 type HtmlScanState = {
   openRawTextTag: string | null;
   openConstruct: 'comment' | 'cdata' | 'pi' | 'doctype' | null;
+  doctypeQuote: '"' | "'" | null;
+  doctypeInComment: boolean;
 };
 
-function scanDoctypeEnd(raw: string, start: number, startInSubset = false, dead?: Set<number>): { end: number; openSubset: boolean } {
+function scanDoctypeEnd(
+  raw: string,
+  start: number,
+  state: HtmlScanState,
+  startInSubset = false,
+  dead?: Set<number>,
+): { end: number; openSubset: boolean } {
   let j = startInSubset ? start : start + 9;
   const n = raw.length;
   let inSubset = startInSubset;
-  let quote: string | null = null;
+  let quote: '"' | "'" | null = startInSubset ? state.doctypeQuote : null;
+  let inComment = startInSubset ? state.doctypeInComment : false;
   const visited: number[] = [];
+  const flushDead = (): { end: number; openSubset: boolean } => {
+    if (dead) { dead.add(start * 2); for (const v of visited) dead.add(v); }
+    return { end: -1, openSubset: false };
+  };
+  if (inComment) {
+    const cEnd = raw.indexOf('-->', j);
+    if (cEnd === -1) return { end: -1, openSubset: true };
+    j = cEnd + 3;
+    inComment = false;
+  }
   while (j < n) {
     if (quote !== null) {
       if (raw[j] === quote) quote = null;
@@ -98,23 +117,28 @@ function scanDoctypeEnd(raw: string, start: number, startInSubset = false, dead?
     }
     if (inSubset && raw.startsWith('<!--', j)) {
       const cEnd = raw.indexOf('-->', j + 4);
-      if (cEnd === -1) return { end: -1, openSubset: true };
+      if (cEnd === -1) { state.doctypeQuote = null; state.doctypeInComment = true; return { end: -1, openSubset: true }; }
       j = cEnd + 3;
       continue;
     }
     const ch = raw[j]!;
     if (!inSubset && ch === '<') {
-      if (dead?.has(j)) return { end: -1, openSubset: false };
-      if (dead) visited.push(j);
+      if (dead?.has(j * 2)) return flushDead();
+      if (dead) visited.push(j * 2);
+    } else if (ch === '[') {
+      if (dead?.has(j * 2 + 1)) return flushDead();
+      if (dead) visited.push(j * 2 + 1);
+      inSubset = true;
+      j += 1;
+      continue;
     }
     if (ch === '"' || ch === "'") quote = ch;
-    else if (ch === '[') inSubset = true;
     else if (ch === ']' && inSubset) inSubset = false;
-    else if (ch === '>' && !inSubset) return { end: j + 1, openSubset: false };
+    else if (ch === '>' && !inSubset) { state.doctypeQuote = null; state.doctypeInComment = false; return { end: j + 1, openSubset: false }; }
     j += 1;
   }
-  if (!inSubset && dead) { dead.add(start); for (const v of visited) dead.add(v); }
-  return { end: -1, openSubset: inSubset };
+  if (inSubset) { state.doctypeQuote = quote; state.doctypeInComment = false; return { end: -1, openSubset: true }; }
+  return flushDead();
 }
 
 function extractHtmlComments(
@@ -139,7 +163,7 @@ function extractHtmlComments(
   while (i < n) {
     if (state.openConstruct !== null) {
       if (state.openConstruct === 'doctype') {
-        const d = scanDoctypeEnd(raw, i, true);
+        const d = scanDoctypeEnd(raw, i, state, true);
         if (d.end === -1) break;
         state.openConstruct = null;
         step(d.end);
@@ -198,8 +222,8 @@ function extractHtmlComments(
         if (nextGt < i) { const p = raw.indexOf('>', i + 2); nextGt = p === -1 ? n : p; }
         if (raw.slice(i, i + 9).toLowerCase() === '<!doctype' && /[\s[>]/.test(raw[i + 9] ?? '')) {
           if (nextBr < i) { const p = raw.indexOf('[', i + 9); nextBr = p === -1 ? n : p; }
-          if ((nextGt < n || nextBr < n) && !doctypeDead?.has(i)) {
-            const d = scanDoctypeEnd(raw, i, false, (doctypeDead ??= new Set()));
+          if ((nextGt < n || nextBr < n) && !doctypeDead?.has(i * 2)) {
+            const d = scanDoctypeEnd(raw, i, state, false, (doctypeDead ??= new Set()));
             if (d.end !== -1) { step(d.end); continue; }
             if (d.openSubset) { state.openConstruct = 'doctype'; break; }
           }
@@ -304,9 +328,15 @@ export function collectMarkdownHtmlTokens(content: string): ActiveHtmlToken[] {
   collect(tokens, 0, 0);
 
   const lastCloser: Record<string, number> = { comment: -1, cdata: -1, pi: -1, doctype: -1, script: -1, style: -1, textarea: -1 };
-  const lastPreCloser = new Map<number, number>();
-  const closeTags: Array<[string, RegExp]> = ['script', 'style', 'textarea'].map((t) => [t, new RegExp(`</${t}(?=[\\s/>])`, 'i')]);
-  const preCloseRe = /<\/pre(?=[\s/>])/i;
+  const lastBlockCloser = new Map<string, number>();
+  const blockOpened = new Set<string>();
+  const rawTags = ['script', 'style', 'textarea', 'pre'].map((t) => ({
+    tag: t, openRe: new RegExp(`<${t}(?=[\\s/>])`, 'i'), closeRe: new RegExp(`</${t}(?=[\\s/>])`, 'i'),
+  }));
+  for (const chunk of chunks) {
+    if (chunk.kind !== 'html') continue;
+    for (const { tag, openRe } of rawTags) if (openRe.test(chunk.raw)) blockOpened.add(`${tag}:${chunk.blockId}`);
+  }
   const hasCloseTag = (raw: string, re: RegExp): boolean => {
     const m = re.exec(raw);
     return m !== null && raw.indexOf('>', m.index + m[0].length) !== -1;
@@ -319,12 +349,16 @@ export function collectMarkdownHtmlTokens(content: string): ActiveHtmlToken[] {
     if (lastCloser.cdata === -1 && raw.includes(']]>')) lastCloser.cdata = i;
     if (lastCloser.pi === -1 && raw.includes('?>')) lastCloser.pi = i;
     if (lastCloser.doctype === -1 && DOCTYPE_CLOSE_RE.test(raw)) lastCloser.doctype = i;
-    if (!lastPreCloser.has(chunk.blockId) && hasCloseTag(raw, preCloseRe)) lastPreCloser.set(chunk.blockId, i);
-    for (const [tag, re] of closeTags) if (lastCloser[tag] === -1 && hasCloseTag(raw, re)) lastCloser[tag] = i;
+    for (const { tag, closeRe } of rawTags) {
+      if (!hasCloseTag(raw, closeRe)) continue;
+      const key = `${tag}:${chunk.blockId}`;
+      if (!lastBlockCloser.has(key)) lastBlockCloser.set(key, i);
+      if (tag !== 'pre' && lastCloser[tag] === -1 && !blockOpened.has(key)) lastCloser[tag] = i;
+    }
   }
 
   const results: ActiveHtmlToken[] = [];
-  const htmlState: HtmlScanState = { openRawTextTag: null, openConstruct: null };
+  const htmlState: HtmlScanState = { openRawTextTag: null, openConstruct: null, doctypeQuote: null, doctypeInComment: false };
   for (let i = 0; i < chunks.length; i++) {
     const chunk = chunks[i]!;
     if (chunk.kind === 'indentedCode') {
@@ -334,9 +368,16 @@ export function collectMarkdownHtmlTokens(content: string): ActiveHtmlToken[] {
     if (chunk.kind !== 'text' || htmlState.openConstruct !== null || htmlState.openRawTextTag !== null) {
       extractHtmlComments(chunk.raw, chunk.line, htmlState, results, chunk.kind === 'text');
     }
-    if (htmlState.openConstruct !== null && lastCloser[htmlState.openConstruct]! <= i) htmlState.openConstruct = null;
-    const rawLimit = htmlState.openRawTextTag === 'pre' ? (lastPreCloser.get(chunk.blockId) ?? -1) : htmlState.openRawTextTag !== null ? lastCloser[htmlState.openRawTextTag]! : 0;
-    if (htmlState.openRawTextTag !== null && rawLimit <= i) htmlState.openRawTextTag = null;
+    if (htmlState.openConstruct !== null && lastCloser[htmlState.openConstruct]! <= i) {
+      htmlState.openConstruct = null;
+      htmlState.doctypeQuote = null;
+      htmlState.doctypeInComment = false;
+    }
+    if (htmlState.openRawTextTag !== null) {
+      const sameBlock = lastBlockCloser.get(`${htmlState.openRawTextTag}:${chunk.blockId}`) ?? -1;
+      const crossBlock = htmlState.openRawTextTag === 'pre' ? -1 : lastCloser[htmlState.openRawTextTag]!;
+      if (Math.max(sameBlock, crossBlock) <= i) htmlState.openRawTextTag = null;
+    }
   }
   return results;
 }
@@ -422,25 +463,15 @@ export function planBackendForRepo(repoRoot: string): RepoPlanBackendResult {
     return { ok: true, backend: DEFAULT_PLAN_BACKEND, explicit: false, line: null, path: null };
   }
 
-  let content: string;
   try {
-    content = readFileSync(docPath, 'utf8');
+    return { ...readPlanBackend(readFileSync(docPath, 'utf8')), path: docPath };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
     return {
-      ok: false,
-      code: 'invalid_config',
-      detail: `Failed to read ${docPath}: ${message}`,
+      ok: false, code: 'invalid_config', path: docPath,
+      detail: `Failed to read ${docPath}: ${errMsg(error)}`,
       fix: 'Ensure CLAUDE.md is a readable UTF-8 text file.',
-      path: docPath,
     };
   }
-
-  const parsed = readPlanBackend(content);
-  if (!parsed.ok) {
-    return { ...parsed, path: docPath };
-  }
-  return { ...parsed, path: docPath };
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -473,6 +504,7 @@ export function readIdMap(
     ok: false, code: 'invalid_map', path, detail, fix,
   });
 
+  const FIX_READ = 'Verify file permissions or pass a readable JSON file with --map <path>.';
   let lstat: ReturnType<typeof lstatSync> | null = null;
   try {
     lstat = lstatSync(resolvedPath);
@@ -481,13 +513,8 @@ export function readIdMap(
     if (errCode === 'ENOENT' && !isExplicit) {
       // If invoked from a subdirectory (e.g. docs/), fall back to the enclosing Git worktree root's ID map.
       let canonicalRepo: string;
-      try {
-        canonicalRepo = canonicalizePath(repoRoot);
-      } catch (canonErr) {
-        return failMap(
-          `Unable to resolve repository path "${repoRoot}": ${errMsg(canonErr)}`,
-          'Verify repository path symlinks or pass a readable JSON file with --map <path>.',
-        );
+      try { canonicalRepo = canonicalizePath(repoRoot); } catch (e) {
+        return failMap(`Unable to resolve repository path "${repoRoot}": ${errMsg(e)}`, 'Verify repository path symlinks or pass a readable JSON file with --map <path>.');
       }
       const gitRoot = findGitWorktreeRoot(canonicalRepo);
       if (gitRoot !== null && gitRoot !== canonicalRepo) {
@@ -498,63 +525,36 @@ export function readIdMap(
           containmentBase = gitRoot;
         } catch (rootErr) {
           if ((rootErr as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
-            return failMap(
-              `Unable to stat ID map at ${rootMapPath}: ${errMsg(rootErr)}`,
-              'Verify file permissions or pass a readable JSON file with --map <path>.',
-              rootMapPath,
-            );
+            return failMap(`Unable to stat ID map at ${rootMapPath}: ${errMsg(rootErr)}`, FIX_READ, rootMapPath);
           }
         }
       }
-      if (lstat === null) {
-        return { ok: true, exists: false, path: resolvedPath, map: { schema: ID_MAP_SCHEMA, items: {} } };
-      }
+      if (lstat === null) return { ok: true, exists: false, path: resolvedPath, map: { schema: ID_MAP_SCHEMA, items: {} } };
     } else if (errCode === 'ENOENT') {
-      return failMap(
-        `Explicit ID map path "${resolvedPath}" does not exist.`,
-        `Pass an existing JSON file with --map <path>, or omit --map to use the default ${DEFAULT_ID_MAP_REL}.`,
-      );
+      return failMap(`Explicit ID map path "${resolvedPath}" does not exist.`, `Pass an existing JSON file with --map <path>, or omit --map to use the default ${DEFAULT_ID_MAP_REL}.`);
     } else {
-      return failMap(
-        `Unable to stat ID map at ${resolvedPath}: ${errMsg(error)}`,
-        'Verify file permissions or pass a readable JSON file with --map <path>.',
-      );
+      return failMap(`Unable to stat ID map at ${resolvedPath}: ${errMsg(error)}`, FIX_READ);
     }
   }
 
   if (!isExplicit) {
     // Refuse symlinks (including dangling symlinks) or files resolving outside the repository for repo-discovered default ID maps.
     if (lstat.isSymbolicLink() || !lstat.isFile()) {
-      return failMap(
-        `Refusing non-regular or symlinked ID map at ${resolvedPath}.`,
-        `Replace ${DEFAULT_ID_MAP_REL} with a regular file inside the repository, or pass an explicit --map <path>.`,
-      );
+      return failMap(`Refusing non-regular or symlinked ID map at ${resolvedPath}.`, `Replace ${DEFAULT_ID_MAP_REL} with a regular file inside the repository, or pass an explicit --map <path>.`);
     }
     try {
-      const canonicalBase = canonicalizePath(containmentBase);
       const realMapPath = realpathSync(resolvedPath);
-      if (!isInsideOrEqual(realMapPath, canonicalBase)) {
-        return failMap(
-          `Refusing ID map ${resolvedPath} because it resolves outside the repository (${realMapPath}).`,
-          `Keep ${DEFAULT_ID_MAP_REL} inside the repository without symlinks, or pass an explicit --map <path>.`,
-        );
+      if (!isInsideOrEqual(realMapPath, canonicalizePath(containmentBase))) {
+        return failMap(`Refusing ID map ${resolvedPath} because it resolves outside the repository (${realMapPath}).`, `Keep ${DEFAULT_ID_MAP_REL} inside the repository without symlinks, or pass an explicit --map <path>.`);
       }
     } catch (error) {
-      return failMap(
-        `Unable to resolve ID map at ${resolvedPath}: ${errMsg(error)}`,
-        'Verify file permissions or pass a readable JSON file with --map <path>.',
-      );
+      return failMap(`Unable to resolve ID map at ${resolvedPath}: ${errMsg(error)}`, FIX_READ);
     }
   }
 
   let rawText: string;
-  try {
-    rawText = readFileSync(resolvedPath, 'utf8');
-  } catch (error) {
-    return failMap(
-      `Unable to read ID map at ${resolvedPath}: ${errMsg(error)}`,
-      'Verify file permissions or pass a readable JSON file with --map <path>.',
-    );
+  try { rawText = readFileSync(resolvedPath, 'utf8'); } catch (error) {
+    return failMap(`Unable to read ID map at ${resolvedPath}: ${errMsg(error)}`, FIX_READ);
   }
 
   let parsed: unknown;
@@ -734,23 +734,13 @@ export function resolveStagingDir(
   const containmentRoot = gitRoot !== null && isInsideOrEqual(canonicalRepo, gitRoot) ? gitRoot : canonicalRepo;
 
   if (opts.stagingDir !== undefined) {
-    if (opts.stagingDir.trim() === '') {
-      return failStaging('--staging-dir cannot be empty', 'Pass a directory path outside the repository work tree.');
-    }
+    if (opts.stagingDir.trim() === '') return failStaging('--staging-dir cannot be empty', 'Pass a directory path outside the repository work tree.');
     let candidate: string;
-    try {
-      candidate = canonicalizePath(opts.stagingDir);
-    } catch (error) {
-      return failStaging(
-        `Unable to resolve --staging-dir "${opts.stagingDir}": ${errMsg(error)}`,
-        'Pass a valid directory path outside the repository work tree without symlink loops.',
-      );
+    try { candidate = canonicalizePath(opts.stagingDir); } catch (error) {
+      return failStaging(`Unable to resolve --staging-dir "${opts.stagingDir}": ${errMsg(error)}`, 'Pass a valid directory path outside the repository work tree without symlink loops.');
     }
     if (isInsideOrEqual(candidate, canonicalRepo) || isInsideOrEqual(candidate, containmentRoot)) {
-      return failStaging(
-        `Refusing --staging-dir "${candidate}" because it lies inside the repository work tree "${containmentRoot}"`,
-        'Choose a staging directory outside the repository work tree (or omit --staging-dir to use the default external staging directory).',
-      );
+      return failStaging(`Refusing --staging-dir "${candidate}" because it lies inside the repository work tree "${containmentRoot}"`, 'Choose a staging directory outside the repository work tree (or omit --staging-dir to use the default external staging directory).');
     }
     return { ok: true, path: candidate, explicit: true };
   }
@@ -760,56 +750,28 @@ export function resolveStagingDir(
   let home = rawHome.trim() !== '' && isAbsolute(rawHome) ? rawHome : '';
   if (home === '') {
     for (const get of [homedir, () => userInfo().homedir]) {
-      try {
-        const c = get();
-        if (c && isAbsolute(c)) { home = c; break; }
-      } catch { /* try next */ }
+      try { const c = get(); if (c && isAbsolute(c)) { home = c; break; } } catch { /* try next */ }
     }
   }
-  if (home === '') {
-    return failStaging('Unable to determine an absolute HOME directory.', 'Set an absolute HOME or pass --staging-dir <path>.');
-  }
-  const slug = (opts.slug && opts.slug.trim() !== '' ? opts.slug.trim() : basename(containmentRoot))
-    .replace(/[^A-Za-z0-9._-]+/g, '-');
+  if (home === '') return failStaging('Unable to determine an absolute HOME directory.', 'Set an absolute HOME or pass --staging-dir <path>.');
+  const slug = (opts.slug?.trim() || basename(containmentRoot)).replace(/[^A-Za-z0-9._-]+/g, '-');
   if (slug === '' || slug === '.' || slug === '..') {
-    return failStaging(
-      `Invalid staging slug "${slug}"`,
-      'Pass a non-empty slug that is not "." or "..", or pass an explicit --staging-dir outside the repository.',
-    );
+    return failStaging(`Invalid staging slug "${slug}"`, 'Pass a non-empty slug that is not "." or "..", or pass an explicit --staging-dir outside the repository.');
   }
 
-  const rawStateRoot =
-    env.GSTACK_STATE_ROOT && env.GSTACK_STATE_ROOT.trim() !== ''
-      ? env.GSTACK_STATE_ROOT.trim()
-      : env.GSTACK_HOME && env.GSTACK_HOME.trim() !== ''
-        ? env.GSTACK_HOME.trim()
-        : join(home, '.gstack');
-
+  const rawStateRoot = env.GSTACK_STATE_ROOT?.trim() || env.GSTACK_HOME?.trim() || join(home, '.gstack');
   let defaultPath = join(home, 'scratch', 'gstack-roadmap-gh', slug, 'staging');
   if (isAbsolute(rawStateRoot)) {
     const projectDir = join(rawStateRoot, 'projects', slug);
-    try {
-      if (existsSync(projectDir) && statSync(projectDir).isDirectory()) {
-        defaultPath = join(projectDir, 'roadmap-gh', 'staging');
-      }
-    } catch { /* fallback */ }
+    try { if (existsSync(projectDir) && statSync(projectDir).isDirectory()) defaultPath = join(projectDir, 'roadmap-gh', 'staging'); } catch { /* fallback */ }
   }
 
   let canonicalDefault: string;
-  try {
-    canonicalDefault = canonicalizePath(defaultPath);
-  } catch (error) {
-    return failStaging(
-      `Unable to resolve default staging directory "${defaultPath}": ${errMsg(error)}`,
-      'Pass --staging-dir <path> pointing to a directory outside the repository work tree.',
-    );
+  try { canonicalDefault = canonicalizePath(defaultPath); } catch (error) {
+    return failStaging(`Unable to resolve default staging directory "${defaultPath}": ${errMsg(error)}`, 'Pass --staging-dir <path> pointing to a directory outside the repository work tree.');
   }
   if (isInsideOrEqual(canonicalDefault, canonicalRepo) || isInsideOrEqual(canonicalDefault, containmentRoot)) {
-    return failStaging(
-      `Default staging directory "${canonicalDefault}" resolves inside the repository work tree "${containmentRoot}"`,
-      'Pass --staging-dir <path> pointing to a directory outside the repository work tree.',
-    );
+    return failStaging(`Default staging directory "${canonicalDefault}" resolves inside the repository work tree "${containmentRoot}"`, 'Pass --staging-dir <path> pointing to a directory outside the repository work tree.');
   }
-
   return { ok: true, path: canonicalDefault, explicit: false };
 }
