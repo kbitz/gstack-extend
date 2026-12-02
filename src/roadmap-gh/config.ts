@@ -735,7 +735,8 @@ function hasGitEntry(dir: string): boolean {
     lstatSync(join(dir, '.git'));
     return true;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
       return false;
     }
     return true;
@@ -751,6 +752,7 @@ function findTrustedGitWorktreeRoot(startDir: string): string | null {
       try {
         const st = lstatSync(cursor);
         if (currentUid !== null && st.uid !== currentUid && st.uid !== 0) return null;
+        if (isUntrustedMode(st, currentUid, currentGid)) return null;
       } catch {
         return null;
       }
@@ -778,10 +780,12 @@ function findContainmentGitWorktreeRoot(startDir: string): string | null {
         if (dirStat.isDirectory() && !dirStat.isSymbolicLink() && (dirStat.mode & 0o002) === 0) {
           return cursor;
         }
-      } catch {
-        return null;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException | null)?.code;
+        if (code !== 'ENOENT' && code !== 'ENOTDIR' && code !== 'EACCES') {
+          return null;
+        }
       }
-      return null;
     }
     const parent = dirname(cursor);
     if (parent === cursor) return null;
@@ -852,7 +856,7 @@ export function resolveDefaultStagingRawPath(
   } catch {
     return null;
   }
-  const gitRoot = findTrustedGitWorktreeRoot(canonicalRepo);
+  const gitRoot = findContainmentGitWorktreeRoot(canonicalRepo);
   const containmentRoot = gitRoot !== null && isInsideOrEqual(canonicalRepo, gitRoot) ? gitRoot : canonicalRepo;
   const res = computeDefaultStagingRawPath(containmentRoot, opts);
   return res.ok ? res.rawPath : null;

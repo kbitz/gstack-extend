@@ -14,7 +14,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, isAbsolute, join, parse, resolve } from 'node:path';
+import { dirname, isAbsolute, join, parse } from 'node:path';
 import { findDoc } from '../audit/lib/planning-docs.ts';
 import { extractInlineBulletId, futureBulletParts, isValidWorkItemId } from '../audit/lib/work-item-id.ts';
 import {
@@ -1007,11 +1007,12 @@ function checkAncestorDirSafety(
 
 function stripTrailingDotSegments(p: string): string {
   const root = parse(p).root;
+  const isWin = process.platform === 'win32';
   let s = p;
   while (s.length > root.length) {
-    if (s.endsWith('/') || s.endsWith('\\')) {
+    if (s.endsWith('/') || (isWin && s.endsWith('\\'))) {
       s = s.slice(0, -1);
-    } else if (s.endsWith('/.') || s.endsWith('\\.')) {
+    } else if (s.endsWith('/.') || (isWin && s.endsWith('\\.'))) {
       s = s.slice(0, -2);
     } else {
       break;
@@ -1244,7 +1245,6 @@ export function writeStagingFiles(
     throw new Error('Staging path cannot be empty.');
   }
   const rawInputStagingDir = stagingDir;
-  stagingDir = resolve(stagingDir);
   // Render both payloads completely before touching the filesystem.
   const snapshotContent = `${JSON.stringify(snapshot, null, 2)}\n`;
   const roadmapContent = renderStagedRoadmap(snapshot);
@@ -1253,10 +1253,14 @@ export function writeStagingFiles(
   if (options?.verifyContainment) {
     options.verifyContainment();
   }
-  if (options?.rawStagingPath !== undefined) {
-    assertSafeStagingPath(options.rawStagingPath);
-  }
+  const rawPhysical =
+    options?.rawStagingPath !== undefined ? assertSafeStagingPath(options.rawStagingPath) : null;
   stagingDir = assertSafeStagingPath(rawInputStagingDir);
+  if (rawPhysical !== null && rawPhysical !== stagingDir) {
+    throw new UnsafeStagingDirError(
+      `Staging path "${options!.rawStagingPath}" resolved to "${rawPhysical}", which differs from verified staging directory "${stagingDir}".`,
+    );
+  }
   let existedBefore = false;
   try {
     const pre = lstatSync(stagingDir);

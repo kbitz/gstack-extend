@@ -477,33 +477,34 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
     if (!preStagingRes.ok) {
       return { exitCode: 2, stdout: '', stderr: formatError(preStagingRes.code, preStagingRes.detail, preStagingRes.fix) };
     }
-    const preRawStaging = rawExplicitStaging ?? resolveDefaultStagingRawPath(args.repoRoot, { env }) ?? preStagingRes.path;
-    try {
-      assertSafeStagingPath(preRawStaging);
-      if (preStagingRes.path !== preRawStaging) {
-        assertSafeStagingPath(preStagingRes.path);
-      }
-    } catch (error) {
-      if (error instanceof UnsafeStagingDirError) {
+    if (rawExplicitStaging !== undefined) {
+      try {
+        assertSafeStagingPath(rawExplicitStaging);
+        if (preStagingRes.path !== rawExplicitStaging) {
+          assertSafeStagingPath(preStagingRes.path);
+        }
+      } catch (error) {
+        if (error instanceof UnsafeStagingDirError) {
+          return {
+            exitCode: 2,
+            stdout: '',
+            stderr: formatError(
+              'unsafe_staging_dir',
+              error.message,
+              'Pass --staging-dir <path> under directories that only you or root can modify (for example a path in your home directory).',
+            ),
+          };
+        }
         return {
           exitCode: 2,
           stdout: '',
           stderr: formatError(
-            'unsafe_staging_dir',
-            error.message,
-            'Pass --staging-dir <path> under directories that only you or root can modify (for example a path in your home directory).',
+            'staging_write_failed',
+            `Failed to validate staging path ${rawExplicitStaging}: ${error instanceof Error ? error.message : String(error)}`,
+            'Ensure the staging directory is writable and outside the repository work tree.',
           ),
         };
       }
-      return {
-        exitCode: 2,
-        stdout: '',
-        stderr: formatError(
-          'staging_write_failed',
-          `Failed to validate staging path ${preRawStaging}: ${error instanceof Error ? error.message : String(error)}`,
-          'Ensure the staging directory is writable and outside the repository work tree.',
-        ),
-      };
     }
 
     const snapRes = fetchSnapshotLive();

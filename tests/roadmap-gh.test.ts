@@ -24,6 +24,7 @@ import {
   planBackendForRepo,
   readIdMap,
   readPlanBackend,
+  resolveRepoRoot,
   resolveStagingDir,
   type SyncIdMap,
 } from '../src/roadmap-gh/config.ts';
@@ -40,6 +41,7 @@ import {
   type GitRunner,
 } from '../src/roadmap-gh/gh.ts';
 import {
+  assertSafeStagingPath,
   computePlanDiff,
   extractWorkItemMarker,
   filterPlanMembers,
@@ -2612,5 +2614,19 @@ describe('Track 116C read-path fixes', () => {
     mkdirSync(innerSub, { recursive: true });
     symlinkSync(join(innerBroken, 'missing-gitdir'), join(innerBroken, '.git'));
     expect(resolveRepoRoot(innerSub)).toBe(innerSub);
+
+    // Containment still climbs past a file path inside a repository to its enclosing .git root.
+    const filePathInRepo = join(outerTrusted, 'ROADMAP.md');
+    writeFileSync(filePathInRepo, '# Roadmap\n');
+    expect(resolveStagingDir(filePathInRepo, { stagingDir: outerTrusted })).toMatchObject({
+      ok: false,
+      code: 'invalid_staging_dir',
+    });
+
+    // On POSIX, a trailing backslash is a literal filename character, never stripped into the repo root.
+    if (process.platform !== 'win32') {
+      const backslashStaging = `${outerTrusted}\\`;
+      expect(assertSafeStagingPath(backslashStaging)).toBe(backslashStaging);
+    }
   });
 });
