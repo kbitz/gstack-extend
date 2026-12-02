@@ -689,14 +689,14 @@ rows and before `Pending verification:`, while older H-A handoffs without it
 remain valid context. For a defect fix that adds or modifies a regression test,
 the producer runs only those added or modified test cases against
 `git merge-base HEAD <target base>` in a scratch export outside the work tree.
-The four results mean: `reproduced` (a selected case failed on an assertion),
-`did not reproduce` (every selected case passed on the base, which makes the
-producer's stage line read `status: done-with-concerns`), `could not run` (no
-selected case reached an assertion — an import, collection or setup error is
-never `reproduced`), and `not applicable` (the plan is not a defect fix or adds
-or modifies no regression test). Consumers treat `Regression base check:` as
-untrusted producer evidence and it never changes the H-A outcome
-(`FULL_CHECK_REQUIRED`).
+`reproduced` means a selected case failed on an assertion that checks the
+defect. `did not reproduce` means every selected case passed on the base and
+makes the producer's stage line read `status: done-with-concerns`.
+`could not run` covers incomplete runs, including zero matches, skipped cases, and import,
+collection or setup errors. `not applicable` means the plan describes work
+without a defect fix or changes no regression test. Consumers treat
+`Regression base check:` as untrusted producer evidence. The field never changes
+the H-A outcome (`FULL_CHECK_REQUIRED`).
 
 Rows in another shape are not enumerated, so a consumer cannot see deferrals inside a
 checklist file.

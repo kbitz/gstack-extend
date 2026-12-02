@@ -512,25 +512,35 @@ Export that revision with `git archive` into a new private directory under
 when that project directory is absent — a scratch export outside the work tree,
 never a worktree or branch. Copy in the work tree's versions of the added or
 modified test files and the test-only fixtures they read, and no other change
-from this work. Link the work tree's installed dependencies when the runner
-needs them; never install dependencies or let the runner install them.
+from this work. For a file containing both a test and the fix, apply only the
+test changes to the exported file. Link installed dependencies only after
+checking that the code under test and its local dependencies resolve inside
+the export, including through editable installs and workspace links. Keep
+runner writes inside the export. Report `could not run` when that isolation
+is unavailable. Never install dependencies or let the runner install them.
 
 Start the base run through the launcher like any other check, with an
 independently written command that enters the export and selects only those
-cases (the runner's name or ID filter, or the file with only those cases
-judged). Record the exact command and working directory in `Checks run`, then
-remove the export. Classify the result from the exit status and, for this check
-alone, its log: `reproduced` when a selected case fails on one of its
-assertions; `did not reproduce` when every selected case passes; `could not run`
-when no selected case reached an assertion (an import, collection or setup
-error, a failed export, or a run that ended `lost` or `not completed`) — an
-import, collection or setup error is `could not run`, not reproduced;
-`not applicable` when the plan is not a defect fix or the work adds or modifies
-no regression test. A failing base run is the expected `reproduced` result, not
-a defect in this work, so the rule below that a local check exposing an
-implementation defect requires a fix does not apply to it. Report the result
-observed; never weaken, skip or delete a test to change it. When several test
-files apply, report the weakest result (`did not reproduce`, then
+cases. Use the runner's name or ID filter, or run a file containing only those
+cases. Record the exact command and working directory in `Checks run`. Remove
+the export after a failed setup before launch or once runner cleanup is
+confirmed. Use launcher recovery for a `lost` run. When cleanup cannot be
+confirmed, retain the export and record its path under `Pending verification:`.
+
+Classify each file from the exit status and, for this check alone, its log.
+Use `could not run` for an incomplete selection or run, including zero matches,
+skipped cases, a failed export, or a run that ended `lost` or `not completed`.
+An import, collection or setup error is `could not run`, not reproduced. Treat
+missing inputs the test relies on, including Git metadata, as setup errors.
+For a completed selection, use `reproduced` when a selected case fails on an
+assertion that checks the defect, and `did not reproduce` when every selected
+case passes.
+A failure before an assertion or unrelated to the defect is `could not run`.
+Use `not applicable` when the plan is not a defect fix or the work adds or
+modifies no regression test. A `reproduced` result satisfies this check. The
+local implementation-defect rule below still governs checks on the fix.
+Report the result observed. Never weaken, skip or delete a test to change it.
+When several test files apply, report the weakest result (`did not reproduce`, then
 `could not run`, then `reproduced`) and name each file with its own result.
 
 Where a new regression test imports a symbol the fix adds, the base run fails
@@ -628,9 +638,11 @@ prompt file that the `Verification:` block is present in exact shape — bare
 more `  - ` bullets and `  Could not verify:` with one or more `  - ` bullets
 (each bullet on one line, using `  - none` alone when a sub-list is empty).
 Rebuild from the template if the block is missing or reshaped. Then confirm
-`grep -cE '^Regression base check: (reproduced|did not reproduce|could not run|not applicable); [^ ]' <that file>`
-prints `1`; otherwise rebuild the `Regression base check:` line from the
-template before emitting. Before writing a separate
+that both `grep -c '^Regression base check:' <that file>` and
+`grep -cE '^Regression base check: (reproduced|did not reproduce|could not run|not applicable); [^ <]' <that file>`
+print `1`. Keep the full reason on that line, including any per-file results.
+Rebuild the `Regression base check:` line from the template when either count
+differs or the reason is missing. Before writing a separate
 handoff or checklist file, write its exact bytes to a temp file too. Scan both
 prompt and file text with `gstack-redact --from-file` when available; otherwise
 inspect manually. Emit or save only the scanned text. Strip environment prefixes and URL credentials from

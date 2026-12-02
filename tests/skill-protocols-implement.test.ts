@@ -275,10 +275,10 @@ Stay in this workspace and branch; uncommitted implementation lives here.`);
     expect(normalized).toContain('Resolve the base revision with `git merge-base HEAD <target base>`');
     expect(normalized).toContain('Export that revision with `git archive` into a new private directory under `<state-root>/projects/<slug>/implement/`, or `~/scratch/gstack-implement/` when that project directory is absent — a scratch export outside the work tree, never a worktree or branch.');
     expect(normalized).toContain('enters the export and selects only those cases');
-    expect(normalized).toContain('`reproduced` when a selected case fails on one of its assertions');
+    expect(normalized).toContain('`reproduced` when a selected case fails on an assertion that checks the defect');
     expect(normalized).toContain('`did not reproduce` when every selected case passes');
-    expect(normalized).toContain('`could not run` when no selected case reached an assertion');
-    expect(normalized).toContain('an import, collection or setup error is `could not run`, not reproduced');
+    expect(normalized).toContain('`could not run` for an incomplete selection or run, including zero matches, skipped cases');
+    expect(normalized).toContain('An import, collection or setup error is `could not run`, not reproduced');
     expect(normalized).toContain('`not applicable` when the plan is not a defect fix or the work adds or modifies no regression test');
     expect(normalized).toContain('Where a new regression test imports a symbol the fix adds, the base run fails at load before any assertion. Structure that test so the base run fails on an assertion (for example a guarded dynamic import or an existence assertion) while it still checks the fixed behavior, or report `could not run` with that reason.');
 
@@ -296,7 +296,10 @@ Stay in this workspace and branch; uncommitted implementation lives here.`);
     expect(eres).toHaveLength(2);
     expect(eres[0]).toStartWith('^Coverage:');
     const regEre = new RegExp(eres[1]!);
-    const countMatches = (text: string) => text.split('\n').filter((line) => regEre.test(line)).length;
+    const labelPattern = /`grep -c '(\^Regression base check:)' <that file>`/.exec(preEmit)?.[1];
+    expect(labelPattern).toBeDefined();
+    const labelEre = new RegExp(labelPattern!);
+    const countMatches = (pattern: RegExp, text: string) => text.split('\n').filter((line) => pattern.test(line)).length;
 
     for (const filled of [
       'Regression base check: reproduced; tests/foo.test.ts ("rejects empty input")',
@@ -304,16 +307,22 @@ Stay in this workspace and branch; uncommitted implementation lives here.`);
       'Regression base check: could not run; tests/foo.test.ts imports new symbol added by this fix',
       'Regression base check: not applicable; feature addition, not a defect fix',
     ]) {
-      expect(countMatches(handoff.replace(regLine, filled)), filled).toBe(1);
+      const prompt = handoff.replace(regLine, filled);
+      expect(countMatches(regEre, prompt), filled).toBe(1);
+      expect(countMatches(labelEre, prompt), filled).toBe(1);
     }
     for (const invalid of [
       regLine,
       'Regression base check: passed; tests/foo.test.ts',
+      'Regression base check: reproduced; <test file or reason>',
       'Regression base check: reproduced; ',
       'Regression base check: reproduced;',
     ]) {
-      expect(countMatches(handoff.replace(regLine, invalid)), invalid).toBe(0);
+      expect(countMatches(regEre, handoff.replace(regLine, invalid)), invalid).toBe(0);
     }
+    const duplicate = handoff.replace(regLine, `Regression base check: reproduced; tests/foo.test.ts\n${regLine}`);
+    expect(countMatches(regEre, duplicate)).toBe(1);
+    expect(countMatches(labelEre, duplicate)).toBe(2);
 
     expect(normalized).toContain('A `did not reproduce` result makes the handoff `done-with-concerns`, with its reason on this line.');
     expect(normalized).toContain(
