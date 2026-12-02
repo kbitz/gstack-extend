@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.142.2] - 2026-12-02
+
+### Upgrade notes
+
+- No migration is required. Commands, output, and setup are unchanged.
+
 ## [0.142.1] - 2026-12-01
 
 ### Fixed

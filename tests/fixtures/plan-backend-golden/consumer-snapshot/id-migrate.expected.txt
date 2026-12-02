@@ -1,0 +1,45 @@
+REFUSED docs/roadmap-future.md:5 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:6 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:7 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:8 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:9 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:10 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:11 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:12 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:13 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:15 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:16 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:17 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:18 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:19 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:20 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:21 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:22 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:23 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:24 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:25 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:26 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:27 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:28 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:29 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:30 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:31 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:32 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:33 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:34 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:35 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:36 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:37 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:38 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:39 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:40 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:41 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:42 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:43 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:44 future no title dash separator before Revisit when
+REFUSED docs/roadmap-future.md:46 future no title dash separator before Revisit when
+REFUSED docs/roadmap-shipped.md:11 shipped-track Track 1A must use a level-three shipped archive heading
+REFUSED docs/roadmap-shipped.md:32 shipped-track Track 2A must use a level-three shipped archive heading
+REFUSED docs/roadmap-shipped.md:65 shipped-track Track 3A must use a level-three shipped archive heading
+REFUSED docs/roadmap-shipped.md:100 shipped-track Track 4A must use a level-three shipped archive heading
+roadmap-id migrate: 44 records refused; no files were written

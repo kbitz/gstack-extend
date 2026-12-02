@@ -1,0 +1,11 @@
+### [review:files=src/example_app/managers.py|tests/test_releases.py] Placeholder title
+- **ID:** wi-f9c6c3
+- **Filed by:** worker
+- **Test gap:** Placeholder text.
+- **Description:** Placeholder text.
+- **Hypothesis (untested):** Placeholder text.
+- **Upstream severity:** INFORMATIONAL
+- **Found in:** src/example_app/managers.py:982
+- **Evidence:** Placeholder text.
+- **Context:** Placeholder text.
+- **Effort:** ?

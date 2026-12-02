@@ -1,0 +1,11 @@
+### [review:files=.claude/skills/app-manager/scripts/manager.py|tests/test_app_manager.py] Placeholder title
+- **ID:** wi-34af5e
+- **Test gap:** Placeholder text.
+- **Description:** Placeholder text.
+- **Hypothesis (untested):** Placeholder text.
+- **Upstream severity:** INFORMATIONAL
+- **Found in:** tests/test_app_manager.py:7091
+- **Evidence:** Placeholder text.
+- **Context:** Placeholder text.
+- **Revisit when:** Placeholder text.
+- **Effort:** ?

@@ -1,0 +1,11 @@
+### [review:files=tests/stage_checks.py|tests/test_stage_fixtures.py] Placeholder title
+- **ID:** wi-c9bfb5
+- **Filed by:** worker
+- **Test gap:** Placeholder text.
+- **Description:** Placeholder text.
+- **Hypothesis (untested):** Placeholder text.
+- **Upstream severity:** INFORMATIONAL
+- **Found in:** tests/stage_checks.py:65
+- **Evidence:** Placeholder text.
+- **Context:** Placeholder text.
+- **Effort:** ?

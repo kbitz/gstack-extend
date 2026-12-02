@@ -1,0 +1,11 @@
+### [review:files=src/example_app/board_publish.py|tests/test_board_publish.py] Placeholder title
+- **ID:** wi-f71afb
+- **Filed by:** worker
+- **Description:** Placeholder text.
+- **Evidence:** Placeholder text.
+- **Found in:** src/example_app/board_publish.py:933
+- **Upstream severity:** INFORMATIONAL
+- **Context:** Placeholder text.
+- **Effort:** ?
+- **Test gap:** Placeholder text.
+- **Hypothesis (untested):** Placeholder text.
