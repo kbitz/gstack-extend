@@ -510,7 +510,9 @@ base revision before handing off. Resolve the base revision with
 From the repository root, export that revision with `git archive` into a new
 private directory under `<state-root>/projects/<slug>/implement/`, or `~/scratch/gstack-implement/`
 when that project directory is absent — a scratch export outside the work tree,
-never a worktree or branch. Copy in the work tree's versions of the added or
+never a worktree or branch. Verify the export preserves the base source,
+configuration and shared fixtures the run relies on. Treat missing or altered
+inputs as setup errors. Copy in the work tree's versions of the added or
 modified test files and the test-only fixtures they read, and no other change
 from this work. For a file containing both a test and the fix, apply only the
 test changes to the exported file. Before linking installed dependencies,
@@ -523,9 +525,10 @@ met. Never install dependencies or let the runner install them.
 Start the base run through the launcher like any other check, with an
 independently written command that enters the export and selects only those
 cases. Use the runner's name or ID filter, or run a file containing only those
-cases. Record the exact command and working directory in `Checks run`. Remove
-the export after a failed setup before launch or once runner cleanup is
-confirmed. Use launcher recovery for a `lost` run. When cleanup cannot be
+cases. Record the exact command and working directory in `Checks run`. Use
+launcher recovery for a `lost` run before classifying it or removing the export.
+Remove the export after a failed setup before launch or when all attempts have
+finished and runner cleanup is confirmed. When cleanup cannot be
 confirmed, retain the export and record its path under `Pending verification:`.
 
 Classify each file from the exit status and, for this check alone, its log.
