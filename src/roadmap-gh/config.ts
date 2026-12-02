@@ -25,7 +25,21 @@ export const MAX_GRAPHQL_INT32 = 2_147_483_647;
 const REPO_SLUG_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 const GITHUB_LOGIN_RE = /^[A-Za-z0-9][A-Za-z0-9_[\]-]*$/;
 const PLAN_BACKEND_COMMENT_RE = /^[ \t]*roadmap:plan_backend=([^\n]*)$/;
-const INDENTED_PLAN_BACKEND_RE = /<!--[ \t]*roadmap:plan_backend=[^\n]*?-->/;
+
+function findIndentedPlanBackend(text: string): number {
+  let pos = 0;
+  while (pos < text.length) {
+    const open = text.indexOf('<!--', pos);
+    if (open === -1) return -1;
+    const nl = text.indexOf('\n', open + 4);
+    const lineEnd = nl === -1 ? text.length : nl;
+    const close = text.indexOf('-->', open + 4);
+    if (close === -1 || close >= lineEnd) { pos = lineEnd + 1; continue; }
+    if (PLAN_BACKEND_COMMENT_RE.test(text.slice(open + 4, close))) return open;
+    pos = close + 3;
+  }
+  return -1;
+}
 
 export type PlanBackendResult =
   | { ok: true; backend: PlanBackend; explicit: boolean; line: number | null }
@@ -92,6 +106,7 @@ function scanDoctypeEnd(
   state: HtmlScanState,
   startInSubset = false,
   dead?: Set<number>,
+  cursor?: { nextCmt: number },
 ): { end: number; openSubset: boolean } {
   let j = startInSubset ? start : start + 9;
   const n = raw.length;
@@ -116,9 +131,18 @@ function scanDoctypeEnd(
       continue;
     }
     if (inSubset && raw.startsWith('<!--', j)) {
-      const cEnd = raw.indexOf('-->', j + 4);
+      let cEnd: number;
+      if (cursor) {
+        if (cursor.nextCmt < j + 4) { const p = raw.indexOf('-->', j + 4); cursor.nextCmt = p === -1 ? n : p; }
+        cEnd = cursor.nextCmt < n ? cursor.nextCmt : -1;
+      } else {
+        cEnd = raw.indexOf('-->', j + 4);
+      }
       if (cEnd === -1) { state.doctypeQuote = null; state.doctypeInComment = true; return { end: -1, openSubset: true }; }
-      j = cEnd + 3;
+      const afterCmt = cEnd + 3;
+      if (dead?.has(afterCmt * 2 + 1)) return flushDead();
+      if (dead) visited.push(afterCmt * 2 + 1);
+      j = afterCmt;
       continue;
     }
     const ch = raw[j]!;
@@ -154,6 +178,7 @@ function extractHtmlComments(
   let nextGt = -1;
   let nextNl = -1;
   let nextBr = -1;
+  const dtCursor = { nextCmt: -1 };
   let doctypeDead: Set<number> | undefined;
   const step = (nextI: number): void => {
     line = advanceLine(line, raw.slice(i, nextI));
@@ -223,7 +248,7 @@ function extractHtmlComments(
         if (raw.slice(i, i + 9).toLowerCase() === '<!doctype' && /[\s[>]/.test(raw[i + 9] ?? '')) {
           if (nextBr < i) { const p = raw.indexOf('[', i + 9); nextBr = p === -1 ? n : p; }
           if ((nextGt < n || nextBr < n) && !doctypeDead?.has(i * 2)) {
-            const d = scanDoctypeEnd(raw, i, state, false, (doctypeDead ??= new Set()));
+            const d = scanDoctypeEnd(raw, i, state, false, (doctypeDead ??= new Set()), dtCursor);
             if (d.end !== -1) { step(d.end); continue; }
             if (d.openSubset) { state.openConstruct = 'doctype'; break; }
           }
@@ -308,7 +333,7 @@ export function collectMarkdownHtmlTokens(content: string): ActiveHtmlToken[] {
         let itemLine = line;
         for (const item of (token as Tokens.List).items) {
           const blankLead = item.tokens[0]?.type !== 'space' ? BLANK_LIST_ITEM_PREFIX_RE.exec(item.raw) : null;
-          collect(item.tokens, blankLead ? advanceLine(itemLine, blankLead[0]) : itemLine, ++nextBlockId);
+          collect(item.tokens, blankLead ? advanceLine(itemLine, blankLead[0]) : itemLine, 0);
           itemLine = advanceLine(itemLine, item.raw);
         }
       } else if (token.type === 'table') {
@@ -329,31 +354,29 @@ export function collectMarkdownHtmlTokens(content: string): ActiveHtmlToken[] {
 
   const lastCloser: Record<string, number> = { comment: -1, cdata: -1, pi: -1, doctype: -1, script: -1, style: -1, textarea: -1 };
   const lastBlockCloser = new Map<string, number>();
-  const blockOpened = new Set<string>();
+  const openedInBlock = new Set<string>();
   const rawTags = ['script', 'style', 'textarea', 'pre'].map((t) => ({
     tag: t, openRe: new RegExp(`<${t}(?=[\\s/>])`, 'i'), closeRe: new RegExp(`</${t}(?=[\\s/>])`, 'i'),
   }));
-  for (const chunk of chunks) {
-    if (chunk.kind !== 'html') continue;
-    for (const { tag, openRe } of rawTags) if (openRe.test(chunk.raw)) blockOpened.add(`${tag}:${chunk.blockId}`);
-  }
-  const hasCloseTag = (raw: string, re: RegExp): boolean => {
-    const m = re.exec(raw);
-    return m !== null && raw.indexOf('>', m.index + m[0].length) !== -1;
-  };
-  for (let i = chunks.length - 1; i >= 0; i--) {
+  for (let i = 0; i < chunks.length; i++) {
     const chunk = chunks[i]!;
     if (chunk.kind === 'indentedCode') continue;
     const raw = chunk.raw;
-    if (lastCloser.comment === -1 && raw.includes('-->')) lastCloser.comment = i;
-    if (lastCloser.cdata === -1 && raw.includes(']]>')) lastCloser.cdata = i;
-    if (lastCloser.pi === -1 && raw.includes('?>')) lastCloser.pi = i;
-    if (lastCloser.doctype === -1 && DOCTYPE_CLOSE_RE.test(raw)) lastCloser.doctype = i;
-    for (const { tag, closeRe } of rawTags) {
-      if (!hasCloseTag(raw, closeRe)) continue;
+    if (raw.includes('-->')) lastCloser.comment = i;
+    if (raw.includes(']]>')) lastCloser.cdata = i;
+    if (raw.includes('?>')) lastCloser.pi = i;
+    if (DOCTYPE_CLOSE_RE.test(raw)) lastCloser.doctype = i;
+    const noCmt = chunk.kind === 'html' && raw.includes('<!--') ? raw.replace(/<!--[\s\S]*?-->/g, (m) => ' '.repeat(m.length)) : raw;
+    for (const { tag, openRe, closeRe } of rawTags) {
+      const cm = closeRe.exec(raw);
+      const hasClose = cm !== null && raw.indexOf('>', cm.index + cm[0].length) !== -1;
+      const om = chunk.kind === 'html' ? openRe.exec(noCmt) : null;
       const key = `${tag}:${chunk.blockId}`;
-      if (!lastBlockCloser.has(key)) lastBlockCloser.set(key, i);
-      if (tag !== 'pre' && lastCloser[tag] === -1 && !blockOpened.has(key)) lastCloser[tag] = i;
+      if (hasClose) {
+        lastBlockCloser.set(key, i);
+        if (tag !== 'pre' && !openedInBlock.has(key) && (om === null || cm.index < om.index)) lastCloser[tag] = i;
+      }
+      if (om !== null) openedInBlock.add(key);
     }
   }
 
@@ -412,8 +435,8 @@ export function readPlanBackend(claudeMdContent: string): PlanBackendResult {
 
   for (const tok of htmlTokens) {
     if (tok.indentedCode) {
-      const m = INDENTED_PLAN_BACKEND_RE.exec(tok.text);
-      if (m) return failIndented(advanceLine(tok.line, tok.text.slice(0, m.index)));
+      const idx = findIndentedPlanBackend(tok.text);
+      if (idx !== -1) return failIndented(advanceLine(tok.line, tok.text.slice(0, idx)));
       continue;
     }
 
@@ -674,7 +697,7 @@ function canonicalizePath(targetPath: string): string {
         }
         continue;
       }
-      cur = next;
+      cur = realpathSync(next);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | null)?.code;
       if (code === 'ENOENT' || code === 'ENOTDIR') { cur = next; continue; }

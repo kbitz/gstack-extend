@@ -1842,6 +1842,21 @@ describe('Track 116B input-parsing hardening', () => {
       '',
     ].join('\n');
     expect(readPlanBackend(laterBalancedStyle)).toEqual({ ok: true, backend: 'github', explicit: true, line: 3 });
+
+    // Cycle 3 regressions:
+    // - Split raw-text element closed by a block that also opens the same tag or contains a comment still suppresses markers.
+    const splitReopenTextarea = '<textarea>\n\n<!-- roadmap:plan_backend=github -->\n\n</textarea>\n<textarea>notes</textarea>\n';
+    expect(readPlanBackend(splitReopenTextarea)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+    const splitCommentedClose = '<style>\n\n<!-- roadmap:plan_backend=github -->\n\n<!-- close <style> --> </style>\n';
+    expect(readPlanBackend(splitCommentedClose)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
+
+    // - Loose list item assigns distinct blockIds to sibling blocks so unclosed `<pre>` does not swallow a later block marker.
+    const looseListPre = '- Avoid raw <pre> in docs.\n\n  <!-- roadmap:plan_backend=github -->\n\n  <pre>x</pre>\n';
+    expect(readPlanBackend(looseListPre)).toEqual({ ok: true, backend: 'github', explicit: true, line: 3 });
+
+    // - Linear-time scanning on repeated `<!DOCTYPE[<!--a>` and unclosed indented `<!-- roadmap:plan_backend=` prefixes.
+    expect(extractWorkItemMarker(`${'<!DOCTYPE[<!--a>'.repeat(5000)}-->]`)).toEqual({ id: null, duplicate: false, malformed: [] });
+    expect(readPlanBackend(`    ${'<!-- roadmap:plan_backend='.repeat(5000)}\n`)).toEqual({ ok: true, backend: 'files', explicit: false, line: null });
   });
 
   test('ignores markers nested inside outer HTML comments and preserves markers after bogus attribute prose', () => {
