@@ -2,6 +2,25 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.142.3] - 2026-12-02
+
+### Changed
+
+- `bin/roadmap-gh` now reads its backend setting, ID map and roadmap from the repository root when run from a subdirectory, no longer plans stale `docs/roadmap-future.md` bullets when `ROADMAP.md` also lists Future bullets, and refuses ambiguous recycled Track labels in `_blocked-by:` (`ambiguous_blocker`) and `pull` staging directories that another local user could replace (`unsafe_staging_dir`).
+- `bin/roadmap-gh` now resolves the enclosing trusted Git worktree root once when run from a subdirectory and reads `CLAUDE.md`, the ID map, and roadmap files from that root.
+
+### Fixed
+
+- `bin/roadmap-gh plan` now projects only authoritative `ROADMAP.md` Future bullets on a split Future (ignoring `unmergedFutureArchive`) and refuses ambiguous recycled Track labels in `_blocked-by:` on active Tracks (`ambiguous_blocker`).
+
+### Security
+
+- `bin/roadmap-gh pull` now refuses staging paths under group- or world-writable non-sticky ancestors, foreign-owned ancestors or leaves, or symlinked staging paths (`unsafe_staging_dir`).
+
+### Upgrade notes
+
+- A roadmap whose active Track names a recycled shipped Track label in `_blocked-by:`, or a `pull` staging path under a directory other local users can modify, now stops with an error until the blocker is named by its canonical work-item ID or the staging directory moves somewhere private.
+
 ## [0.142.2] - 2026-12-02
 
 ### Upgrade notes

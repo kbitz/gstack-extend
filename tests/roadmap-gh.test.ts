@@ -24,6 +24,7 @@ import {
   planBackendForRepo,
   readIdMap,
   readPlanBackend,
+  resolveRepoRoot,
   resolveStagingDir,
   type SyncIdMap,
 } from '../src/roadmap-gh/config.ts';
@@ -40,6 +41,7 @@ import {
   type GitRunner,
 } from '../src/roadmap-gh/gh.ts';
 import {
+  assertSafeStagingPath,
   computePlanDiff,
   extractWorkItemMarker,
   filterPlanMembers,
@@ -49,6 +51,7 @@ import {
   PLAN_SCHEMA,
   renderStagedRoadmap,
   SNAPSHOT_SCHEMA,
+  UnsafeStagingDirError,
   writeStagingFiles,
   type RemotePlanSnapshot,
 } from '../src/roadmap-gh/model.ts';
@@ -804,6 +807,8 @@ describe('documentation and scrubbing guard', () => {
     expect(doc).toContain('roadmap-gh-snapshot/v1');
     expect(doc).toContain('roadmap-gh-plan/v1');
     expect(doc).toContain('roadmap-gh-doctor/v1');
+    expect(doc).toContain('ambiguous_blocker');
+    expect(doc).toContain('unsafe_staging_dir');
     expect(doc).toMatch(/unresolved probes/i);
     // All 5 unresolved probes documented
     expect(doc).toMatch(/single-select option order/i);
@@ -2177,5 +2182,464 @@ describe('Track 116B input-parsing hardening', () => {
     const symlinkDir = join(freshDir('symlink-parent'), 'staging-link');
     symlinkSync(realTarget, symlinkDir);
     expect(() => writeStagingFiles(`${symlinkDir}/.`, snap)).toThrow(/is not a regular directory/);
+  });
+});
+
+describe('Track 116C read-path fixes', () => {
+  const makeFutureSnapshot = (members: RemotePlanSnapshot['members']): RemotePlanSnapshot => ({
+    schema: SNAPSHOT_SCHEMA,
+    repo: 'example-org/example-repo',
+    project: null,
+    groupOptions: [],
+    trustedLogins: ['example-maintainer'],
+    members,
+    excluded: { unmapped: [], untrustedAuthor: [], missingFromGitHub: [], nodeIdMismatch: [] },
+    markerMismatches: [],
+    fingerprint: '0'.repeat(64),
+  });
+
+  test('T1: loadFilesPlan projects only authoritative Future bullets and ignores unmergedFutureArchive', () => {
+    const repo = freshDir('t1-split-future');
+    mkdirSync(join(repo, 'docs'), { recursive: true });
+    writeFileSync(
+      join(repo, 'ROADMAP.md'),
+      [
+        '# Roadmap',
+        '',
+        '## Current Plan',
+        '',
+        '### Group 1: Core',
+        '',
+        '#### Track 1A: Core',
+        '_id: wi-a1b2c3_',
+        '',
+        '## Future',
+        '',
+        '- **Active idea** — **ID:** wi-f0f0f1 — body',
+        '',
+      ].join('\n'),
+    );
+    writeFileSync(
+      join(repo, 'docs', 'roadmap-future.md'),
+      ['# Future', '', '## Future', '', '- **Stale idea** — **ID:** wi-f0f0f2 — body', ''].join('\n'),
+    );
+
+    const planRes = loadFilesPlan(repo);
+    expect(planRes.ok).toBe(true);
+    if (planRes.ok) {
+      const ids = planRes.plan.items.map((i) => i.workItemId);
+      expect(ids).toContain('wi-f0f0f1');
+      expect(ids).not.toContain('wi-f0f0f2');
+
+      const closedSnap = makeFutureSnapshot([
+        {
+          workItemId: 'wi-f0f0f2',
+          kind: 'future',
+          issueNumber: 202,
+          issueNodeId: 'I_202',
+          title: 'Stale idea',
+          state: 'CLOSED',
+          url: '',
+          authorLogin: 'example-maintainer',
+          updatedAt: '',
+          inProject: false,
+          projectItemId: null,
+          groupOptionId: null,
+          groupOptionName: null,
+          seq: null,
+          blockedByWorkItemIds: [],
+          blockedByIssueNumbers: [],
+          markerId: 'wi-f0f0f2',
+          markerValid: true,
+          groupFieldCreator: null,
+          seqFieldCreator: null,
+        },
+      ]);
+      const diffClosed = computePlanDiff(planRes.plan, closedSnap);
+      expect(diffClosed.operations.issuesReopen.map((o) => o.workItemId)).not.toContain('wi-f0f0f2');
+      expect(diffClosed.operations.issuesCreate.map((o) => o.workItemId)).not.toContain('wi-f0f0f2');
+
+      const diffEmpty = computePlanDiff(planRes.plan, makeFutureSnapshot([]));
+      expect(diffEmpty.operations.issuesCreate.map((o) => o.workItemId)).not.toContain('wi-f0f0f2');
+    }
+
+    // Track blocked by an archive-only ID on a split Future fails closed with unresolved_blocker.
+    writeFileSync(
+      join(repo, 'ROADMAP.md'),
+      [
+        '# Roadmap',
+        '',
+        '## Current Plan',
+        '',
+        '### Group 1: Core',
+        '',
+        '#### Track 1A: Core',
+        '_id: wi-a1b2c3_',
+        '_blocked-by: wi-f0f0f2_',
+        '',
+        '## Future',
+        '',
+        '- **Active idea** — **ID:** wi-f0f0f1 — body',
+        '',
+      ].join('\n'),
+    );
+    expect(loadFilesPlan(repo)).toMatchObject({ ok: false, code: 'unresolved_blocker' });
+
+    // Pointer-only ROADMAP.md Future still projects archive bullets as OPEN future items.
+    const pointerRepo = freshDir('t1-pointer-future');
+    mkdirSync(join(pointerRepo, 'docs'), { recursive: true });
+    writeFileSync(
+      join(pointerRepo, 'ROADMAP.md'),
+      [
+        '# Roadmap',
+        '',
+        '## Current Plan',
+        '',
+        '### Group 1: Core',
+        '',
+        '#### Track 1A: Core',
+        '_id: wi-a1b2c3_',
+        '',
+        '## Future',
+        '',
+        'Deferred: docs/roadmap-future.md (1 item)',
+        '',
+      ].join('\n'),
+    );
+    writeFileSync(
+      join(pointerRepo, 'docs', 'roadmap-future.md'),
+      ['# Future', '', '## Future', '', '- **Stale idea** — **ID:** wi-f0f0f2 — body', ''].join('\n'),
+    );
+    const pointerPlan = loadFilesPlan(pointerRepo);
+    expect(pointerPlan.ok).toBe(true);
+    if (pointerPlan.ok) {
+      const archived = pointerPlan.plan.items.find((i) => i.workItemId === 'wi-f0f0f2');
+      expect(archived).toMatchObject({ kind: 'future', state: 'OPEN' });
+    }
+  });
+
+  test('T2: bin/roadmap-gh resolves the repository root once from subdirectories', () => {
+    const repo = freshDir('t2-subdir-root');
+    mkdirSync(join(repo, '.git'), { recursive: true });
+    mkdirSync(join(repo, 'docs'), { recursive: true });
+    mkdirSync(join(repo, '.gstack'), { recursive: true });
+    writeFileSync(join(repo, 'CLAUDE.md'), '# Project\n<!-- roadmap:plan_backend=bogus -->\n');
+    writeFileSync(
+      join(repo, 'docs', 'ROADMAP.md'),
+      '# Roadmap\n\n## Current Plan\n\n### Group 1: Core\n\n#### Track 1A: Core\n_id: wi-a1b2c3_\n',
+    );
+    writeFileSync(join(repo, '.gstack', 'roadmap-gh-map.json'), `${JSON.stringify(makeBaseIdMap(), null, 2)}\n`);
+
+    const badConfigRes = runCli(['plan'], {
+      cwd: join(repo, 'docs'),
+      ghRunner: makeFixtureGhRunner(),
+    });
+    expect(badConfigRes.exitCode).toBe(2);
+    expect(badConfigRes.stderr).toContain('ERROR invalid_config:');
+
+    // Valid root CLAUDE.md + decoy pkg/ROADMAP.md: subdir and positional pkg runs match root run.
+    writeFileSync(join(repo, 'CLAUDE.md'), '# Project\n<!-- roadmap:plan_backend=mirror -->\n');
+    mkdirSync(join(repo, 'pkg'), { recursive: true });
+    writeFileSync(
+      join(repo, 'pkg', 'ROADMAP.md'),
+      '# Roadmap\n\n## Current Plan\n\n### Group 1: Decoy\n\n#### Track 9A: Decoy\n_id: wi-dec0de_\n',
+    );
+
+    const rootRes = runCli(['plan', '--json'], { cwd: repo, ghRunner: makeFixtureGhRunner() });
+    const subdirRes = runCli(['plan', '--json'], { cwd: join(repo, 'pkg'), ghRunner: makeFixtureGhRunner() });
+    const positionalRes = runCli(['plan', '--json', 'pkg'], { cwd: repo, ghRunner: makeFixtureGhRunner() });
+
+    expect(rootRes.exitCode).toBe(0);
+    expect(subdirRes.exitCode).toBe(0);
+    expect(positionalRes.exitCode).toBe(0);
+    expect(subdirRes.stdout).toBe(rootRes.stdout);
+    expect(positionalRes.stdout).toBe(rootRes.stdout);
+    expect(rootRes.stdout).not.toContain('wi-dec0de');
+    expect(subdirRes.stdout).not.toContain('wi-dec0de');
+    expect(positionalRes.stdout).not.toContain('wi-dec0de');
+  });
+
+  test('T3: ambiguous recycled Track label in _blocked-by: fails closed with ambiguous_blocker', () => {
+    const repo = freshDir('t3-ambiguous-blocker');
+    const makeRoadmap = (blockedBy: string) =>
+      [
+        '# Roadmap',
+        '',
+        '## Current Plan',
+        '',
+        '### Group 1: Active',
+        '',
+        '#### Track 2A: Next',
+        '_id: wi-222222_',
+        `_blocked-by: ${blockedBy}_`,
+        '',
+        '## Shipped',
+        '',
+        '#### Track 1B: First Shipped ✓ Shipped',
+        '_id: wi-111111_',
+        '',
+        '#### Track 1B: Recycled Shipped ✓ Shipped',
+        '_id: wi-111112_',
+        '',
+      ].join('\n');
+
+    writeFileSync(join(repo, 'ROADMAP.md'), makeRoadmap('Track 1B'));
+    const ambiguous = loadFilesPlan(repo);
+    expect(ambiguous.ok).toBe(false);
+    if (!ambiguous.ok) {
+      expect(ambiguous.code).toBe('ambiguous_blocker');
+      expect(ambiguous.detail).toContain('wi-111111');
+      expect(ambiguous.detail).toContain('wi-111112');
+      expect(ambiguous.fix).toContain('wi-<hex>');
+    }
+
+    const cliRes = runCli(['plan', repo], { ghRunner: makeFixtureGhRunner() });
+    expect(cliRes.exitCode).toBe(2);
+    expect(cliRes.stderr.startsWith('ERROR ambiguous_blocker:')).toBe(true);
+    expect(cliRes.stderr).toContain('FIX:');
+
+    writeFileSync(join(repo, 'ROADMAP.md'), makeRoadmap('wi-111112'));
+    const explicit = loadFilesPlan(repo);
+    expect(explicit.ok).toBe(true);
+    if (explicit.ok) {
+      const track2A = explicit.plan.items.find((i) => i.workItemId === 'wi-222222');
+      expect(track2A?.blockedBy).toEqual(['wi-111112']);
+    }
+  });
+
+  test('T4: writeStagingFiles and pull refuse replaceable staging directory ancestors', () => {
+    const shared = freshDir('shared-parent');
+    const snap = makeFutureSnapshot([]);
+    try {
+      chmodSync(shared, 0o777);
+      const staging = join(shared, 'staging');
+      let caught: unknown;
+      try {
+        writeStagingFiles(staging, snap);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(UnsafeStagingDirError);
+      const msg = (caught as Error).message;
+      expect(msg).toMatch(/group- or world-writable/);
+      expect(msg).toContain(realpathSync(shared));
+      expect(existsSync(staging)).toBe(false);
+
+      // CLI reports exit 2 with ERROR unsafe_staging_dir: and FIX:
+      const repo = freshDir('t4-pull-repo');
+      mkdirSync(join(repo, '.gstack'), { recursive: true });
+      writeFileSync(join(repo, '.gstack', 'roadmap-gh-map.json'), `${JSON.stringify(makeBaseIdMap(), null, 2)}\n`);
+      const cliRes = runCli(['pull', '--staging-dir', staging, repo], {
+        ghRunner: makeFixtureGhRunner(),
+        env: { ...process.env, HOME: freshDir('pull-home') },
+      });
+      expect(cliRes.exitCode).toBe(2);
+      expect(cliRes.stderr).toContain('ERROR unsafe_staging_dir:');
+      expect(cliRes.stderr).toContain('FIX:');
+
+      // Sticky world-writable ancestor (0o1777) is allowed.
+      chmodSync(shared, 0o1777);
+      const written = writeStagingFiles(staging, snap);
+      expect(existsSync(written.snapshotPath)).toBe(true);
+    } finally {
+      chmodSync(shared, 0o700);
+    }
+  });
+
+  test('T2 review: keep an invalid repository path invalid', () => {
+    const repo = freshDir('t2-invalid-path');
+    mkdirSync(join(repo, '.git'), { recursive: true });
+    mkdirSync(join(repo, '.gstack'), { recursive: true });
+    const roadmap = join(repo, 'ROADMAP.md');
+    writeFileSync(roadmap, '# Roadmap\n\n## Current Plan\n\n### Group 1: Core\n\n#### Track 1A: Core\n_id: wi-a1b2c3_\n');
+    writeFileSync(join(repo, '.gstack', 'roadmap-gh-map.json'), `${JSON.stringify(makeBaseIdMap(), null, 2)}\n`);
+
+    for (const path of ['missing-subdir', 'ROADMAP.md']) {
+      const result = runCli(['plan', path], { cwd: repo, ghRunner: makeFixtureGhRunner() });
+      expect(result.exitCode).toBe(2);
+    }
+  });
+
+  test('T2 review: an implicit repository root must have a trusted Git marker', () => {
+    const outer = freshDir('t2-untrusted-git');
+    const child = join(outer, 'child');
+    mkdirSync(join(child, '.gstack'), { recursive: true });
+    writeFileSync(
+      join(child, 'ROADMAP.md'),
+      '# Roadmap\n\n## Current Plan\n\n### Group 1: Core\n\n#### Track 1A: Core\n_id: wi-a1b2c3_\n',
+    );
+    writeFileSync(join(child, '.gstack', 'roadmap-gh-map.json'), `${JSON.stringify(makeBaseIdMap(), null, 2)}\n`);
+
+    const marker = join(outer, '.git');
+    // The enclosing directory's marker is writable by unrelated users.
+    writeFileSync(marker, 'gitdir: metadata\n');
+    try {
+      chmodSync(marker, 0o666);
+      const result = runCli(['plan', '--json'], { cwd: child, ghRunner: makeFixtureGhRunner() });
+      expect(result.exitCode).toBe(0);
+    } finally {
+      chmodSync(marker, 0o600);
+    }
+  });
+
+  test('T4 review: pull refuses an alias through an unsafe parent', () => {
+    const repo = freshDir('t4-alias-repo');
+    mkdirSync(join(repo, '.gstack'), { recursive: true });
+    writeFileSync(join(repo, '.gstack', 'roadmap-gh-map.json'), `${JSON.stringify(makeBaseIdMap(), null, 2)}\n`);
+
+    const shared = freshDir('t4-alias-shared');
+    const target = freshDir('t4-alias-target');
+    const link = join(shared, 'alias');
+    symlinkSync(target, link);
+    const stage = join(link, 'nested', 'stage');
+    const physicalStage = join(realpathSync(target), 'nested', 'stage');
+
+    try {
+      chmodSync(shared, 0o777);
+      const result = runCli(['pull', '--staging-dir', stage, repo], {
+        ghRunner: makeFixtureGhRunner(),
+        env: { ...process.env, HOME: freshDir('t4-alias-home') },
+      });
+      expect(result.exitCode).toBe(2);
+      expect(result.stderr).toContain('ERROR unsafe_staging_dir:');
+      expect(existsSync(physicalStage)).toBe(false);
+
+      // Direct writeStagingFiles also refuses logical symlinks under an unsafe parent.
+      expect(() => writeStagingFiles(stage, makeFutureSnapshot([]))).toThrow(UnsafeStagingDirError);
+    } finally {
+      chmodSync(shared, 0o700);
+    }
+  });
+
+  test('T4 review: pull refuses a staging leaf that is a symlink', () => {
+    const repo = freshDir('t4-leaf-repo');
+    mkdirSync(join(repo, '.gstack'), { recursive: true });
+    writeFileSync(join(repo, '.gstack', 'roadmap-gh-map.json'), `${JSON.stringify(makeBaseIdMap(), null, 2)}\n`);
+
+    const target = freshDir('t4-leaf-target');
+    const leaf = join(freshDir('t4-leaf-parent'), 'stage');
+    symlinkSync(target, leaf);
+
+    const result = runCli(['pull', '--staging-dir', leaf, repo], {
+      ghRunner: makeFixtureGhRunner(),
+      env: { ...process.env, HOME: freshDir('t4-leaf-home') },
+    });
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toContain('ERROR unsafe_staging_dir:');
+    expect(existsSync(join(target, 'snapshot.json'))).toBe(false);
+  });
+
+  test('T2/T4 Cycle 2 hardening: umask-0002 repo root trusted, sticky world-writable root refused, and .. traversal after missing/symlink refused', () => {
+    // umask-0002 (0o775 root + 0o664 .git owned by current user/group) is trusted.
+    const upgRepo = freshDir('t2-upg-repo');
+    const upgSub = join(upgRepo, 'pkg');
+    mkdirSync(upgSub, { recursive: true });
+    mkdirSync(join(upgRepo, '.gstack'), { recursive: true });
+    writeFileSync(join(upgRepo, '.git'), 'gitdir: metadata\n');
+    writeFileSync(
+      join(upgRepo, 'ROADMAP.md'),
+      '# Roadmap\n\n## Current Plan\n\n### Group 1: Core\n\n#### Track 1A: Core\n_id: wi-a1b2c3_\n',
+    );
+    writeFileSync(join(upgRepo, '.gstack', 'roadmap-gh-map.json'), `${JSON.stringify(makeBaseIdMap(), null, 2)}\n`);
+    try {
+      chmodSync(upgRepo, 0o775);
+      chmodSync(join(upgRepo, '.git'), 0o664);
+      const res = runCli(['plan', '--json'], { cwd: upgSub, ghRunner: makeFixtureGhRunner() });
+      expect(res.exitCode).toBe(0);
+    } finally {
+      chmodSync(join(upgRepo, '.git'), 0o600);
+      chmodSync(upgRepo, 0o700);
+    }
+
+    // Sticky world-writable (0o1777) directory with .git is NOT trusted as a repository root.
+    const stickyOuter = freshDir('t2-sticky-outer');
+    const stickyChild = join(stickyOuter, 'child');
+    mkdirSync(join(stickyChild, '.gstack'), { recursive: true });
+    writeFileSync(
+      join(stickyChild, 'ROADMAP.md'),
+      '# Roadmap\n\n## Current Plan\n\n### Group 1: Core\n\n#### Track 1A: Core\n_id: wi-a1b2c3_\n',
+    );
+    writeFileSync(join(stickyChild, '.gstack', 'roadmap-gh-map.json'), `${JSON.stringify(makeBaseIdMap(), null, 2)}\n`);
+    writeFileSync(join(stickyOuter, '.git'), 'gitdir: metadata\n');
+    writeFileSync(join(stickyOuter, 'CLAUDE.md'), '<!-- roadmap:plan_backend=bogus -->\n');
+    try {
+      chmodSync(stickyOuter, 0o1777);
+      const res = runCli(['plan', '--json'], { cwd: stickyChild, ghRunner: makeFixtureGhRunner() });
+      expect(res.exitCode).toBe(0);
+    } finally {
+      chmodSync(stickyOuter, 0o700);
+    }
+
+    // Symlink + `..` into an unsafe 0o777 ancestor is refused by writeStagingFiles.
+    const unsafeBase = freshDir('t4-dotdot-unsafe');
+    const unsafeSub = join(unsafeBase, 'sub');
+    mkdirSync(unsafeSub, { recursive: true });
+    const safeHolder = freshDir('t4-dotdot-holder');
+    const linkToSub = join(safeHolder, 'link');
+    symlinkSync(unsafeSub, linkToSub);
+    try {
+      chmodSync(unsafeBase, 0o777);
+      expect(() => writeStagingFiles(`${linkToSub}/../stage`, makeFutureSnapshot([]))).toThrow(UnsafeStagingDirError);
+
+      // CLI pull preserves raw symlink/.. without lexical collapse and refuses with unsafe_staging_dir.
+      const pullRepo = freshDir('t4-dotdot-cli-repo');
+      mkdirSync(join(pullRepo, '.gstack'), { recursive: true });
+      writeFileSync(join(pullRepo, '.gstack', 'roadmap-gh-map.json'), `${JSON.stringify(makeBaseIdMap(), null, 2)}\n`);
+      const cliDotDot = runCli(['pull', '--staging-dir', `${linkToSub}/../stage`, pullRepo], {
+        ghRunner: makeFixtureGhRunner(),
+        env: { ...process.env, HOME: freshDir('t4-dotdot-home') },
+      });
+      expect(cliDotDot.exitCode).toBe(2);
+      expect(cliDotDot.stderr).toContain('ERROR unsafe_staging_dir:');
+    } finally {
+      chmodSync(unsafeBase, 0o700);
+    }
+
+    // Staging containment still refuses in-tree staging for a symlinked .git repository from a subdirectory.
+    const symGitRepo = freshDir('t2-symgit-repo');
+    const realGitDir = freshDir('t2-symgit-realgit');
+    const symGitSub = join(symGitRepo, 'pkg');
+    mkdirSync(symGitSub, { recursive: true });
+    symlinkSync(realGitDir, join(symGitRepo, '.git'));
+    expect(resolveStagingDir(symGitSub, { stagingDir: join(symGitRepo, 'stage') })).toMatchObject({
+      ok: false,
+      code: 'invalid_staging_dir',
+    });
+
+    // Dangling .git symlink stops resolveRepoRoot instead of climbing to an outer repository.
+    const outerTrusted = freshDir('t2-dangling-outer');
+    const innerBroken = join(outerTrusted, 'inner');
+    const innerSub = join(innerBroken, 'sub');
+    mkdirSync(join(outerTrusted, '.git'), { recursive: true });
+    mkdirSync(innerSub, { recursive: true });
+    symlinkSync(join(innerBroken, 'missing-gitdir'), join(innerBroken, '.git'));
+    expect(resolveRepoRoot(innerSub)).toBe(innerSub);
+
+    // Containment still climbs past a file path inside a repository to its enclosing .git root.
+    const filePathInRepo = join(outerTrusted, 'ROADMAP.md');
+    writeFileSync(filePathInRepo, '# Roadmap\n');
+    expect(resolveStagingDir(filePathInRepo, { stagingDir: outerTrusted })).toMatchObject({
+      ok: false,
+      code: 'invalid_staging_dir',
+    });
+
+    // On POSIX, a trailing backslash is a literal filename character, never stripped into the repo root.
+    if (process.platform !== 'win32') {
+      const backslashStaging = `${outerTrusted}\\`;
+      expect(assertSafeStagingPath(backslashStaging)).toBe(backslashStaging);
+
+      // Containment keeps climbing past a non-searchable (0o000) subdirectory to the enclosing .git root.
+      const lockedSub = join(outerTrusted, 'locked-sub');
+      mkdirSync(lockedSub, { recursive: true });
+      try {
+        chmodSync(lockedSub, 0o000);
+        expect(resolveStagingDir(lockedSub, { stagingDir: join(outerTrusted, 'stage') })).toMatchObject({
+          ok: false,
+          code: 'invalid_staging_dir',
+        });
+      } finally {
+        chmodSync(lockedSub, 0o700);
+      }
+    }
   });
 });

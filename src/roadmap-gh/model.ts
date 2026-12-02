@@ -9,11 +9,13 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  readlinkSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, parse } from 'node:path';
 import { findDoc } from '../audit/lib/planning-docs.ts';
 import { extractInlineBulletId, futureBulletParts, isValidWorkItemId } from '../audit/lib/work-item-id.ts';
 import {
@@ -395,7 +397,8 @@ export type LoadFilesPlanResult =
         | 'invalid_work_item_id'
         | 'duplicate_work_item_id'
         | 'duplicate_track_heading'
-        | 'unresolved_blocker';
+        | 'unresolved_blocker'
+        | 'ambiguous_blocker';
       detail: string;
       fix: string;
     };
@@ -468,20 +471,26 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
     }
   }
 
-  // Map Track labels (e.g. "1A") to their canonical work-item IDs for `_blocked-by:` resolution.
-  const trackLabelToWorkItemId = new Map<string, string>();
-  for (const t of roadmap.tracks) {
-    if (t.workItemId && isValidWorkItemId(t.workItemId)) {
-      trackLabelToWorkItemId.set(t.id.toUpperCase(), t.workItemId);
+  // Map Track labels (e.g. "1A") to all distinct valid work-item IDs for `_blocked-by:` resolution.
+  const trackLabelToWorkItemIds = new Map<string, Set<string>>();
+  const recordTrackLabelId = (label: string, workItemId: string | undefined): void => {
+    if (!workItemId || !isValidWorkItemId(workItemId)) return;
+    const key = label.toUpperCase();
+    let ids = trackLabelToWorkItemIds.get(key);
+    if (!ids) {
+      ids = new Set<string>();
+      trackLabelToWorkItemIds.set(key, ids);
     }
+    ids.add(workItemId);
+  };
+  for (const t of roadmap.tracks) {
+    recordTrackLabelId(t.id, t.workItemId);
   }
   for (const legacy of roadmap.legacyShippedTracks ?? []) {
-    if (legacy.workItemId && isValidWorkItemId(legacy.workItemId)) {
-      const key = legacy.label.toUpperCase();
-      if (!trackLabelToWorkItemId.has(key)) {
-        trackLabelToWorkItemId.set(key, legacy.workItemId);
-      }
-    }
+    recordTrackLabelId(legacy.label, legacy.workItemId);
+  }
+  for (const extra of roadmap.extraTrackWorkItems ?? []) {
+    recordTrackLabelId(extra.label, extra.workItemId);
   }
 
   // Reject parser-recorded duplicate/malformed _id: diagnostics and repeated Track headings.
@@ -539,11 +548,8 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
     }
   }
 
-  // Build set of all known work-item IDs across Tracks, legacy shipped Tracks, and Future bullets.
-  const allFutureBullets = [
-    ...(roadmap.futureBullets ?? []),
-    ...(roadmap.unmergedFutureArchive ?? []),
-  ];
+  // Build set of all known work-item IDs across Tracks, legacy shipped Tracks, and authoritative Future bullets.
+  const futureBullets = roadmap.futureBullets ?? [];
   const knownWorkItemIds = new Set<string>();
   for (const t of roadmap.tracks) {
     if (t.workItemId && isValidWorkItemId(t.workItemId)) knownWorkItemIds.add(t.workItemId);
@@ -554,7 +560,7 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
   for (const extra of roadmap.extraTrackWorkItems ?? []) {
     if (extra.workItemId && isValidWorkItemId(extra.workItemId)) knownWorkItemIds.add(extra.workItemId);
   }
-  for (const bullet of allFutureBullets) {
+  for (const bullet of futureBullets) {
     const parsedId = extractInlineBulletId(bullet);
     if (parsedId?.id && !parsedId.duplicate && isValidWorkItemId(parsedId.id)) {
       knownWorkItemIds.add(parsedId.id);
@@ -640,8 +646,21 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
       const trackMatch = /^(?:Track\s+)?([0-9]+[A-Z](?:\.[0-9]+)?)$/i.exec(trimmed);
       if (trackMatch) {
         const labelKey = trackMatch[1]!.toUpperCase();
-        const mapped = trackLabelToWorkItemId.get(labelKey);
-        if (mapped) {
+        const mappedIds = trackLabelToWorkItemIds.get(labelKey);
+        if (mappedIds && mappedIds.size > 1) {
+          if (isActive) {
+            const sortedIds = [...mappedIds].sort().join(', ');
+            return {
+              ok: false,
+              code: 'ambiguous_blocker',
+              detail: `Track ${t.id} declares _blocked-by: "${trimmed}", but Track ${labelKey} labels ${mappedIds.size} work items (${sortedIds}).`,
+              fix: 'Name the intended blocker by its canonical wi-<hex> ID in _blocked-by:.',
+            };
+          }
+          continue;
+        }
+        if (mappedIds && mappedIds.size === 1) {
+          const [mapped] = mappedIds;
           if (isActive && mapped === t.workItemId) {
             return {
               ok: false,
@@ -650,7 +669,7 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
               fix: 'Remove the self-reference from _blocked-by:.',
             };
           }
-          blockedByResolved.add(mapped);
+          blockedByResolved.add(mapped!);
           continue;
         }
         // A shipped/archived Track that predates work-item IDs is already landed.
@@ -731,8 +750,8 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
     });
   }
 
-  // Project Future bullets (including unmerged archive bullets) that carry a valid canonical work-item ID.
-  for (const bullet of allFutureBullets) {
+  // Project authoritative Future bullets that carry a valid canonical work-item ID.
+  for (const bullet of futureBullets) {
     const parsedId = extractInlineBulletId(bullet);
     if (parsedId === null) continue;
     if (parsedId.duplicate || parsedId.id === null || !isValidWorkItemId(parsedId.id)) {
@@ -963,6 +982,257 @@ function assertSafeTargetFile(filePath: string): void {
   }
 }
 
+export class UnsafeStagingDirError extends Error {
+  override name = 'UnsafeStagingDirError';
+}
+
+const MAX_STAGING_SYMLINK_HOPS = 40;
+
+function checkAncestorDirSafety(
+  stagingDir: string,
+  dirPath: string,
+  st: ReturnType<typeof lstatSync>,
+  currentUid: number | null,
+): void {
+  if ((st.mode & 0o022) !== 0 && (st.mode & 0o1000) === 0) {
+    throw new UnsafeStagingDirError(
+      `Staging directory "${stagingDir}" has group- or world-writable ancestor "${dirPath}" without sticky bit.`,
+    );
+  }
+  if (currentUid !== null && st.uid !== currentUid && st.uid !== 0) {
+    throw new UnsafeStagingDirError(
+      `Staging directory "${stagingDir}" has ancestor "${dirPath}" owned by another user (uid ${st.uid}).`,
+    );
+  }
+}
+
+function stripTrailingDotSegments(p: string): string {
+  const root = parse(p).root;
+  const isWin = process.platform === 'win32';
+  let s = p;
+  while (s.length > root.length) {
+    if (s.endsWith('/') || (isWin && s.endsWith('\\'))) {
+      s = s.slice(0, -1);
+    } else if (s.endsWith('/.') || (isWin && s.endsWith('\\.'))) {
+      s = s.slice(0, -2);
+    } else {
+      break;
+    }
+  }
+  return s.length < root.length ? root : s;
+}
+
+export function assertNoReplaceableAncestor(stagingDir: string): string {
+  const absRaw = stripTrailingDotSegments(
+    isAbsolute(stagingDir) ? stagingDir : `${process.cwd()}/${stagingDir}`,
+  );
+  const currentUid = typeof process.getuid === 'function' ? process.getuid() : null;
+  const splitRe = process.platform === 'win32' ? /[\\/]+/ : /\/+/;
+
+  // Split raw path without collapsing `..` lexically, so `symlink/..` is checked physically.
+  let cur = parse(absRaw).root;
+  const allSegs = absRaw.slice(cur.length).split(splitRe).filter((seg) => seg !== '' && seg !== '.');
+  if (allSegs.length === 0) return cur;
+
+  // Walk all ancestor segments. If the final segment is `..`, walk every segment so the
+  // physical target directory is resolved accurately rather than dropping `..`.
+  const endsWithParentRef = allSegs[allSegs.length - 1] === '..';
+  const leafSeg = endsWithParentRef ? null : allSegs[allSegs.length - 1]!;
+  const queue = endsWithParentRef ? [...allSegs] : allSegs.slice(0, -1);
+
+  try {
+    const rootStat = lstatSync(cur);
+    checkAncestorDirSafety(stagingDir, cur, rootStat, currentUid);
+  } catch (error) {
+    if (error instanceof UnsafeStagingDirError) throw error;
+    if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw error;
+  }
+
+  let hops = 0;
+
+  while (queue.length > 0) {
+    const seg = queue.shift()!;
+    if (seg === '' || seg === '.') continue;
+    if (seg === '..') {
+      cur = dirname(cur);
+      try {
+        const upStat = lstatSync(cur);
+        checkAncestorDirSafety(stagingDir, cur, upStat, currentUid);
+      } catch (error) {
+        if (error instanceof UnsafeStagingDirError) throw error;
+        if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw error;
+      }
+      continue;
+    }
+
+    const next = join(cur, seg);
+    let st: ReturnType<typeof lstatSync>;
+    try {
+      st = lstatSync(next);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ENOENT') {
+        // Refuse `..` after a missing component so lexical/physical resolution cannot diverge.
+        if (queue.includes('..')) {
+          throw new UnsafeStagingDirError(
+            `Staging directory "${stagingDir}" traverses ".." after missing ancestor "${next}".`,
+          );
+        }
+        cur = join(next, ...queue.filter((s) => s !== '' && s !== '.'));
+        break;
+      }
+      throw error;
+    }
+
+    if (st.isSymbolicLink()) {
+      if (currentUid !== null && st.uid !== currentUid && st.uid !== 0) {
+        throw new UnsafeStagingDirError(
+          `Staging directory "${stagingDir}" traverses symlink "${next}" owned by another user (uid ${st.uid}).`,
+        );
+      }
+      if (++hops > MAX_STAGING_SYMLINK_HOPS) {
+        throw new UnsafeStagingDirError(
+          `Staging directory "${stagingDir}" has too many levels of symbolic links at "${next}".`,
+        );
+      }
+      const linkTarget = readlinkSync(next);
+      if (isAbsolute(linkTarget)) {
+        cur = parse(linkTarget).root;
+        try {
+          const rootStat = lstatSync(cur);
+          checkAncestorDirSafety(stagingDir, cur, rootStat, currentUid);
+        } catch (error) {
+          if (error instanceof UnsafeStagingDirError) throw error;
+          if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw error;
+        }
+        queue.unshift(...linkTarget.slice(cur.length).split(splitRe));
+      } else {
+        queue.unshift(...linkTarget.split(splitRe));
+      }
+      continue;
+    }
+
+    if (!st.isDirectory()) {
+      throw new UnsafeStagingDirError(
+        `Staging directory "${stagingDir}" has non-directory ancestor "${next}".`,
+      );
+    }
+    checkAncestorDirSafety(stagingDir, next, st, currentUid);
+    cur = realpathSync(next);
+  }
+
+  return leafSeg === null ? cur : join(cur, leafSeg);
+}
+
+export function assertSafeStagingPath(stagingDir: string): string {
+  const physicalTarget = assertNoReplaceableAncestor(stagingDir);
+  const currentUid = typeof process.getuid === 'function' ? process.getuid() : null;
+  try {
+    const st = lstatSync(physicalTarget);
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw new UnsafeStagingDirError(`Staging path "${physicalTarget}" is not a regular directory.`);
+    }
+    if (currentUid !== null && st.uid !== currentUid && st.uid !== 0) {
+      throw new UnsafeStagingDirError(
+        `Staging directory "${physicalTarget}" is owned by another user (uid ${st.uid}).`,
+      );
+    }
+    if ((st.mode & 0o022) !== 0) {
+      throw new UnsafeStagingDirError(
+        `Staging directory "${physicalTarget}" is group- or world-writable; pass a private (0700) directory.`,
+      );
+    }
+    return realpathSync(physicalTarget);
+  } catch (error) {
+    if (error instanceof UnsafeStagingDirError) throw error;
+    if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+      throw error;
+    }
+  }
+  return physicalTarget;
+}
+
+function mkdirStagingPathSafely(stagingDir: string, currentUid: number | null): boolean {
+  const missing: string[] = [];
+  let cursor = stagingDir;
+  while (true) {
+    try {
+      const existingStat = lstatSync(cursor);
+      if (existingStat.isSymbolicLink() || !existingStat.isDirectory()) {
+        throw new UnsafeStagingDirError(`Staging path component "${cursor}" is not a regular directory.`);
+      }
+      if (currentUid !== null && existingStat.uid !== currentUid && existingStat.uid !== 0) {
+        throw new UnsafeStagingDirError(
+          `Staging path component "${cursor}" is owned by another user (uid ${existingStat.uid}).`,
+        );
+      }
+      if (cursor === stagingDir) {
+        if ((existingStat.mode & 0o022) !== 0) {
+          throw new UnsafeStagingDirError(
+            `Staging directory "${cursor}" is group- or world-writable; pass a private (0700) directory.`,
+          );
+        }
+      } else if ((existingStat.mode & 0o022) !== 0 && (existingStat.mode & 0o1000) === 0) {
+        throw new UnsafeStagingDirError(
+          `Staging directory "${stagingDir}" has group- or world-writable ancestor "${cursor}" without sticky bit.`,
+        );
+      }
+      break;
+    } catch (error) {
+      if (error instanceof UnsafeStagingDirError) throw error;
+      if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+        throw error;
+      }
+      missing.push(cursor);
+      const parent = dirname(cursor);
+      if (parent === cursor) break;
+      cursor = parent;
+    }
+  }
+  let createdLeaf = false;
+  for (let i = missing.length - 1; i >= 0; i--) {
+    const seg = missing[i]!;
+    try {
+      mkdirSync(seg, { mode: 0o700 });
+      const createdStat = lstatSync(seg);
+      if (createdStat.isSymbolicLink() || !createdStat.isDirectory()) {
+        throw new UnsafeStagingDirError(`Staging path component "${seg}" is not a regular directory.`);
+      }
+      if (currentUid !== null && createdStat.uid !== currentUid && createdStat.uid !== 0) {
+        throw new UnsafeStagingDirError(
+          `Staging path component "${seg}" is owned by another user (uid ${createdStat.uid}).`,
+        );
+      }
+      if ((createdStat.mode & 0o777) !== 0o700) {
+        chmodSync(seg, 0o700);
+      }
+      if (seg === stagingDir) {
+        createdLeaf = true;
+      }
+    } catch (error) {
+      if (error instanceof UnsafeStagingDirError) throw error;
+      if ((error as NodeJS.ErrnoException | null)?.code !== 'EEXIST') {
+        throw error;
+      }
+      const st = lstatSync(seg);
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        throw new UnsafeStagingDirError(`Staging path component "${seg}" is not a regular directory.`);
+      }
+      if (currentUid !== null && st.uid !== currentUid && st.uid !== 0) {
+        throw new UnsafeStagingDirError(
+          `Staging path component "${seg}" is owned by another user (uid ${st.uid}).`,
+        );
+      }
+      if ((st.mode & 0o022) !== 0) {
+        throw new UnsafeStagingDirError(
+          `Staging path component "${seg}" is group- or world-writable; pass a private (0700) directory.`,
+        );
+      }
+    }
+  }
+  return createdLeaf;
+}
+
 /**
  * Write `snapshot.json` and `ROADMAP.md` as plain files in `stagingDir` via
  * temp-file write (mode `0600`) + rename, with owner-only directory permissions (`0700`).
@@ -971,25 +1241,33 @@ function assertSafeTargetFile(filePath: string): void {
 export function writeStagingFiles(
   stagingDir: string,
   snapshot: RemotePlanSnapshot,
-  options?: { verifyContainment?: () => void },
+  options?: { verifyContainment?: () => void; rawStagingPath?: string },
 ): WriteStagingResult {
   if (stagingDir.trim() === '') {
     throw new Error('Staging path cannot be empty.');
   }
-  stagingDir = resolve(stagingDir);
+  const rawInputStagingDir = stagingDir;
   // Render both payloads completely before touching the filesystem.
   const snapshotContent = `${JSON.stringify(snapshot, null, 2)}\n`;
   const roadmapContent = renderStagedRoadmap(snapshot);
 
-  // Verify containment before touching the filesystem, and record whether stagingDir already existed.
+  // Verify containment and path safety before touching the filesystem.
   if (options?.verifyContainment) {
     options.verifyContainment();
+  }
+  const rawPhysical =
+    options?.rawStagingPath !== undefined ? assertSafeStagingPath(options.rawStagingPath) : null;
+  stagingDir = assertSafeStagingPath(rawInputStagingDir);
+  if (rawPhysical !== null && rawPhysical !== stagingDir) {
+    throw new UnsafeStagingDirError(
+      `Staging path "${options!.rawStagingPath}" resolved to "${rawPhysical}", which differs from verified staging directory "${stagingDir}".`,
+    );
   }
   let existedBefore = false;
   try {
     const pre = lstatSync(stagingDir);
     if (pre.isSymbolicLink() || !pre.isDirectory()) {
-      throw new Error(`Staging path "${stagingDir}" is not a regular directory.`);
+      throw new UnsafeStagingDirError(`Staging path "${stagingDir}" is not a regular directory.`);
     }
     existedBefore = true;
   } catch (error) {
@@ -998,20 +1276,33 @@ export function writeStagingFiles(
     }
   }
 
+  const currentUid = typeof process.getuid === 'function' ? process.getuid() : null;
+  let createdLeaf = false;
   if (!existedBefore) {
-    mkdirSync(stagingDir, { recursive: true, mode: 0o700 });
+    createdLeaf = mkdirStagingPathSafely(stagingDir, currentUid);
   }
   if (options?.verifyContainment) {
     options.verifyContainment();
   }
+  if (options?.rawStagingPath !== undefined) {
+    assertNoReplaceableAncestor(options.rawStagingPath);
+  }
+  assertNoReplaceableAncestor(stagingDir);
   const stagingLstat = lstatSync(stagingDir);
   if (stagingLstat.isSymbolicLink() || !stagingLstat.isDirectory()) {
-    throw new Error(`Staging path "${stagingDir}" is not a regular directory.`);
+    throw new UnsafeStagingDirError(`Staging path "${stagingDir}" is not a regular directory.`);
   }
-  if (!existedBefore) {
-    chmodSync(stagingDir, 0o700);
+  if (currentUid !== null && stagingLstat.uid !== currentUid && stagingLstat.uid !== 0) {
+    throw new UnsafeStagingDirError(
+      `Staging directory "${stagingDir}" is owned by another user (uid ${stagingLstat.uid}).`,
+    );
+  }
+  if (createdLeaf) {
+    if ((stagingLstat.mode & 0o777) !== 0o700) {
+      chmodSync(stagingDir, 0o700);
+    }
   } else if ((stagingLstat.mode & 0o022) !== 0) {
-    throw new Error(
+    throw new UnsafeStagingDirError(
       `Staging directory "${stagingDir}" is group- or world-writable; pass a private (0700) directory.`,
     );
   }

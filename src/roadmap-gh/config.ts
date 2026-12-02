@@ -519,8 +519,7 @@ export function readIdMap(
   options?: { cwd?: string },
 ): ReadIdMapResult {
   const isExplicit = mapPath !== undefined;
-  let containmentBase = repoRoot;
-  let resolvedPath = isExplicit
+  const resolvedPath = isExplicit
     ? resolve(options?.cwd ?? repoRoot, mapPath)
     : join(repoRoot, DEFAULT_ID_MAP_REL);
   const failMap = (detail: string, fix: string, path = resolvedPath): ReadIdMapResult => ({
@@ -528,31 +527,13 @@ export function readIdMap(
   });
 
   const FIX_READ = 'Verify file permissions or pass a readable JSON file with --map <path>.';
-  let lstat: ReturnType<typeof lstatSync> | null = null;
+  let lstat: ReturnType<typeof lstatSync>;
   try {
     lstat = lstatSync(resolvedPath);
   } catch (error) {
     const errCode = (error as NodeJS.ErrnoException | null)?.code;
     if (errCode === 'ENOENT' && !isExplicit) {
-      // If invoked from a subdirectory (e.g. docs/), fall back to the enclosing Git worktree root's ID map.
-      let canonicalRepo: string;
-      try { canonicalRepo = canonicalizePath(repoRoot); } catch (e) {
-        return failMap(`Unable to resolve repository path "${repoRoot}": ${errMsg(e)}`, 'Verify repository path symlinks or pass a readable JSON file with --map <path>.');
-      }
-      const gitRoot = findGitWorktreeRoot(canonicalRepo);
-      if (gitRoot !== null && gitRoot !== canonicalRepo) {
-        const rootMapPath = join(gitRoot, DEFAULT_ID_MAP_REL);
-        try {
-          lstat = lstatSync(rootMapPath);
-          resolvedPath = rootMapPath;
-          containmentBase = gitRoot;
-        } catch (rootErr) {
-          if ((rootErr as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
-            return failMap(`Unable to stat ID map at ${rootMapPath}: ${errMsg(rootErr)}`, FIX_READ, rootMapPath);
-          }
-        }
-      }
-      if (lstat === null) return { ok: true, exists: false, path: resolvedPath, map: { schema: ID_MAP_SCHEMA, items: {} } };
+      return { ok: true, exists: false, path: resolvedPath, map: { schema: ID_MAP_SCHEMA, items: {} } };
     } else if (errCode === 'ENOENT') {
       return failMap(`Explicit ID map path "${resolvedPath}" does not exist.`, `Pass an existing JSON file with --map <path>, or omit --map to use the default ${DEFAULT_ID_MAP_REL}.`);
     } else {
@@ -567,7 +548,7 @@ export function readIdMap(
     }
     try {
       const realMapPath = realpathSync(resolvedPath);
-      if (!isInsideOrEqual(realMapPath, canonicalizePath(containmentBase))) {
+      if (!isInsideOrEqual(realMapPath, canonicalizePath(repoRoot))) {
         return failMap(`Refusing ID map ${resolvedPath} because it resolves outside the repository (${realMapPath}).`, `Keep ${DEFAULT_ID_MAP_REL} inside the repository without symlinks, or pass an explicit --map <path>.`);
       }
     } catch (error) {
@@ -712,20 +693,198 @@ function isInsideOrEqual(candidate: string, root: string): boolean {
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
 
-function findGitWorktreeRoot(startDir: string): string | null {
+function isUntrustedMode(
+  st: ReturnType<typeof lstatSync>,
+  currentUid: number | null,
+  currentGid: number | null,
+): boolean {
+  // Always reject world-writable entries (no sticky exemption for repository roots or .git).
+  if ((st.mode & 0o002) !== 0) return true;
+  // On Linux, allow group-writable (0o020) only when owned by the current user and matching
+  // their primary group (umask 0002 User Private Group). Never exempt shared groups on macOS/BSD.
+  if ((st.mode & 0o020) !== 0) {
+    if (
+      process.platform !== 'linux' ||
+      currentUid === null ||
+      currentGid === null ||
+      st.uid !== currentUid ||
+      st.gid !== currentGid
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isTrustedGitWorktreeRoot(
+  dir: string,
+  currentUid: number | null,
+  currentGid: number | null,
+): boolean {
+  try {
+    const dirStat = lstatSync(dir);
+    if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) return false;
+    if (currentUid !== null && dirStat.uid !== currentUid && dirStat.uid !== 0) return false;
+    if (isUntrustedMode(dirStat, currentUid, currentGid)) return false;
+
+    const gitStat = lstatSync(join(dir, '.git'));
+    if (gitStat.isSymbolicLink() || (!gitStat.isDirectory() && !gitStat.isFile())) return false;
+    if (gitStat.isFile() && gitStat.nlink > 1) return false;
+    if (currentUid !== null && gitStat.uid !== currentUid && gitStat.uid !== 0) return false;
+    if (isUntrustedMode(gitStat, currentUid, currentGid)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function hasGitEntry(dir: string): boolean {
+  try {
+    lstatSync(join(dir, '.git'));
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return false;
+    }
+    return true;
+  }
+}
+
+function findTrustedGitWorktreeRoot(startDir: string): string | null {
+  const currentUid = typeof process.getuid === 'function' ? process.getuid() : null;
+  const currentGid = typeof process.getgid === 'function' ? process.getgid() : null;
   let cursor = startDir;
   while (true) {
-    try {
-      if (existsSync(join(cursor, '.git'))) {
-        return cursor;
+    if (cursor !== startDir) {
+      try {
+        const st = lstatSync(cursor);
+        if (currentUid !== null && st.uid !== currentUid && st.uid !== 0) return null;
+        if (isUntrustedMode(st, currentUid, currentGid)) return null;
+      } catch {
+        return null;
       }
-    } catch {
-      return null;
+    }
+    if (hasGitEntry(cursor)) {
+      return cursor === startDir || isTrustedGitWorktreeRoot(cursor, currentUid, currentGid) ? cursor : null;
     }
     const parent = dirname(cursor);
     if (parent === cursor) return null;
     cursor = parent;
   }
+}
+
+/**
+ * Conservative enclosing worktree root for staging write-containment: recognizes any `.git`
+ * entry (including symlinks and shared-group `.git` directories) inside a non-world-writable
+ * directory, while ignoring `.git` planted in world-writable shared directories like `/tmp`.
+ */
+function findContainmentGitWorktreeRoot(startDir: string): string | null {
+  let cursor = startDir;
+  while (true) {
+    let foundGit = false;
+    try {
+      lstatSync(join(cursor, '.git'));
+      foundGit = true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (
+        code !== 'ENOENT' &&
+        code !== 'ENOTDIR' &&
+        code !== 'EACCES' &&
+        code !== 'EPERM' &&
+        code !== 'ENAMETOOLONG'
+      ) {
+        return null;
+      }
+    }
+    if (foundGit) {
+      try {
+        const dirStat = lstatSync(cursor);
+        const nonWorldWritable = process.platform === 'win32' || (dirStat.mode & 0o002) === 0;
+        if (dirStat.isDirectory() && !dirStat.isSymbolicLink() && nonWorldWritable) {
+          return cursor;
+        }
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException | null)?.code;
+        if (code !== 'ENOENT' && code !== 'ENOTDIR' && code !== 'EACCES' && code !== 'EPERM') {
+          return null;
+        }
+      }
+    }
+    const parent = dirname(cursor);
+    if (parent === cursor) return null;
+    cursor = parent;
+  }
+}
+
+/**
+ * Resolve the enclosing Git worktree root for `start` once.
+ * Returns the worktree root only when `start` is an existing directory that lies below a
+ * trusted Git worktree root; otherwise returns `start` unchanged.
+ */
+export function resolveRepoRoot(start: string): string {
+  let canonicalStart: string;
+  try {
+    if (!statSync(start).isDirectory()) {
+      return start;
+    }
+    canonicalStart = realpathSync(start);
+  } catch {
+    return start;
+  }
+  const gitRoot = findTrustedGitWorktreeRoot(canonicalStart);
+  if (gitRoot !== null && gitRoot !== canonicalStart) {
+    return gitRoot;
+  }
+  return start;
+}
+
+function computeDefaultStagingRawPath(
+  containmentRoot: string,
+  opts: Omit<ResolveStagingDirOptions, 'stagingDir'>,
+): { ok: true; rawPath: string } | { ok: false; detail: string; fix: string } {
+  const env = opts.env ?? process.env;
+  const rawHome = env['HOME'] ?? '';
+  let home = rawHome.trim() !== '' && isAbsolute(rawHome) ? rawHome : '';
+  if (home === '') {
+    for (const get of [homedir, () => userInfo().homedir]) {
+      try { const c = get(); if (c && isAbsolute(c)) { home = c; break; } } catch { /* try next */ }
+    }
+  }
+  if (home === '') return { ok: false, detail: 'Unable to determine an absolute HOME directory.', fix: 'Set an absolute HOME or pass --staging-dir <path>.' };
+  const slug = (opts.slug?.trim() || basename(containmentRoot)).replace(/[^A-Za-z0-9._-]+/g, '-');
+  if (slug === '' || slug === '.' || slug === '..') {
+    return { ok: false, detail: `Invalid staging slug "${slug}"`, fix: 'Pass a non-empty slug that is not "." or "..", or pass an explicit --staging-dir outside the repository.' };
+  }
+
+  const rawStateRoot = env.GSTACK_STATE_ROOT?.trim() || env.GSTACK_HOME?.trim() || join(home, '.gstack');
+  let defaultPath = join(home, 'scratch', 'gstack-roadmap-gh', slug, 'staging');
+  if (isAbsolute(rawStateRoot)) {
+    const projectDir = join(rawStateRoot, 'projects', slug);
+    try { if (existsSync(projectDir) && statSync(projectDir).isDirectory()) defaultPath = join(projectDir, 'roadmap-gh', 'staging'); } catch { /* fallback */ }
+  }
+  return { ok: true, rawPath: defaultPath };
+}
+
+/**
+ * Compute the uncanonicalized default staging path so callers can inspect logical
+ * ancestors and leaf symlinks before `resolveStagingDir` dereferences them.
+ */
+export function resolveDefaultStagingRawPath(
+  repoRoot: string,
+  opts: Omit<ResolveStagingDirOptions, 'stagingDir'> = {},
+): string | null {
+  let canonicalRepo: string;
+  try {
+    canonicalRepo = canonicalizePath(repoRoot);
+  } catch {
+    return null;
+  }
+  const gitRoot = findContainmentGitWorktreeRoot(canonicalRepo);
+  const containmentRoot = gitRoot !== null && isInsideOrEqual(canonicalRepo, gitRoot) ? gitRoot : canonicalRepo;
+  const res = computeDefaultStagingRawPath(containmentRoot, opts);
+  return res.ok ? res.rawPath : null;
 }
 
 /**
@@ -753,7 +912,7 @@ export function resolveStagingDir(
   } catch (error) {
     return failStaging(`Unable to resolve repository path "${repoRoot}": ${errMsg(error)}`, 'Verify repository path symlinks and permissions.');
   }
-  const gitRoot = findGitWorktreeRoot(canonicalRepo);
+  const gitRoot = findContainmentGitWorktreeRoot(canonicalRepo);
   const containmentRoot = gitRoot !== null && isInsideOrEqual(canonicalRepo, gitRoot) ? gitRoot : canonicalRepo;
 
   if (opts.stagingDir !== undefined) {
@@ -768,26 +927,9 @@ export function resolveStagingDir(
     return { ok: true, path: candidate, explicit: true };
   }
 
-  const env = opts.env ?? process.env;
-  const rawHome = env['HOME'] ?? '';
-  let home = rawHome.trim() !== '' && isAbsolute(rawHome) ? rawHome : '';
-  if (home === '') {
-    for (const get of [homedir, () => userInfo().homedir]) {
-      try { const c = get(); if (c && isAbsolute(c)) { home = c; break; } } catch { /* try next */ }
-    }
-  }
-  if (home === '') return failStaging('Unable to determine an absolute HOME directory.', 'Set an absolute HOME or pass --staging-dir <path>.');
-  const slug = (opts.slug?.trim() || basename(containmentRoot)).replace(/[^A-Za-z0-9._-]+/g, '-');
-  if (slug === '' || slug === '.' || slug === '..') {
-    return failStaging(`Invalid staging slug "${slug}"`, 'Pass a non-empty slug that is not "." or "..", or pass an explicit --staging-dir outside the repository.');
-  }
-
-  const rawStateRoot = env.GSTACK_STATE_ROOT?.trim() || env.GSTACK_HOME?.trim() || join(home, '.gstack');
-  let defaultPath = join(home, 'scratch', 'gstack-roadmap-gh', slug, 'staging');
-  if (isAbsolute(rawStateRoot)) {
-    const projectDir = join(rawStateRoot, 'projects', slug);
-    try { if (existsSync(projectDir) && statSync(projectDir).isDirectory()) defaultPath = join(projectDir, 'roadmap-gh', 'staging'); } catch { /* fallback */ }
-  }
+  const rawDefault = computeDefaultStagingRawPath(containmentRoot, opts);
+  if (!rawDefault.ok) return failStaging(rawDefault.detail, rawDefault.fix);
+  const defaultPath = rawDefault.rawPath;
 
   let canonicalDefault: string;
   try { canonicalDefault = canonicalizePath(defaultPath); } catch (error) {

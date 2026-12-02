@@ -7,7 +7,7 @@
  *   2 — usage, config, auth, or GitHub API refusal (`ERROR <code>:` + `FIX:` on stderr)
  */
 
-import { resolve } from 'node:path';
+import { isAbsolute, resolve, sep } from 'node:path';
 import {
   DEFAULT_ID_MAP_REL,
   ID_MAP_SCHEMA,
@@ -15,6 +15,8 @@ import {
   MAX_GRAPHQL_INT32,
   planBackendForRepo,
   readIdMap,
+  resolveDefaultStagingRawPath,
+  resolveRepoRoot,
   resolveStagingDir,
 } from './config.ts';
 import { DOCTOR_SCHEMA, formatDoctorText, runDoctor } from './doctor.ts';
@@ -28,11 +30,13 @@ import {
   type GitRunner,
 } from './gh.ts';
 import {
+  assertSafeStagingPath,
   computePlanDiff,
   filterPlanMembers,
   loadFilesPlan,
   PLAN_SCHEMA,
   SNAPSHOT_SCHEMA,
+  UnsafeStagingDirError,
   writeStagingFiles,
   type PlanDiff,
   type RemotePlanSnapshot,
@@ -232,7 +236,7 @@ function parseCliArgs(argv: string[], cwd: string): ParseArgsResult {
       trustedLogins,
       stagingDir,
       json,
-      repoRoot: positionals[0] ? resolve(cwd, positionals[0]!) : cwd,
+      repoRoot: resolveRepoRoot(positionals[0] ? resolve(cwd, positionals[0]!) : cwd),
     },
   };
 }
@@ -460,12 +464,47 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
   };
 
   if (args.subcommand === 'pull') {
+    const rawExplicitStaging =
+      args.stagingDir !== undefined
+        ? isAbsolute(args.stagingDir)
+          ? args.stagingDir
+          : `${cwd}${sep}${args.stagingDir}`
+        : undefined;
     const preStagingRes = resolveStagingDir(args.repoRoot, {
-      stagingDir: args.stagingDir !== undefined ? resolve(cwd, args.stagingDir) : undefined,
+      stagingDir: rawExplicitStaging,
       env,
     });
     if (!preStagingRes.ok) {
       return { exitCode: 2, stdout: '', stderr: formatError(preStagingRes.code, preStagingRes.detail, preStagingRes.fix) };
+    }
+    if (rawExplicitStaging !== undefined) {
+      try {
+        assertSafeStagingPath(rawExplicitStaging);
+        if (preStagingRes.path !== rawExplicitStaging) {
+          assertSafeStagingPath(preStagingRes.path);
+        }
+      } catch (error) {
+        if (error instanceof UnsafeStagingDirError) {
+          return {
+            exitCode: 2,
+            stdout: '',
+            stderr: formatError(
+              'unsafe_staging_dir',
+              error.message,
+              'Pass --staging-dir <path> under directories that only you or root can modify (for example a path in your home directory).',
+            ),
+          };
+        }
+        return {
+          exitCode: 2,
+          stdout: '',
+          stderr: formatError(
+            'staging_write_failed',
+            `Failed to validate staging path ${rawExplicitStaging}: ${error instanceof Error ? error.message : String(error)}`,
+            'Ensure the staging directory is writable and outside the repository work tree.',
+          ),
+        };
+      }
     }
 
     const snapRes = fetchSnapshotLive();
@@ -478,7 +517,7 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
     const repoSlugKey = snapRes.snapshot.repo.replace('/', '-');
     const resolveAndVerifyStaging = () =>
       resolveStagingDir(args.repoRoot, {
-        stagingDir: args.stagingDir !== undefined ? resolve(cwd, args.stagingDir) : undefined,
+        stagingDir: rawExplicitStaging,
         slug: repoSlugKey,
         env,
       });
@@ -486,10 +525,24 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
     if (!stagingRes.ok) {
       return { exitCode: 2, stdout: '', stderr: formatError(stagingRes.code, stagingRes.detail, stagingRes.fix) };
     }
+    const rawStagingPath =
+      rawExplicitStaging ?? resolveDefaultStagingRawPath(args.repoRoot, { slug: repoSlugKey, env });
+    if (rawStagingPath === null) {
+      return {
+        exitCode: 2,
+        stdout: '',
+        stderr: formatError(
+          'staging_write_failed',
+          `Failed to resolve raw staging path for ${stagingRes.path}.`,
+          'Pass --staging-dir <path> under directories that only you or root can modify.',
+        ),
+      };
+    }
 
     let written: ReturnType<typeof writeStagingFiles>;
     try {
       written = writeStagingFiles(stagingRes.path, snapRes.snapshot, {
+        rawStagingPath,
         verifyContainment: () => {
           const check = resolveAndVerifyStaging();
           if (!check.ok) {
@@ -501,6 +554,17 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
         },
       });
     } catch (error) {
+      if (error instanceof UnsafeStagingDirError) {
+        return {
+          exitCode: 2,
+          stdout: '',
+          stderr: formatError(
+            'unsafe_staging_dir',
+            error.message,
+            'Pass --staging-dir <path> under directories that only you or root can modify (for example a path in your home directory).',
+          ),
+        };
+      }
       return {
         exitCode: 2,
         stdout: '',
