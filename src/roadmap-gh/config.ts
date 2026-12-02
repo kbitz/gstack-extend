@@ -24,8 +24,8 @@ export const MAX_GRAPHQL_INT32 = 2_147_483_647;
 
 const REPO_SLUG_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 const GITHUB_LOGIN_RE = /^[A-Za-z0-9][A-Za-z0-9_[\]-]*$/;
-const PLAN_BACKEND_COMMENT_RE = /^(\s*)roadmap:plan_backend=([^\n]*?)\s*$/;
-const INDENTED_PLAN_BACKEND_RE = /<!--(\s*)roadmap:plan_backend=[^\n]*?\s*-->/;
+const PLAN_BACKEND_COMMENT_RE = /^[ \t]*roadmap:plan_backend=([^\n]*?)[ \t]*$/;
+const INDENTED_PLAN_BACKEND_RE = /<!--[ \t]*roadmap:plan_backend=[^\n]*?[ \t]*-->/;
 
 export type PlanBackendResult =
   | { ok: true; backend: PlanBackend; explicit: boolean; line: number | null }
@@ -84,11 +84,12 @@ type HtmlScanState = {
   openConstruct: 'comment' | 'cdata' | 'pi' | 'doctype' | null;
 };
 
-function scanDoctypeEnd(raw: string, start: number): { end: number; openSubset: boolean } {
-  let j = start + 9;
+function scanDoctypeEnd(raw: string, start: number, startInSubset = false, dead?: Set<number>): { end: number; openSubset: boolean } {
+  let j = startInSubset ? start : start + 9;
   const n = raw.length;
-  let inSubset = false;
+  let inSubset = startInSubset;
   let quote: string | null = null;
+  const visited: number[] = [];
   while (j < n) {
     if (quote !== null) {
       if (raw[j] === quote) quote = null;
@@ -102,12 +103,17 @@ function scanDoctypeEnd(raw: string, start: number): { end: number; openSubset: 
       continue;
     }
     const ch = raw[j]!;
+    if (!inSubset && ch === '<') {
+      if (dead?.has(j)) return { end: -1, openSubset: false };
+      if (dead) visited.push(j);
+    }
     if (ch === '"' || ch === "'") quote = ch;
     else if (ch === '[') inSubset = true;
     else if (ch === ']' && inSubset) inSubset = false;
     else if (ch === '>' && !inSubset) return { end: j + 1, openSubset: false };
     j += 1;
   }
+  if (!inSubset && dead) { dead.add(start); for (const v of visited) dead.add(v); }
   return { end: -1, openSubset: inSubset };
 }
 
@@ -123,6 +129,8 @@ function extractHtmlComments(
   const n = raw.length;
   let nextGt = -1;
   let nextNl = -1;
+  let nextBr = -1;
+  let doctypeDead: Set<number> | undefined;
   const step = (nextI: number): void => {
     line = advanceLine(line, raw.slice(i, nextI));
     i = nextI;
@@ -131,10 +139,10 @@ function extractHtmlComments(
   while (i < n) {
     if (state.openConstruct !== null) {
       if (state.openConstruct === 'doctype') {
-        const m = DOCTYPE_CLOSE_RE.exec(raw.slice(i));
-        if (!m) break;
+        const d = scanDoctypeEnd(raw, i, true);
+        if (d.end === -1) break;
         state.openConstruct = null;
-        step(i + m.index + m[0].length);
+        step(d.end);
         if (closerOnly) break;
         continue;
       }
@@ -187,14 +195,17 @@ function extractHtmlComments(
 
     if (raw[i] === '<') {
       if (raw[i + 1] === '!' && /[A-Za-z]/.test(raw[i + 2] ?? '')) {
+        if (nextGt < i) { const p = raw.indexOf('>', i + 2); nextGt = p === -1 ? n : p; }
         if (raw.slice(i, i + 9).toLowerCase() === '<!doctype' && /[\s[>]/.test(raw[i + 9] ?? '')) {
-          const d = scanDoctypeEnd(raw, i);
-          if (d.end !== -1) { step(d.end); continue; }
-          if (d.openSubset) { state.openConstruct = 'doctype'; break; }
+          if (nextBr < i) { const p = raw.indexOf('[', i + 9); nextBr = p === -1 ? n : p; }
+          if ((nextGt < n || nextBr < n) && !doctypeDead?.has(i)) {
+            const d = scanDoctypeEnd(raw, i, false, (doctypeDead ??= new Set()));
+            if (d.end !== -1) { step(d.end); continue; }
+            if (d.openSubset) { state.openConstruct = 'doctype'; break; }
+          }
         }
-        if (nextGt < i) nextGt = raw.indexOf('>', i + 2);
-        if (nextNl < i) nextNl = raw.indexOf('\n', i + 2);
-        if (nextGt !== -1 && (nextNl === -1 || nextGt < nextNl)) { step(nextGt + 1); continue; }
+        if (nextNl < i) { const p = raw.indexOf('\n', i + 2); nextNl = p === -1 ? n : p; }
+        if (nextGt < n && nextGt < nextNl) { step(nextGt + 1); continue; }
         step(i + 1);
         continue;
       }
@@ -256,48 +267,50 @@ function extractHtmlComments(
 export function collectMarkdownHtmlTokens(content: string): ActiveHtmlToken[] {
   if (content === '') return [];
   const { tokens } = lexPlanningMarkdown(content);
-  const chunks: Array<{ line: number; raw: string; kind: 'html' | 'indentedCode' | 'text' }> = [];
+  const chunks: Array<{ line: number; raw: string; kind: 'html' | 'indentedCode' | 'text'; blockId: number }> = [];
+  let nextBlockId = 0;
 
-  const collect = (list: Token[], startLine: number): void => {
+  const collect = (list: Token[], startLine: number, blockId: number): void => {
     let line = startLine;
     for (const token of list) {
+      const bid = blockId === 0 ? ++nextBlockId : blockId;
       if (token.type === 'code') {
-        if ((token as Tokens.Code).codeBlockStyle === 'indented') {
-          chunks.push({ line: line + 1, raw: token.raw, kind: 'indentedCode' });
-        }
+        if ((token as Tokens.Code).codeBlockStyle === 'indented') chunks.push({ line: line + 1, raw: token.raw, kind: 'indentedCode', blockId: bid });
       } else if (token.type === 'blockquote' || token.type === 'codespan' || token.type === 'space') {
         // Skip quoted examples and inline code spans.
       } else if (token.type === 'html') {
-        chunks.push({ line: line + 1, raw: token.raw, kind: 'html' });
+        chunks.push({ line: line + 1, raw: token.raw, kind: 'html', blockId: bid });
       } else if (token.type === 'list') {
         let itemLine = line;
         for (const item of (token as Tokens.List).items) {
           const blankLead = item.tokens[0]?.type !== 'space' ? BLANK_LIST_ITEM_PREFIX_RE.exec(item.raw) : null;
-          collect(item.tokens, blankLead ? advanceLine(itemLine, blankLead[0]) : itemLine);
+          collect(item.tokens, blankLead ? advanceLine(itemLine, blankLead[0]) : itemLine, ++nextBlockId);
           itemLine = advanceLine(itemLine, item.raw);
         }
       } else if (token.type === 'table') {
         const tableToken = token as Tokens.Table;
-        for (const cell of tableToken.header) {
-          if (Array.isArray(cell.tokens)) collect(cell.tokens, line);
-        }
+        for (const cell of tableToken.header) if (Array.isArray(cell.tokens)) collect(cell.tokens, line, ++nextBlockId);
         for (let rowIdx = 0; rowIdx < tableToken.rows.length; rowIdx++) {
-          for (const cell of tableToken.rows[rowIdx]!) {
-            if (Array.isArray(cell.tokens)) collect(cell.tokens, line + 2 + rowIdx);
-          }
+          for (const cell of tableToken.rows[rowIdx]!) if (Array.isArray(cell.tokens)) collect(cell.tokens, line + 2 + rowIdx, ++nextBlockId);
         }
       } else if ('tokens' in token && Array.isArray((token as { tokens?: Token[] }).tokens)) {
-        collect((token as { tokens: Token[] }).tokens, line);
+        collect((token as { tokens: Token[] }).tokens, line, bid);
       } else if (token.type === 'text') {
-        chunks.push({ line: line + 1, raw: token.raw, kind: 'text' });
+        chunks.push({ line: line + 1, raw: token.raw, kind: 'text', blockId: bid });
       }
       line = advanceLine(line, token.raw);
     }
   };
-  collect(tokens, 0);
+  collect(tokens, 0, 0);
 
   const lastCloser: Record<string, number> = { comment: -1, cdata: -1, pi: -1, doctype: -1, script: -1, style: -1, textarea: -1 };
+  const lastPreCloser = new Map<number, number>();
   const closeTags: Array<[string, RegExp]> = ['script', 'style', 'textarea'].map((t) => [t, new RegExp(`</${t}(?=[\\s/>])`, 'i')]);
+  const preCloseRe = /<\/pre(?=[\s/>])/i;
+  const hasCloseTag = (raw: string, re: RegExp): boolean => {
+    const m = re.exec(raw);
+    return m !== null && raw.indexOf('>', m.index + m[0].length) !== -1;
+  };
   for (let i = chunks.length - 1; i >= 0; i--) {
     const chunk = chunks[i]!;
     if (chunk.kind === 'indentedCode') continue;
@@ -306,12 +319,8 @@ export function collectMarkdownHtmlTokens(content: string): ActiveHtmlToken[] {
     if (lastCloser.cdata === -1 && raw.includes(']]>')) lastCloser.cdata = i;
     if (lastCloser.pi === -1 && raw.includes('?>')) lastCloser.pi = i;
     if (lastCloser.doctype === -1 && DOCTYPE_CLOSE_RE.test(raw)) lastCloser.doctype = i;
-    for (const [tag, re] of closeTags) {
-      if (lastCloser[tag] === -1) {
-        const m = re.exec(raw);
-        if (m && raw.indexOf('>', m.index + m[0].length) !== -1) lastCloser[tag] = i;
-      }
-    }
+    if (!lastPreCloser.has(chunk.blockId) && hasCloseTag(raw, preCloseRe)) lastPreCloser.set(chunk.blockId, i);
+    for (const [tag, re] of closeTags) if (lastCloser[tag] === -1 && hasCloseTag(raw, re)) lastCloser[tag] = i;
   }
 
   const results: ActiveHtmlToken[] = [];
@@ -319,22 +328,15 @@ export function collectMarkdownHtmlTokens(content: string): ActiveHtmlToken[] {
   for (let i = 0; i < chunks.length; i++) {
     const chunk = chunks[i]!;
     if (chunk.kind === 'indentedCode') {
-      if (htmlState.openConstruct === null && htmlState.openRawTextTag === null) {
-        results.push({ line: chunk.line, text: chunk.raw, indentedCode: true });
-      }
+      if (htmlState.openConstruct === null && htmlState.openRawTextTag === null) results.push({ line: chunk.line, text: chunk.raw, indentedCode: true });
       continue;
     }
-    if (chunk.kind === 'text') {
-      if (htmlState.openConstruct !== null || htmlState.openRawTextTag !== null) {
-        extractHtmlComments(chunk.raw, chunk.line, htmlState, results, true);
-      }
-    } else {
-      extractHtmlComments(chunk.raw, chunk.line, htmlState, results);
+    if (chunk.kind !== 'text' || htmlState.openConstruct !== null || htmlState.openRawTextTag !== null) {
+      extractHtmlComments(chunk.raw, chunk.line, htmlState, results, chunk.kind === 'text');
     }
     if (htmlState.openConstruct !== null && lastCloser[htmlState.openConstruct]! <= i) htmlState.openConstruct = null;
-    if (htmlState.openRawTextTag !== null && (htmlState.openRawTextTag === 'pre' || lastCloser[htmlState.openRawTextTag]! <= i)) {
-      htmlState.openRawTextTag = null;
-    }
+    const rawLimit = htmlState.openRawTextTag === 'pre' ? (lastPreCloser.get(chunk.blockId) ?? -1) : htmlState.openRawTextTag !== null ? lastCloser[htmlState.openRawTextTag]! : 0;
+    if (htmlState.openRawTextTag !== null && rawLimit <= i) htmlState.openRawTextTag = null;
   }
   return results;
 }
@@ -360,36 +362,27 @@ export function readPlanBackend(claudeMdContent: string): PlanBackendResult {
   let found: { backend: PlanBackend; line: number } | null = null;
   const htmlTokens = collectMarkdownHtmlTokens(claudeMdContent);
 
+  const failIndented = (lineNo: number): PlanBackendResult => ({
+    ok: false,
+    code: 'invalid_config',
+    detail: `CLAUDE.md:${lineNo}: ambiguous indented roadmap:plan_backend marker`,
+    fix: 'Place active <!-- roadmap:plan_backend=files|mirror|github --> markers at the top level (at most 3 leading spaces), or put examples inside fenced code blocks.',
+  });
+
   for (const tok of htmlTokens) {
     if (tok.indentedCode) {
       const m = INDENTED_PLAN_BACKEND_RE.exec(tok.text);
-      if (m) {
-        const lineNo = advanceLine(tok.line, tok.text.slice(0, m.index) + (m[1] ?? ''));
-        return {
-          ok: false,
-          code: 'invalid_config',
-          detail: `CLAUDE.md:${lineNo}: ambiguous indented roadmap:plan_backend marker`,
-          fix: 'Place active <!-- roadmap:plan_backend=files|mirror|github --> markers at the top level (at most 3 leading spaces), or put examples inside fenced code blocks.',
-        };
-      }
+      if (m) return failIndented(advanceLine(tok.line, tok.text.slice(0, m.index)));
       continue;
     }
 
     const match = PLAN_BACKEND_COMMENT_RE.exec(tok.text);
     if (!match) continue;
 
-    const lineNo = advanceLine(tok.line, match[1] ?? '');
-    const rawLine = rawLines[lineNo - 1] ?? '';
-    if (/^( {4}|\t)/.test(rawLine)) {
-      return {
-        ok: false,
-        code: 'invalid_config',
-        detail: `CLAUDE.md:${lineNo}: ambiguous indented roadmap:plan_backend marker`,
-        fix: 'Place active <!-- roadmap:plan_backend=files|mirror|github --> markers at the top level (at most 3 leading spaces), or put examples inside fenced code blocks.',
-      };
-    }
+    const lineNo = tok.line;
+    if (/^( {4}|\t)/.test(rawLines[lineNo - 1] ?? '')) return failIndented(lineNo);
 
-    const rawValue = (match[2] ?? '').trim();
+    const rawValue = (match[1] ?? '').trim();
     if (rawValue === '' || !isPlanBackend(rawValue)) {
       return {
         ok: false,

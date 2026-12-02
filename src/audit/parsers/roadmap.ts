@@ -406,6 +406,7 @@ export function parseRoadmap(
       section = 'none';
       trackId = '';
       groupNum = '';
+      groupIsShipped = false;
       continue;
     }
 
@@ -438,6 +439,7 @@ export function parseRoadmap(
       section = 'none';
       trackId = '';
       groupNum = '';
+      groupIsShipped = false;
       continue;
     }
 

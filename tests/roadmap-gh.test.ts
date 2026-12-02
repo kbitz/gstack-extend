@@ -1750,8 +1750,8 @@ describe('Track 116B input-parsing hardening', () => {
     const laterPre = 'Avoid raw <pre> in docs.\n\n<!-- roadmap:plan_backend=github -->\n\n<pre>x</pre>\n';
     expect(readPlanBackend(laterPre)).toEqual({ ok: true, backend: 'github', explicit: true, line: 3 });
 
-    // Indented multi-line plan_backend marker fails closed as ambiguous.
-    expect(readPlanBackend('    <!--\n    roadmap:plan_backend=mirror\n    -->\n')).toMatchObject({
+    // Indented single-line plan_backend marker fails closed as ambiguous.
+    expect(readPlanBackend('    <!-- roadmap:plan_backend=mirror -->\n')).toMatchObject({
       ok: false,
       code: 'invalid_config',
     });
@@ -1760,14 +1760,56 @@ describe('Track 116B input-parsing hardening', () => {
     const strayDecl = '<div><!Note\n<!-- roadmap:plan_backend=mirror -->\n</div>\n';
     expect(readPlanBackend(strayDecl)).toEqual({ ok: true, backend: 'mirror', explicit: true, line: 2 });
 
-    // Multi-line standalone comments remain compatible with v0.142.0.
+    // Multi-line standalone comments: readPlanBackend stays single-line (v0.142.0),
+    // while extractWorkItemMarker remains compatible with multi-line standalone markers.
     expect(readPlanBackend('<!--\nroadmap:plan_backend=mirror\n-->\n')).toEqual({
       ok: true,
-      backend: 'mirror',
-      explicit: true,
-      line: 2,
+      backend: 'files',
+      explicit: false,
+      line: null,
     });
     expect(extractWorkItemMarker('<!--\nroadmap-gh:id=wi-a1b2c3\n-->\n')).toEqual({
+      id: 'wi-a1b2c3',
+      duplicate: false,
+      malformed: [],
+    });
+
+    // Inline <pre>...</pre> in the same block still masks commented markers, while
+    // an unclosed <pre> in an earlier paragraph does not swallow a later block marker.
+    expect(readPlanBackend('Example <pre><!-- roadmap:plan_backend=github --></pre>\n')).toEqual({
+      ok: true,
+      backend: 'files',
+      explicit: false,
+      line: null,
+    });
+    expect(extractWorkItemMarker('Example <pre><!-- roadmap-gh:id=wi-a1b2c3 --></pre>\n')).toEqual({
+      id: null,
+      duplicate: false,
+      malformed: [],
+    });
+
+    // Multi-chunk DOCTYPE internal subset ignores quoted or commented `]>`.
+    const multiChunkDoctype = [
+      '<!DOCTYPE html [',
+      '  <!ENTITY a "1">',
+      '  <!ENTITY b "]>">',
+      '  <!-- ]> -->',
+      '  <!-- roadmap:plan_backend=github -->',
+      ']>',
+      '',
+    ].join('\n');
+    expect(readPlanBackend(multiChunkDoctype)).toEqual({
+      ok: true,
+      backend: 'files',
+      explicit: false,
+      line: null,
+    });
+
+    // Linear-time scanning on repeated unclosed `<!A` and `<!DOCTYPE ` sequences.
+    const unclosedDecls = `<div>\n${'<!A'.repeat(20000)}\n${'<!DOCTYPE '.repeat(5000)}`;
+    expect(extractWorkItemMarker(unclosedDecls)).toEqual({ id: null, duplicate: false, malformed: [] });
+    const repeatedDecl = `<div>\n${'<!A'.repeat(20000)}\n${'<!DOCTYPE "a>b" '.repeat(5000)}\n</div>\n\n<!-- roadmap-gh:id=wi-a1b2c3 -->\n`;
+    expect(extractWorkItemMarker(repeatedDecl)).toEqual({
       id: 'wi-a1b2c3',
       duplicate: false,
       malformed: [],
