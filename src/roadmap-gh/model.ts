@@ -10,6 +10,7 @@ import {
   mkdirSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -1018,7 +1019,7 @@ function stripTrailingDotSegments(p: string): string {
       break;
     }
   }
-  return s.length === 0 ? root : s;
+  return s.length < root.length ? root : s;
 }
 
 export function assertNoReplaceableAncestor(stagingDir: string): string {
@@ -1117,7 +1118,7 @@ export function assertNoReplaceableAncestor(stagingDir: string): string {
       );
     }
     checkAncestorDirSafety(stagingDir, next, st, currentUid);
-    cur = next;
+    cur = realpathSync(next);
   }
 
   return leafSeg === null ? cur : join(cur, leafSeg);
@@ -1141,6 +1142,7 @@ export function assertSafeStagingPath(stagingDir: string): string {
         `Staging directory "${physicalTarget}" is group- or world-writable; pass a private (0700) directory.`,
       );
     }
+    return realpathSync(physicalTarget);
   } catch (error) {
     if (error instanceof UnsafeStagingDirError) throw error;
     if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {

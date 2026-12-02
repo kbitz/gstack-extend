@@ -700,9 +700,16 @@ function isUntrustedMode(
 ): boolean {
   // Always reject world-writable entries (no sticky exemption for repository roots or .git).
   if ((st.mode & 0o002) !== 0) return true;
-  // Allow group-writable (0o020) only when owned by the current user and matching their primary group (umask 0002 UPG).
+  // On Linux, allow group-writable (0o020) only when owned by the current user and matching
+  // their primary group (umask 0002 User Private Group). Never exempt shared groups on macOS/BSD.
   if ((st.mode & 0o020) !== 0) {
-    if (currentUid === null || currentGid === null || st.uid !== currentUid || st.gid !== currentGid) {
+    if (
+      process.platform !== 'linux' ||
+      currentUid === null ||
+      currentGid === null ||
+      st.uid !== currentUid ||
+      st.gid !== currentGid
+    ) {
       return true;
     }
   }
@@ -722,6 +729,7 @@ function isTrustedGitWorktreeRoot(
 
     const gitStat = lstatSync(join(dir, '.git'));
     if (gitStat.isSymbolicLink() || (!gitStat.isDirectory() && !gitStat.isFile())) return false;
+    if (gitStat.isFile() && gitStat.nlink > 1) return false;
     if (currentUid !== null && gitStat.uid !== currentUid && gitStat.uid !== 0) return false;
     if (isUntrustedMode(gitStat, currentUid, currentGid)) return false;
     return true;
@@ -774,15 +782,32 @@ function findTrustedGitWorktreeRoot(startDir: string): string | null {
 function findContainmentGitWorktreeRoot(startDir: string): string | null {
   let cursor = startDir;
   while (true) {
-    if (hasGitEntry(cursor)) {
+    let foundGit = false;
+    try {
+      lstatSync(join(cursor, '.git'));
+      foundGit = true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (
+        code !== 'ENOENT' &&
+        code !== 'ENOTDIR' &&
+        code !== 'EACCES' &&
+        code !== 'EPERM' &&
+        code !== 'ENAMETOOLONG'
+      ) {
+        return null;
+      }
+    }
+    if (foundGit) {
       try {
         const dirStat = lstatSync(cursor);
-        if (dirStat.isDirectory() && !dirStat.isSymbolicLink() && (dirStat.mode & 0o002) === 0) {
+        const nonWorldWritable = process.platform === 'win32' || (dirStat.mode & 0o002) === 0;
+        if (dirStat.isDirectory() && !dirStat.isSymbolicLink() && nonWorldWritable) {
           return cursor;
         }
       } catch (error) {
         const code = (error as NodeJS.ErrnoException | null)?.code;
-        if (code !== 'ENOENT' && code !== 'ENOTDIR' && code !== 'EACCES') {
+        if (code !== 'ENOENT' && code !== 'ENOTDIR' && code !== 'EACCES' && code !== 'EPERM') {
           return null;
         }
       }

@@ -525,7 +525,19 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
     if (!stagingRes.ok) {
       return { exitCode: 2, stdout: '', stderr: formatError(stagingRes.code, stagingRes.detail, stagingRes.fix) };
     }
-    const rawStagingPath = rawExplicitStaging ?? resolveDefaultStagingRawPath(args.repoRoot, { slug: repoSlugKey, env }) ?? stagingRes.path;
+    const rawStagingPath =
+      rawExplicitStaging ?? resolveDefaultStagingRawPath(args.repoRoot, { slug: repoSlugKey, env });
+    if (rawStagingPath === null) {
+      return {
+        exitCode: 2,
+        stdout: '',
+        stderr: formatError(
+          'staging_write_failed',
+          `Failed to resolve raw staging path for ${stagingRes.path}.`,
+          'Pass --staging-dir <path> under directories that only you or root can modify.',
+        ),
+      };
+    }
 
     let written: ReturnType<typeof writeStagingFiles>;
     try {

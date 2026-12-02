@@ -2627,6 +2627,19 @@ describe('Track 116C read-path fixes', () => {
     if (process.platform !== 'win32') {
       const backslashStaging = `${outerTrusted}\\`;
       expect(assertSafeStagingPath(backslashStaging)).toBe(backslashStaging);
+
+      // Containment keeps climbing past a non-searchable (0o000) subdirectory to the enclosing .git root.
+      const lockedSub = join(outerTrusted, 'locked-sub');
+      mkdirSync(lockedSub, { recursive: true });
+      try {
+        chmodSync(lockedSub, 0o000);
+        expect(resolveStagingDir(lockedSub, { stagingDir: join(outerTrusted, 'stage') })).toMatchObject({
+          ok: false,
+          code: 'invalid_staging_dir',
+        });
+      } finally {
+        chmodSync(lockedSub, 0o700);
+      }
     }
   });
 });
