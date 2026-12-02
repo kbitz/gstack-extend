@@ -15,6 +15,7 @@ import {
   MAX_GRAPHQL_INT32,
   planBackendForRepo,
   readIdMap,
+  resolveRepoRoot,
   resolveStagingDir,
 } from './config.ts';
 import { DOCTOR_SCHEMA, formatDoctorText, runDoctor } from './doctor.ts';
@@ -33,6 +34,7 @@ import {
   loadFilesPlan,
   PLAN_SCHEMA,
   SNAPSHOT_SCHEMA,
+  UnsafeStagingDirError,
   writeStagingFiles,
   type PlanDiff,
   type RemotePlanSnapshot,
@@ -232,7 +234,7 @@ function parseCliArgs(argv: string[], cwd: string): ParseArgsResult {
       trustedLogins,
       stagingDir,
       json,
-      repoRoot: positionals[0] ? resolve(cwd, positionals[0]!) : cwd,
+      repoRoot: resolveRepoRoot(positionals[0] ? resolve(cwd, positionals[0]!) : cwd),
     },
   };
 }
@@ -501,6 +503,17 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
         },
       });
     } catch (error) {
+      if (error instanceof UnsafeStagingDirError) {
+        return {
+          exitCode: 2,
+          stdout: '',
+          stderr: formatError(
+            'unsafe_staging_dir',
+            error.message,
+            'Pass --staging-dir <path> under directories that only you or root can modify (for example a path in your home directory).',
+          ),
+        };
+      }
       return {
         exitCode: 2,
         stdout: '',

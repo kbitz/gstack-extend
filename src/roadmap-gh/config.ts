@@ -519,8 +519,7 @@ export function readIdMap(
   options?: { cwd?: string },
 ): ReadIdMapResult {
   const isExplicit = mapPath !== undefined;
-  let containmentBase = repoRoot;
-  let resolvedPath = isExplicit
+  const resolvedPath = isExplicit
     ? resolve(options?.cwd ?? repoRoot, mapPath)
     : join(repoRoot, DEFAULT_ID_MAP_REL);
   const failMap = (detail: string, fix: string, path = resolvedPath): ReadIdMapResult => ({
@@ -528,31 +527,13 @@ export function readIdMap(
   });
 
   const FIX_READ = 'Verify file permissions or pass a readable JSON file with --map <path>.';
-  let lstat: ReturnType<typeof lstatSync> | null = null;
+  let lstat: ReturnType<typeof lstatSync>;
   try {
     lstat = lstatSync(resolvedPath);
   } catch (error) {
     const errCode = (error as NodeJS.ErrnoException | null)?.code;
     if (errCode === 'ENOENT' && !isExplicit) {
-      // If invoked from a subdirectory (e.g. docs/), fall back to the enclosing Git worktree root's ID map.
-      let canonicalRepo: string;
-      try { canonicalRepo = canonicalizePath(repoRoot); } catch (e) {
-        return failMap(`Unable to resolve repository path "${repoRoot}": ${errMsg(e)}`, 'Verify repository path symlinks or pass a readable JSON file with --map <path>.');
-      }
-      const gitRoot = findGitWorktreeRoot(canonicalRepo);
-      if (gitRoot !== null && gitRoot !== canonicalRepo) {
-        const rootMapPath = join(gitRoot, DEFAULT_ID_MAP_REL);
-        try {
-          lstat = lstatSync(rootMapPath);
-          resolvedPath = rootMapPath;
-          containmentBase = gitRoot;
-        } catch (rootErr) {
-          if ((rootErr as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
-            return failMap(`Unable to stat ID map at ${rootMapPath}: ${errMsg(rootErr)}`, FIX_READ, rootMapPath);
-          }
-        }
-      }
-      if (lstat === null) return { ok: true, exists: false, path: resolvedPath, map: { schema: ID_MAP_SCHEMA, items: {} } };
+      return { ok: true, exists: false, path: resolvedPath, map: { schema: ID_MAP_SCHEMA, items: {} } };
     } else if (errCode === 'ENOENT') {
       return failMap(`Explicit ID map path "${resolvedPath}" does not exist.`, `Pass an existing JSON file with --map <path>, or omit --map to use the default ${DEFAULT_ID_MAP_REL}.`);
     } else {
@@ -567,7 +548,7 @@ export function readIdMap(
     }
     try {
       const realMapPath = realpathSync(resolvedPath);
-      if (!isInsideOrEqual(realMapPath, canonicalizePath(containmentBase))) {
+      if (!isInsideOrEqual(realMapPath, canonicalizePath(repoRoot))) {
         return failMap(`Refusing ID map ${resolvedPath} because it resolves outside the repository (${realMapPath}).`, `Keep ${DEFAULT_ID_MAP_REL} inside the repository without symlinks, or pass an explicit --map <path>.`);
       }
     } catch (error) {
@@ -726,6 +707,24 @@ function findGitWorktreeRoot(startDir: string): string | null {
     if (parent === cursor) return null;
     cursor = parent;
   }
+}
+
+/**
+ * Resolve the enclosing Git worktree root for `start` once.
+ * Returns the worktree root only when `start` lies below it; otherwise returns `start` unchanged.
+ */
+export function resolveRepoRoot(start: string): string {
+  let canonicalStart: string;
+  try {
+    canonicalStart = canonicalizePath(start);
+  } catch {
+    return start;
+  }
+  const gitRoot = findGitWorktreeRoot(canonicalStart);
+  if (gitRoot !== null && gitRoot !== canonicalStart) {
+    return gitRoot;
+  }
+  return start;
 }
 
 /**

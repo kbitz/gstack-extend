@@ -73,7 +73,7 @@ Missing, duplicate, malformed, or mismatched markers on admitted issues are surf
 
 - **`Group`** (single-select field): maps active Roadmap Groups (`Group <num>: <name>`) in option order.
 - **`Seq`** (number field): 1-based sequence within each Group.
-- **Native `blocked-by` issue relationships**: maps Track `_blocked-by:` dependencies (resolving both `wi-<hex>` and `Track <id>` references).
+- **Native `blocked-by` issue relationships**: maps Track `_blocked-by:` dependencies (resolving both `wi-<hex>` and `Track <id>` references). A Track label shared by two or more work items is refused (`ambiguous_blocker`).
 - **GitHub due-date / Date fields**: **left completely untouched** for their usual purpose. `bin/roadmap-gh` never reads due-date values for planning logic and never emits any diff operation touching a Date/due-date field.
 
 ## CLI: `bin/roadmap-gh` (read-only)
@@ -82,12 +82,14 @@ Missing, duplicate, malformed, or mismatched markers on admitted issues are surf
 
 ### Subcommands
 
+`[repo-path]` (default: the current directory) may be any directory inside the repository; `bin/roadmap-gh` resolves the enclosing Git worktree root once and reads `CLAUDE.md`, the ID map and the roadmap files from that root.
+
 - `bin/roadmap-gh pull [options] [repo-path]`
   - Fetches repository Project v2 metadata, paginated Project items (up to 50 pages), and batched aliased issue reads for any mapped issues removed from the Project.
   - Filters members strictly by ID map and trusted logins.
   - Atomically writes `snapshot.json` (`roadmap-gh-snapshot/v1`, with a deterministic SHA-256 `fingerprint`) and a parseable staged `ROADMAP.md` to an **external staging directory** outside the repository.
 - `bin/roadmap-gh plan [options] [repo-path]`
-  - Loads the local files plan (`ROADMAP.md` plus optional `docs/roadmap-shipped.md` and `docs/roadmap-future.md`) and computes the minimal diff (`roadmap-gh-plan/v1`) against the live remote GitHub snapshot (using the repository's ID map).
+  - Loads the local files plan (`ROADMAP.md` plus optional `docs/roadmap-shipped.md` and `docs/roadmap-future.md`) and computes the minimal diff (`roadmap-gh-plan/v1`) against the live remote GitHub snapshot (using the repository's ID map). When both `ROADMAP.md` and `docs/roadmap-future.md` hold Future bullets, only the `ROADMAP.md` bullets are planned (`bin/roadmap-audit` reports that split as `SPLIT_INCOMPLETE`).
   - Fails closed (`missing_work_item_id`) if any active Track lacks a valid `_id: wi-<hex>_` line.
   - Emits `STATUS: in-sync` (0 operations) when state matches, or `STATUS: changes` with only the minimal required operations (`groupFieldOptions`, `issuesCreate`, `issuesUpdate`, `issuesClose`, `issuesReopen`, `projectItemsAdd`, `fieldUpdates`, `blockedByAdd`, `blockedByRemove`).
 - `bin/roadmap-gh doctor [options] [repo-path]`
@@ -100,7 +102,7 @@ Missing, duplicate, malformed, or mismatched markers on admitted issues are surf
 - `--project <number>` — select Project v2 number (default: ID map `projectNumber`, else unique linked Project).
 - `--map <path>` — path to the sync ID map (default `.gstack/roadmap-gh-map.json`).
 - `--trusted-login <login>` — trusted GitHub author login (repeatable).
-- `--staging-dir <path>` — external staging directory for `pull`. Any path resolving inside the repository work tree is refused (`invalid_staging_dir`).
+- `--staging-dir <path>` — external staging directory for `pull`. Any path resolving inside the repository work tree is refused (`invalid_staging_dir`), and a staging path under a directory another local user could modify (group- or world-writable without the sticky bit, or owned by someone other than you or root) is refused (`unsafe_staging_dir`).
 - `--json` — emit machine-readable JSON.
 - `-h`, `--help` — print usage contract and exit `0`.
 
@@ -132,5 +134,7 @@ No live-GitHub qualification has run yet. The following five GitHub API and Proj
 - **`PREREQ_BUN_MISSING` / `PREREQ_BUN_TOO_OLD` / `PREREQ_DEPS_MISSING`:** ensure Bun 1.3.3+ is on `PATH` and run `./setup --host auto` (or `bun install --production --frozen-lockfile`) in the gstack-extend checkout.
 - **`ERROR gh_auth_failed` or GraphQL permission errors:** run `gh auth status` and `gh auth refresh -s read:project`.
 - **`ERROR invalid_staging_dir`:** pass `--staging-dir` pointing outside the repository work tree, or omit it to use the external default.
+- **`ERROR unsafe_staging_dir`:** pass `--staging-dir` under directories only you or root can modify.
 - **`ERROR missing_work_item_id`:** run `bin/roadmap-id migrate <repo>` to assign canonical `wi-<hex>` IDs to active Tracks.
+- **`ERROR ambiguous_blocker`:** name the intended blocker by its canonical `wi-<hex>` ID in `_blocked-by:`.
 - **`ERROR unsupported_subcommand`:** `bin/roadmap-gh` is read-only; write operations are not implemented in this command.

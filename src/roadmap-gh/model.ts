@@ -9,11 +9,12 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { findDoc } from '../audit/lib/planning-docs.ts';
 import { extractInlineBulletId, futureBulletParts, isValidWorkItemId } from '../audit/lib/work-item-id.ts';
 import {
@@ -395,7 +396,8 @@ export type LoadFilesPlanResult =
         | 'invalid_work_item_id'
         | 'duplicate_work_item_id'
         | 'duplicate_track_heading'
-        | 'unresolved_blocker';
+        | 'unresolved_blocker'
+        | 'ambiguous_blocker';
       detail: string;
       fix: string;
     };
@@ -468,20 +470,26 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
     }
   }
 
-  // Map Track labels (e.g. "1A") to their canonical work-item IDs for `_blocked-by:` resolution.
-  const trackLabelToWorkItemId = new Map<string, string>();
-  for (const t of roadmap.tracks) {
-    if (t.workItemId && isValidWorkItemId(t.workItemId)) {
-      trackLabelToWorkItemId.set(t.id.toUpperCase(), t.workItemId);
+  // Map Track labels (e.g. "1A") to all distinct valid work-item IDs for `_blocked-by:` resolution.
+  const trackLabelToWorkItemIds = new Map<string, Set<string>>();
+  const recordTrackLabelId = (label: string, workItemId: string | undefined): void => {
+    if (!workItemId || !isValidWorkItemId(workItemId)) return;
+    const key = label.toUpperCase();
+    let ids = trackLabelToWorkItemIds.get(key);
+    if (!ids) {
+      ids = new Set<string>();
+      trackLabelToWorkItemIds.set(key, ids);
     }
+    ids.add(workItemId);
+  };
+  for (const t of roadmap.tracks) {
+    recordTrackLabelId(t.id, t.workItemId);
   }
   for (const legacy of roadmap.legacyShippedTracks ?? []) {
-    if (legacy.workItemId && isValidWorkItemId(legacy.workItemId)) {
-      const key = legacy.label.toUpperCase();
-      if (!trackLabelToWorkItemId.has(key)) {
-        trackLabelToWorkItemId.set(key, legacy.workItemId);
-      }
-    }
+    recordTrackLabelId(legacy.label, legacy.workItemId);
+  }
+  for (const extra of roadmap.extraTrackWorkItems ?? []) {
+    recordTrackLabelId(extra.label, extra.workItemId);
   }
 
   // Reject parser-recorded duplicate/malformed _id: diagnostics and repeated Track headings.
@@ -539,11 +547,8 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
     }
   }
 
-  // Build set of all known work-item IDs across Tracks, legacy shipped Tracks, and Future bullets.
-  const allFutureBullets = [
-    ...(roadmap.futureBullets ?? []),
-    ...(roadmap.unmergedFutureArchive ?? []),
-  ];
+  // Build set of all known work-item IDs across Tracks, legacy shipped Tracks, and authoritative Future bullets.
+  const futureBullets = roadmap.futureBullets ?? [];
   const knownWorkItemIds = new Set<string>();
   for (const t of roadmap.tracks) {
     if (t.workItemId && isValidWorkItemId(t.workItemId)) knownWorkItemIds.add(t.workItemId);
@@ -554,7 +559,7 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
   for (const extra of roadmap.extraTrackWorkItems ?? []) {
     if (extra.workItemId && isValidWorkItemId(extra.workItemId)) knownWorkItemIds.add(extra.workItemId);
   }
-  for (const bullet of allFutureBullets) {
+  for (const bullet of futureBullets) {
     const parsedId = extractInlineBulletId(bullet);
     if (parsedId?.id && !parsedId.duplicate && isValidWorkItemId(parsedId.id)) {
       knownWorkItemIds.add(parsedId.id);
@@ -640,8 +645,21 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
       const trackMatch = /^(?:Track\s+)?([0-9]+[A-Z](?:\.[0-9]+)?)$/i.exec(trimmed);
       if (trackMatch) {
         const labelKey = trackMatch[1]!.toUpperCase();
-        const mapped = trackLabelToWorkItemId.get(labelKey);
-        if (mapped) {
+        const mappedIds = trackLabelToWorkItemIds.get(labelKey);
+        if (mappedIds && mappedIds.size > 1) {
+          if (isActive) {
+            const sortedIds = [...mappedIds].sort().join(', ');
+            return {
+              ok: false,
+              code: 'ambiguous_blocker',
+              detail: `Track ${t.id} declares _blocked-by: "${trimmed}", but Track ${labelKey} labels ${mappedIds.size} work items (${sortedIds}).`,
+              fix: 'Name the intended blocker by its canonical wi-<hex> ID in _blocked-by:.',
+            };
+          }
+          continue;
+        }
+        if (mappedIds && mappedIds.size === 1) {
+          const [mapped] = mappedIds;
           if (isActive && mapped === t.workItemId) {
             return {
               ok: false,
@@ -650,7 +668,7 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
               fix: 'Remove the self-reference from _blocked-by:.',
             };
           }
-          blockedByResolved.add(mapped);
+          blockedByResolved.add(mapped!);
           continue;
         }
         // A shipped/archived Track that predates work-item IDs is already landed.
@@ -731,8 +749,8 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
     });
   }
 
-  // Project Future bullets (including unmerged archive bullets) that carry a valid canonical work-item ID.
-  for (const bullet of allFutureBullets) {
+  // Project authoritative Future bullets that carry a valid canonical work-item ID.
+  for (const bullet of futureBullets) {
     const parsedId = extractInlineBulletId(bullet);
     if (parsedId === null) continue;
     if (parsedId.duplicate || parsedId.id === null || !isValidWorkItemId(parsedId.id)) {
@@ -963,6 +981,49 @@ function assertSafeTargetFile(filePath: string): void {
   }
 }
 
+export class UnsafeStagingDirError extends Error {
+  override name = 'UnsafeStagingDirError';
+}
+
+function assertNoReplaceableAncestor(stagingDir: string): void {
+  let cursor = dirname(stagingDir);
+  let existingAncestor: string | null = null;
+  while (true) {
+    try {
+      lstatSync(cursor);
+      existingAncestor = cursor;
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+        throw error;
+      }
+    }
+    const parent = dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+  if (existingAncestor === null) return;
+
+  let physical = realpathSync(existingAncestor);
+  const currentUid = typeof process.getuid === 'function' ? process.getuid() : null;
+  while (true) {
+    const st = lstatSync(physical);
+    if ((st.mode & 0o022) !== 0 && (st.mode & 0o1000) === 0) {
+      throw new UnsafeStagingDirError(
+        `Staging directory "${stagingDir}" has group- or world-writable ancestor "${physical}" without sticky bit.`,
+      );
+    }
+    if (currentUid !== null && st.uid !== currentUid && st.uid !== 0) {
+      throw new UnsafeStagingDirError(
+        `Staging directory "${stagingDir}" has ancestor "${physical}" owned by another user (uid ${st.uid}).`,
+      );
+    }
+    const parent = dirname(physical);
+    if (parent === physical) break;
+    physical = parent;
+  }
+}
+
 /**
  * Write `snapshot.json` and `ROADMAP.md` as plain files in `stagingDir` via
  * temp-file write (mode `0600`) + rename, with owner-only directory permissions (`0700`).
@@ -985,6 +1046,7 @@ export function writeStagingFiles(
   if (options?.verifyContainment) {
     options.verifyContainment();
   }
+  assertNoReplaceableAncestor(stagingDir);
   let existedBefore = false;
   try {
     const pre = lstatSync(stagingDir);
