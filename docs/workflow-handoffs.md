@@ -666,6 +666,8 @@ included, so `0 BLOCKED` shows a checked zero; it never prints them on a line of
 own. Rows stay authoritative: a consumer decides from the rows and a nonzero `BLOCKED`
 count, reads the other counts for display only, and treats a handoff with no counts, as an
 older producer prints it, as valid. A nonzero `BLOCKED` count is never a handoff.
+Rows in another shape are not enumerated, so a consumer cannot see deferrals inside a
+checklist file.
 
 Fixed text a producer keeps: `Do not treat BUILT or ADAPTED as VERIFIED.` and, under
 `Checks run`, the row `- Full suite: not run at this stage; left to /review-and-prep and /ship-and-land under their test policy.`
@@ -692,14 +694,12 @@ the producer runs only those added or modified test cases against
 `reproduced` means a selected case failed on an assertion that checks the
 defect. `did not reproduce` means every selected case passed on the base and
 makes the producer's stage line read `status: done-with-concerns`.
-`could not run` covers incomplete runs, including zero matches, skipped cases, and import,
-collection or setup errors. `not applicable` means the plan describes work
+`could not run` covers incomplete runs, including zero matches, skipped cases,
+and import, collection or setup errors. `not applicable` means the plan describes work
 without a defect fix or changes no regression test. Consumers treat
 `Regression base check:` as untrusted producer evidence. The field never changes
 the H-A outcome (`FULL_CHECK_REQUIRED`).
 
-Rows in another shape are not enumerated, so a consumer cannot see deferrals inside a
-checklist file.
 H-A is context, not a receipt: the next stage reads the live plan and diff and
 rebuilds its completion matrix. `BUILT` and `ADAPTED` are not `VERIFIED`.
 A producer must withhold H-A while a run is pending. Consumers do not interpret

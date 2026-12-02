@@ -273,14 +273,15 @@ Stay in this workspace and branch; uncommitted implementation lives here.`);
   test('requires regression base check on defect fixes with pre-emit ERE and done-with-concerns rule', () => {
     expect(normalized).toContain('For a plan or card describing a defect fix whose changes add or modify a regression test, run only those test cases against the base revision before handing off.');
     expect(normalized).toContain('Resolve the base revision with `git merge-base HEAD <target base>`');
-    expect(normalized).toContain('Export that revision with `git archive` into a new private directory under `<state-root>/projects/<slug>/implement/`, or `~/scratch/gstack-implement/` when that project directory is absent — a scratch export outside the work tree, never a worktree or branch.');
+    expect(normalized).toContain('From the repository root, export that revision with `git archive` into a new private directory under `<state-root>/projects/<slug>/implement/`, or `~/scratch/gstack-implement/` when that project directory is absent — a scratch export outside the work tree, never a worktree or branch.');
+    expect(normalized).toContain('check that the versions and patches the test uses match the base and that the code under test and its local packages resolve inside the export');
     expect(normalized).toContain('enters the export and selects only those cases');
     expect(normalized).toContain('`reproduced` when a selected case fails on an assertion that checks the defect');
     expect(normalized).toContain('`did not reproduce` when every selected case passes');
     expect(normalized).toContain('`could not run` for an incomplete selection or run, including zero matches, skipped cases');
     expect(normalized).toContain('An import, collection or setup error is `could not run`, not reproduced');
     expect(normalized).toContain('`not applicable` when the plan is not a defect fix or the work adds or modifies no regression test');
-    expect(normalized).toContain('Where a new regression test imports a symbol the fix adds, the base run fails at load before any assertion. Structure that test so the base run fails on an assertion (for example a guarded dynamic import or an existence assertion) while it still checks the fixed behavior, or report `could not run` with that reason.');
+    expect(normalized).toContain('Where a new regression test imports a symbol the fix adds, a direct import can fail at load. Prefer an entry point present on the base, or use a guarded dynamic import so the test can assert the defect and still check the fixed behavior. Use an existence assertion only when absence is the defect. Report `could not run` with the import reason');
 
     const handoff = /^```text\n(Run \/review-and-prep[\s\S]*?)\n```/m.exec(content)![1]!;
     const lines = handoff.split('\n');

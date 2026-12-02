@@ -507,17 +507,18 @@ evidence. Judge checks by exit status, not by prose inside logs.
 changes add or modify a regression test, run only those test cases against the
 base revision before handing off. Resolve the base revision with
 `git merge-base HEAD <target base>`, using the target base the handoff names.
-Export that revision with `git archive` into a new private directory under
-`<state-root>/projects/<slug>/implement/`, or `~/scratch/gstack-implement/`
+From the repository root, export that revision with `git archive` into a new
+private directory under `<state-root>/projects/<slug>/implement/`, or `~/scratch/gstack-implement/`
 when that project directory is absent — a scratch export outside the work tree,
 never a worktree or branch. Copy in the work tree's versions of the added or
 modified test files and the test-only fixtures they read, and no other change
 from this work. For a file containing both a test and the fix, apply only the
-test changes to the exported file. Link installed dependencies only after
-checking that the code under test and its local dependencies resolve inside
-the export, including through editable installs and workspace links. Keep
-runner writes inside the export. Report `could not run` when that isolation
-is unavailable. Never install dependencies or let the runner install them.
+test changes to the exported file. Before linking installed dependencies,
+check that the versions and patches the test uses match the base and that the
+code under test and its local packages resolve inside the export. Check
+editable installs and workspace links as part of that resolution. Keep runner
+writes inside the export. Report `could not run` when these checks cannot be
+met. Never install dependencies or let the runner install them.
 
 Start the base run through the launcher like any other check, with an
 independently written command that enters the export and selects only those
@@ -528,14 +529,15 @@ confirmed. Use launcher recovery for a `lost` run. When cleanup cannot be
 confirmed, retain the export and record its path under `Pending verification:`.
 
 Classify each file from the exit status and, for this check alone, its log.
-Use `could not run` for an incomplete selection or run, including zero matches,
-skipped cases, a failed export, or a run that ended `lost` or `not completed`.
+First use `could not run` for an incomplete selection or run, including zero
+matches, skipped cases, a failed export, or a run that ended `lost` or `not completed`.
 An import, collection or setup error is `could not run`, not reproduced. Treat
 missing inputs the test relies on, including Git metadata, as setup errors.
+A selected case failing before an assertion or for a reason unrelated to the
+defect makes its file `could not run`, even when another case reached its assertion.
 For a completed selection, use `reproduced` when a selected case fails on an
 assertion that checks the defect, and `did not reproduce` when every selected
 case passes.
-A failure before an assertion or unrelated to the defect is `could not run`.
 Use `not applicable` when the plan is not a defect fix or the work adds or
 modifies no regression test. A `reproduced` result satisfies this check. The
 local implementation-defect rule below still governs checks on the fix.
@@ -543,11 +545,11 @@ Report the result observed. Never weaken, skip or delete a test to change it.
 When several test files apply, report the weakest result (`did not reproduce`, then
 `could not run`, then `reproduced`) and name each file with its own result.
 
-Where a new regression test imports a symbol the fix adds, the base run fails
-at load before any assertion. Structure that test so the base run fails on an
-assertion (for example a guarded dynamic import or an existence assertion)
-while it still checks the fixed behavior, or report `could not run` with that
-reason.
+Where a new regression test imports a symbol the fix adds, a direct import can
+fail at load. Prefer an entry point present on the base, or use a guarded
+dynamic import so the test can assert the defect and still check the fixed
+behavior. Use an existence assertion only when absence is the defect. Report
+`could not run` with the import reason when the test cannot make that assertion.
 
 Carry genuinely required manual/external verification forward explicitly:
 item, action, expected result, and why it is pending. Do not invent manual
@@ -623,9 +625,9 @@ immediately after the `- Full suite:` row and before `Pending verification:`,
 in the form `<result>; <test file or reason>` with `<result>` from Step 3.
 After `; `, name the test file and cases for `reproduced`, the test file and
 why it passes on the base for `did not reproduce`, and the reason for
-`could not run` or `not applicable`. List a `could not run` base check under
-`Could not verify:` as well. A `did not reproduce` result makes the handoff
-`done-with-concerns`, with its reason on this line.
+`could not run` or `not applicable`. List each `could not run` file or whole
+check under `Could not verify:`, whatever the combined result. A `did not
+reproduce` result makes the handoff `done-with-concerns`, with its reason on this line.
 
 Before emitting the prompt, write its exact bytes to a temp file outside the
 repo. Run the Coverage check on that prompt file, never on a rows-only checklist
@@ -640,9 +642,9 @@ more `  - ` bullets and `  Could not verify:` with one or more `  - ` bullets
 Rebuild from the template if the block is missing or reshaped. Then confirm
 that both `grep -c '^Regression base check:' <that file>` and
 `grep -cE '^Regression base check: (reproduced|did not reproduce|could not run|not applicable); [^ <]' <that file>`
-print `1`. Keep the full reason on that line, including any per-file results.
-Rebuild the `Regression base check:` line from the template when either count
-differs or the reason is missing. Before writing a separate
+print `1`. Check that the full reason is filled in on that line and it sits
+directly between the Full suite row and `Pending verification:`. Rebuild it
+from the template when any check fails. Before writing a separate
 handoff or checklist file, write its exact bytes to a temp file too. Scan both
 prompt and file text with `gstack-redact --from-file` when available; otherwise
 inspect manually. Emit or save only the scanned text. Strip environment prefixes and URL credentials from
