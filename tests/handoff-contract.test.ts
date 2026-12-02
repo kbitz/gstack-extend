@@ -1374,6 +1374,44 @@ describe('(C) doc and producers agree', () => {
     expect(verdict.verification?.ran).toContain(WITHHELD);
   });
 
+  // Value: protects=H-A Regression base check grammar row, optional classification across all four results, duplicate rejection, and backward compatibility with A-SUCCESS; fails_when=the label is missing from Grammar H-A, treated as unknown, or breaks older H-A handoffs; why_new=additive Regression base check field in H-A; seam=H-A template and Grammar H-A; no_claim=live agent compliance
+  test('H-A: Regression base check is optional single-line in Grammar H-A, accepts all four results, rejects duplicates, and keeps A-SUCCESS clean', () => {
+    const row = grammar('H-A').find((g) => g.label === 'Regression base check');
+    expect(row).toEqual({ label: 'Regression base check', required: false, lines: 'single' });
+
+    const tpl = template('H-A');
+    const regPlaceholder = 'Regression base check: <reproduced|did not reproduce|could not run|not applicable>; <test file or reason>';
+    expect(tpl).toContain(regPlaceholder);
+
+    for (const value of [
+      'reproduced; tests/export.test.ts ("handles empty payload")',
+      'did not reproduce; tests/export.test.ts passed on base',
+      'could not run; new test imports symbol added by the fix',
+      'not applicable; feature addition, not a defect fix',
+    ]) {
+      const text = fill('H-A', tpl.replace(regPlaceholder, `Regression base check: ${value}`));
+      const v = classify(text, FIX.defaults.provenance, withVars(FIX.defaults.live.A));
+      expect(v.outcome, value).toBe(FULL);
+      expect(v.mismatches, value).toEqual([]);
+      expect(v.parsed.unknown as string[], value).not.toContain('Regression base check');
+    }
+
+    const dupText = fill(
+      'H-A',
+      tpl.replace(
+        regPlaceholder,
+        'Regression base check: reproduced; tests/a.test.ts\nRegression base check: not applicable; second line',
+      ),
+    );
+    const dup = classify(dupText, FIX.defaults.provenance, withVars(FIX.defaults.live.A));
+    expect(dup.outcome).toBe(FULL);
+    expect(dup.mismatches.map((m) => m.binding)).toContain('malformed');
+
+    const legacy = run('A-SUCCESS');
+    expect(legacy.outcome).toBe(FULL);
+    expect(legacy.mismatches).toEqual([]);
+  });
+
   test('wi-2cf373: rejects an empty Could not verify list with both Ran bullets intact', () => {
     const bullets = '  - Full test suite (left to /review-and-prep and /ship-and-land under their test policy)\n'
       + '  - Live webhook retry behavior (no staging endpoint available in this workspace)\n';

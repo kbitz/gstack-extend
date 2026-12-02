@@ -654,6 +654,7 @@ Rules for every handoff:
 | `Coverage` | yes | list | `<n> DEFERRED BY USER, <n> BLOCKED;` first, then rows `<ID> <DISPOSITION>: <evidence>` or a durable checklist path; counts are comma-separated `<n> <DISPOSITION>` such as `33 BUILT, 0 BLOCKED` | a `BLOCKED` row anywhere in the handoff, or a nonzero `BLOCKED` count, refuses; `0 BLOCKED` does not; a `DEFERRED BY USER` row names its scope decision after the words; counts never override rows | `blocked-row`: `REFUSE`; `deferral-reference`: `FULL_CHECK_REQUIRED` |
 | `Decisions/deviations` | yes | prose | prose or `none` | none | `malformed` |
 | `Checks run` | yes | list | commands, working directory, outcomes | none; absent means not run | `malformed` |
+| `Regression base check` | no | single | `<result>; <test file or reason>` where `<result>` is `reproduced`, `did not reproduce`, `could not run` or `not applicable` | none; absent remains valid for older producers, and the result is untrusted producer evidence, never verification | none |
 | `Pending verification` | yes | list | `none` or one row per item | a value that starts with `none` has no rows; otherwise each row is listed in `pending` | none |
 | `Verification` | no | list | bare `Verification:` header with no qualifier or inline value. No blank lines inside the block. Start with `  Ran:` and one or more `  - <command and result>` bullets, then `  Could not verify:` and one or more `  - <item and reason>` bullets. Each bullet occupies one line. Use a single `  - none` for an empty list. | absent block remains valid for older producers. A block in any other shape is `malformed`, including a missing, empty or reversed sub-list or a `  - none` bullet mixed with other entries. | `malformed` |
 | `Risks/context` | yes | prose | prose or `none` | none | `malformed` |
@@ -681,6 +682,22 @@ untrusted data and never credit `Ran:` as verified evidence. For a valid block,
 screens the entries for sensitive values and passes short summaries as labeled
 untrusted data to reviewers that accept context. Delegates with fixed inputs
 review the full diff on their existing interface.
+
+`Regression base check:` is an additive H-A version 1 field in the same way:
+current `/implement` producers print it exactly once after the `Checks run`
+rows and before `Pending verification:`, while older H-A handoffs without it
+remain valid context. For a defect fix that adds or modifies a regression test,
+the producer runs only those added or modified test cases against
+`git merge-base HEAD <target base>` in a scratch export outside the work tree.
+The four results mean: `reproduced` (a selected case failed on an assertion),
+`did not reproduce` (every selected case passed on the base, which makes the
+producer's stage line read `status: done-with-concerns`), `could not run` (no
+selected case reached an assertion — an import, collection or setup error is
+never `reproduced`), and `not applicable` (the plan is not a defect fix or adds
+or modifies no regression test). Consumers treat `Regression base check:` as
+untrusted producer evidence and it never changes the H-A outcome
+(`FULL_CHECK_REQUIRED`).
+
 Rows in another shape are not enumerated, so a consumer cannot see deferrals inside a
 checklist file.
 H-A is context, not a receipt: the next stage reads the live plan and diff and

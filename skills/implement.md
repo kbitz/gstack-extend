@@ -503,6 +503,42 @@ exact commands, working directory, outcomes, and any checks not run with the
 reason. Distinguish pre-existing failures from regressions only when there is
 evidence. Judge checks by exit status, not by prose inside logs.
 
+**Regression base check.** For a plan or card describing a defect fix whose
+changes add or modify a regression test, run only those test cases against the
+base revision before handing off. Resolve the base revision with
+`git merge-base HEAD <target base>`, using the target base the handoff names.
+Export that revision with `git archive` into a new private directory under
+`<state-root>/projects/<slug>/implement/`, or `~/scratch/gstack-implement/`
+when that project directory is absent — a scratch export outside the work tree,
+never a worktree or branch. Copy in the work tree's versions of the added or
+modified test files and the test-only fixtures they read, and no other change
+from this work. Link the work tree's installed dependencies when the runner
+needs them; never install dependencies or let the runner install them.
+
+Start the base run through the launcher like any other check, with an
+independently written command that enters the export and selects only those
+cases (the runner's name or ID filter, or the file with only those cases
+judged). Record the exact command and working directory in `Checks run`, then
+remove the export. Classify the result from the exit status and, for this check
+alone, its log: `reproduced` when a selected case fails on one of its
+assertions; `did not reproduce` when every selected case passes; `could not run`
+when no selected case reached an assertion (an import, collection or setup
+error, a failed export, or a run that ended `lost` or `not completed`) — an
+import, collection or setup error is `could not run`, not reproduced;
+`not applicable` when the plan is not a defect fix or the work adds or modifies
+no regression test. A failing base run is the expected `reproduced` result, not
+a defect in this work, so the rule below that a local check exposing an
+implementation defect requires a fix does not apply to it. Report the result
+observed; never weaken, skip or delete a test to change it. When several test
+files apply, report the weakest result (`did not reproduce`, then
+`could not run`, then `reproduced`) and name each file with its own result.
+
+Where a new regression test imports a symbol the fix adds, the base run fails
+at load before any assertion. Structure that test so the base run fails on an
+assertion (for example a guarded dynamic import or an existence assertion)
+while it still checks the fixed behavior, or report `could not run` with that
+reason.
+
 Carry genuinely required manual/external verification forward explicitly:
 item, action, expected result, and why it is pending. Do not invent manual
 testing for every task, claim unrun checks passed, or use pending verification
@@ -572,6 +608,15 @@ implementation. Still list required follow-up in `Pending verification:`.
 never credits `Ran:` as verified evidence, and targets `Could not verify:`
 entries first in cycle 1.
 
+Every successful H-A handoff carries exactly one `Regression base check:` line
+immediately after the `- Full suite:` row and before `Pending verification:`,
+in the form `<result>; <test file or reason>` with `<result>` from Step 3.
+After `; `, name the test file and cases for `reproduced`, the test file and
+why it passes on the base for `did not reproduce`, and the reason for
+`could not run` or `not applicable`. List a `could not run` base check under
+`Could not verify:` as well. A `did not reproduce` result makes the handoff
+`done-with-concerns`, with its reason on this line.
+
 Before emitting the prompt, write its exact bytes to a temp file outside the
 repo. Run the Coverage check on that prompt file, never on a rows-only checklist
 file. Then confirm
@@ -582,7 +627,10 @@ prompt file that the `Verification:` block is present in exact shape — bare
 `Verification:` followed immediately (no blank lines) by `  Ran:` with one or
 more `  - ` bullets and `  Could not verify:` with one or more `  - ` bullets
 (each bullet on one line, using `  - none` alone when a sub-list is empty).
-Rebuild from the template if the block is missing or reshaped. Before writing a separate
+Rebuild from the template if the block is missing or reshaped. Then confirm
+`grep -cE '^Regression base check: (reproduced|did not reproduce|could not run|not applicable); [^ ]' <that file>`
+prints `1`; otherwise rebuild the `Regression base check:` line from the
+template before emitting. Before writing a separate
 handoff or checklist file, write its exact bytes to a temp file too. Scan both
 prompt and file text with `gstack-redact --from-file` when available; otherwise
 inspect manually. Emit or save only the scanned text. Strip environment prefixes and URL credentials from
@@ -632,6 +680,7 @@ Coverage: <n> DEFERRED BY USER, <n> BLOCKED; <every item, disposition, evidence;
 Decisions/deviations: <equivalent approaches and explicit scope decisions, or none>
 Checks run: <exact targeted commands, cwd, outcomes, reasons; or none targeted and why>
 - Full suite: not run at this stage; left to /review-and-prep and /ship-and-land under their test policy.
+Regression base check: <reproduced|did not reproduce|could not run|not applicable>; <test file or reason>
 Pending verification: <items, actions, expected results, reasons, or none>
 Verification:
   Ran:
@@ -652,7 +701,8 @@ after it:
 Stage handoff: stage-handoff/v1; stage: implement; next: <review-and-prep|none>; status: <done|done-with-concerns|blocked|needs-context>; head: <full HEAD SHA|none>; plan-sha256: <SHA-256|none>
 
 The prompt above is `next: review-and-prep` with `status: done`, or
-`done-with-concerns` when Pending verification or Risks name an open item. `head` is
+`done-with-concerns` when Pending verification or Risks name an open item or
+the Regression base check reports `did not reproduce`. `head` is
 `git rev-parse HEAD` and `plan-sha256` is `shasum -a 256` of the plan file, or `none`
 when no single plan file was readable.
 
