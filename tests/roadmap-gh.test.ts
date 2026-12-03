@@ -5168,6 +5168,8 @@ describe('Track 118A-1d: write readiness for mirror mode (read-only)', () => {
         if (args.includes('--show-prefix')) {
           return { ok: true, exitCode: 0, stdout: '\n', stderr: '' };
         }
+        expect(args).toContain('core.fsmonitor=false');
+        expect(args).toContain('--no-optional-locks');
         expect(input).toBe('.gstack/roadmap-gh-map.json\0');
         return {
           ok: true,
@@ -5355,6 +5357,10 @@ describe('Track 118A-1d: write readiness for mirror mode (read-only)', () => {
     writeFileSync(join(repo, '.gitattributes'), 'docs/ROADMAP.md filter=unspecified\n');
     const runner: GitRunner = (args, cwd, gitEnv, input) => {
       expect(args).not.toContain('status');
+      if (args.includes('check-attr')) {
+        expect(args).toContain('core.fsmonitor=false');
+        expect(args).toContain('--no-optional-locks');
+      }
       return defaultGitRunner(args, cwd, gitEnv, input);
     };
     expect(readPlanSource(repo, ['docs/ROADMAP.md'], runner, env))
@@ -5379,6 +5385,10 @@ describe('Track 118A-1d: write readiness for mirror mode (read-only)', () => {
     runGit(repo, ['--literal-pathspecs', 'restore', '--', '..settings/map[1].json'], env);
     writeFileSync(join(repo, 'docs/backend.md'), 'edited backend\n');
     expect(source().planFiles).toBe('dirty');
+
+    symlinkSync('backend-link.md', join(repo, 'indirect-link.md'));
+    expect(readPlanSource(repo, ['indirect-link.md'], defaultGitRunner, env))
+      .toEqual({ head: null, planFiles: 'unknown' });
   });
 
   test('T4: computePlanPacing unit tests and end-to-end 0, 450, 451, adopts-only plans', () => {

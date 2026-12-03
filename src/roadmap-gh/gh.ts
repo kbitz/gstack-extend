@@ -7,8 +7,8 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { realpathSync } from 'node:fs';
-import { isAbsolute, resolve } from 'node:path';
+import { readlinkSync, realpathSync } from 'node:fs';
+import { dirname, isAbsolute, resolve } from 'node:path';
 import { shellQuote } from '../audit/lib/shell-quote.ts';
 import { isValidRepoSlug, MAX_GRAPHQL_INT32, repoRelativePath } from './config.ts';
 
@@ -26,6 +26,8 @@ export type GhRunResult = {
 
 export type GhRunner = (args: string[], options?: GhRunOptions) => GhRunResult;
 export type GitRunner = (args: string[], cwd: string, env?: NodeJS.ProcessEnv, input?: string) => GhRunResult;
+
+const GIT_INDEX_READ_OPTIONS = ['--no-optional-locks', '-c', 'core.fsmonitor=false'] as const;
 
 export type GhVersionResult =
   | { ok: true; version: string; raw: string }
@@ -582,7 +584,12 @@ export function checkMapIgnored(
   }
   const targetPath = repoRelativePath(repoRoot, mapPath) ?? mapPath;
   const inputPath = targetPath.startsWith(':') ? `./${targetPath}` : targetPath;
-  const res = gitRunner(['-C', repoRoot, 'check-ignore', '-v', '-z', '--stdin'], repoRoot, env, `${inputPath}\0`);
+  const res = gitRunner(
+    ['-C', repoRoot, ...GIT_INDEX_READ_OPTIONS, 'check-ignore', '-v', '-z', '--stdin'],
+    repoRoot,
+    env,
+    `${inputPath}\0`,
+  );
   if (res.exitCode === 1) {
     return { status: 'not_ignored' };
   }
@@ -667,14 +674,22 @@ export function readPlanSource(
   const relPaths: string[] = [];
   for (const p of inputPaths) {
     if (!p || isAbsolute(p)) continue;
-    const absolute = resolve(repoRoot, p);
-    const rel = repoRelativePath(repoRoot, absolute);
+    const rel = repoRelativePath(repoRoot, resolve(repoRoot, p));
     if (rel === null) continue;
     relPaths.push(rel);
     try {
-      const resolved = repoRelativePath(canonicalRoot, realpathSync(absolute));
+      const absolute = resolve(canonicalRoot, rel);
+      const target = realpathSync(absolute);
+      const resolved = repoRelativePath(canonicalRoot, target);
       if (resolved === null) return UNKNOWN_PLAN_SOURCE;
-      if (resolved !== rel) relPaths.push(resolved);
+      if (resolved !== rel) {
+        // Status can check a direct link and its target, but not omitted intermediate links.
+        const parent = dirname(absolute);
+        if (realpathSync(parent) !== parent || resolve(parent, readlinkSync(absolute)) !== target) {
+          return UNKNOWN_PLAN_SOURCE;
+        }
+        relPaths.push(resolved);
+      }
     } catch (error) {
       // Missing inputs are still checked by status so tracked deletions count as dirty.
       const code = (error as NodeJS.ErrnoException).code;
@@ -689,7 +704,7 @@ export function readPlanSource(
   // --all omits unspecified attributes, so a driver named "unspecified" cannot hide a filter.
   const statusPaths = [...new Set(relPaths)];
   const attrs = gitRunner(
-    ['-C', repoRoot, 'check-attr', '-z', '--stdin', '--all'],
+    ['-C', repoRoot, ...GIT_INDEX_READ_OPTIONS, 'check-attr', '-z', '--stdin', '--all'],
     repoRoot,
     env,
     `${statusPaths.join('\0')}\0`,
@@ -707,10 +722,8 @@ export function readPlanSource(
     [
       '-C',
       repoRoot,
-      '--no-optional-locks',
+      ...GIT_INDEX_READ_OPTIONS,
       '--literal-pathspecs',
-      '-c',
-      'core.fsmonitor=false',
       'status',
       '--porcelain=v1',
       '-z',
