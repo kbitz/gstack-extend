@@ -16,6 +16,8 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, parse, relative, sep } from 'node:path';
+import { Lexer } from 'marked';
+import type { Token, Tokens } from 'marked';
 import { findDoc } from '../audit/lib/planning-docs.ts';
 import { extractInlineBulletId, futureBulletParts, isValidWorkItemId } from '../audit/lib/work-item-id.ts';
 import {
@@ -24,7 +26,7 @@ import {
   parseRoadmap,
   type ParsedRoadmap,
 } from '../audit/parsers/roadmap.ts';
-import { collectMarkdownHtmlTokens, type PlanBackend, type SyncIdMap } from './config.ts';
+import { collectMarkdownHtmlTokens, computeGitBlobId, isValidRepoSlug, MAX_GRAPHQL_INT32, type PlanBackend, type SyncIdMap } from './config.ts';
 import type { ProjectSingleSelectOption, RemoteIssue, RemotePlanState } from './gh.ts';
 
 export const SNAPSHOT_SCHEMA = 'roadmap-gh-snapshot/v1' as const;
@@ -33,7 +35,7 @@ export const MAX_ISSUE_TITLE_LENGTH = 256;
 
 const HIDDEN_MARKER_COMMENT_RE = /^\s*roadmap-gh:id=([^\n]*)(?:\n\s*)?$/;
 const DEDUP_MARKER_COMMENT_RE = /^\s*roadmap-dedup:([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+):([0-9a-fA-F]{6,64})\s*$/;
-const GITHUB_ISSUE_URL_RE = /https:\/\/github\.com\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)\/issues\/([1-9]\d*)(?=[/?#\s),.\]]|$)/gi;
+const GITHUB_ISSUE_URL_RE = /https:\/\/github\.com\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)\/issues\/([1-9]\d*)(?=[/?#\s),.\]>]|$)/gi;
 const GROUP_LABEL_PREFIX_RE = /^Group\s+(\d+)\b/i;
 
 export type ExtractedMarker = {
@@ -105,10 +107,10 @@ export function extractRoadmapDedupMarkers(body: string): DedupMarker[] {
 }
 
 /** Compute the Git blob object ID (`blob <len>\0<content>`, SHA-1) in-process. */
-export function computeGitBlobId(content: Buffer | string): string {
-  const buf = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
-  const header = Buffer.from(`blob ${buf.length}\0`, 'utf8');
-  return createHash('sha1').update(header).update(buf).digest('hex');
+export { computeGitBlobId } from './config.ts';
+
+function compareText(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 /** Serialize a JSON-compatible value with recursively sorted object keys and preserved array order. */
@@ -313,7 +315,7 @@ export function filterPlanMembers(
       });
     }
   }
-  excluded.missingFromGitHub.sort((a, b) => a.workItemId.localeCompare(b.workItemId));
+  excluded.missingFromGitHub.sort((a, b) => compareText(a.workItemId, b.workItemId));
 
   const admittedByIssueNumber = new Map<number, string>();
   const admittedByNodeId = new Map<string, string>();
@@ -384,10 +386,10 @@ export function filterPlanMembers(
     const sa = a.seq ?? Number.MAX_SAFE_INTEGER;
     const sb = b.seq ?? Number.MAX_SAFE_INTEGER;
     if (sa !== sb) return sa - sb;
-    return a.workItemId.localeCompare(b.workItemId);
+    return compareText(a.workItemId, b.workItemId);
   });
 
-  markerMismatches.sort((a, b) => a.workItemId.localeCompare(b.workItemId));
+  markerMismatches.sort((a, b) => compareText(a.workItemId, b.workItemId));
 
   const withoutFingerprint: Omit<RemotePlanSnapshot, 'fingerprint'> = {
     schema: SNAPSHOT_SCHEMA,
@@ -542,13 +544,19 @@ export function loadFilesPlan(repoRoot: string): LoadFilesPlanResult {
     };
   }
 
-  inputs.sort((a, b) => a.path.localeCompare(b.path));
+  inputs.sort((a, b) => compareText(a.path, b.path));
   return projectFilesPlan(roadmapPath, parsed.value, inputs);
 }
 
 function extractGitHubIssueUrls(bullet: string): FilesPlanIssueUrl[] {
-  // Strip inline code spans so example URLs in backticks are ignored.
-  const withoutCode = bullet.replace(/`[^`]*`/g, ' ');
+  function visibleLinks(tokens: Token[]): string {
+    return tokens.map((token) => {
+      if (token.type === 'codespan' || token.type === 'image') return ' ';
+      if (token.type === 'link') return ` ${(token as Tokens.Link).href} `;
+      return 'tokens' in token && Array.isArray(token.tokens) ? visibleLinks(token.tokens) : token.raw;
+    }).join('');
+  }
+  const withoutCode = visibleLinks(Lexer.lexInline(bullet));
   const results: FilesPlanIssueUrl[] = [];
   const seen = new Set<string>();
   GITHUB_ISSUE_URL_RE.lastIndex = 0;
@@ -557,8 +565,8 @@ function extractGitHubIssueUrls(bullet: string): FilesPlanIssueUrl[] {
     const owner = match[1]!;
     const name = match[2]!;
     const number = Number(match[3]!);
-    if (!Number.isSafeInteger(number) || number <= 0) continue;
     const slug = `${owner}/${name}`;
+    if (number > MAX_GRAPHQL_INT32 || !isValidRepoSlug(slug)) continue;
     const key = `${slug.toLowerCase()}#${number}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -1039,7 +1047,7 @@ export function renderStagedRoadmap(snapshot: RemotePlanSnapshot): string {
       const sa = a.seq ?? Number.MAX_SAFE_INTEGER;
       const sb = b.seq ?? Number.MAX_SAFE_INTEGER;
       if (sa !== sb) return sa - sb;
-      return a.workItemId.localeCompare(b.workItemId);
+      return compareText(a.workItemId, b.workItemId);
     });
 
     sortedMembers.forEach((member, idx) => {
@@ -1578,6 +1586,7 @@ export type PlanDiff = {
   schema: typeof PLAN_SCHEMA;
   status: 'in-sync' | 'changes';
   planId: string;
+  backend: PlanBackend;
   repo: string;
   repoVisibility: string | null;
   projectNumber: number | null;
@@ -1664,7 +1673,8 @@ export type ComputePlanDiffOptions = {
   adopts?: PlanAdopt[];
   ignoredMarkers?: PlanIgnoredMarker[];
   filedElsewhere?: PlanFiledElsewhere[];
-  duplicateMarkers?: Array<{ workItemId: string; issueNumbers: number[] }>;
+  duplicateMarkers?: Array<{ workItemId: string; issueNumbers: number[]; canCloseExtra?: boolean }>;
+  ambiguousMarkers?: Array<{ workItemId: string; issueNumber: number; marker: ExtractedMarker; mappedTo?: string }>;
   inputs?: PlanInputBlob[];
   discovery?: { checked: number; pagesFetched: number };
   context?: PlanBlockerContext;
@@ -1979,16 +1989,21 @@ export function computePlanDiff(
 
   const localOnlySet = new Set(options.localOnly ?? []);
   const filedElsewhere = [...(options.filedElsewhere ?? [])].sort((a, b) =>
-    a.workItemId.localeCompare(b.workItemId),
+    compareText(a.workItemId, b.workItemId),
   );
   const filedElsewhereSet = new Set(filedElsewhere.map((f) => f.workItemId));
   const duplicateMarkers = [...(options.duplicateMarkers ?? [])].sort((a, b) =>
-    a.workItemId.localeCompare(b.workItemId),
+    compareText(a.workItemId, b.workItemId),
   );
-  const duplicateMarkerSet = new Set(duplicateMarkers.map((d) => d.workItemId));
-  const adopts = (options.adopts ?? []).filter((a) => !localOnlySet.has(a.workItemId));
+  const disputedIds = new Set([
+    ...duplicateMarkers.map((d) => d.workItemId),
+    ...(options.ambiguousMarkers ?? []).map((entry) => entry.workItemId),
+  ]);
+  const adopts = (options.adopts ?? [])
+    .filter((a) => !localOnlySet.has(a.workItemId))
+    .sort((a, b) => compareText(a.workItemId, b.workItemId));
   const ignoredMarkers = [...(options.ignoredMarkers ?? [])].sort(
-    (a, b) => a.issueNumber - b.issueNumber || a.workItemId.localeCompare(b.workItemId),
+    (a, b) => a.issueNumber - b.issueNumber || compareText(a.workItemId, b.workItemId),
   );
 
   const blockerContext: PlanBlockerContext = options.context ?? {
@@ -2054,7 +2069,7 @@ export function computePlanDiff(
       item.state === 'OPEN' &&
       !localOnlySet.has(item.workItemId) &&
       !filedElsewhereSet.has(item.workItemId) &&
-      !duplicateMarkerSet.has(item.workItemId) &&
+      !disputedIds.has(item.workItemId) &&
       !memberById.has(item.workItemId) &&
       !excludedMappedIds.has(item.workItemId)
     ) {
@@ -2071,25 +2086,32 @@ export function computePlanDiff(
   const blockedByAdd: PlanDiff['operations']['blockedByAdd'] = [];
   const blockedByRemove: PlanDiff['operations']['blockedByRemove'] = [];
 
-  const inspectRemoteMarker = (workItemId: string, remote: PlanMember): { markerFixNeeded: boolean } => {
+  const inspectRemoteMarker = (
+    workItemId: string,
+    remote: Pick<PlanMember, 'issueNumber' | 'markerValid' | 'markerId' | 'markerValidIds' | 'markerDuplicate' | 'markerMalformed'>,
+    mappedTo?: string,
+  ): { markerFixNeeded: boolean } => {
     if (remote.markerValid) return { markerFixNeeded: false };
     const validIds = remote.markerValidIds ?? (remote.markerId ? [remote.markerId] : []);
     const isDuplicate = remote.markerDuplicate ?? false;
     const malformed = remote.markerMalformed ?? [];
     const conflictingIds = validIds.filter((id) => id !== workItemId);
 
-    if (conflictingIds.length > 0 || validIds.length > 1) {
+    if (conflictingIds.length > 0 || mappedTo !== undefined) {
       const foundLabel = validIds.join(', ');
+      const conflict = mappedTo !== undefined
+        ? 'is already mapped to ' + mappedTo + ' and carries marker(s) [' + foundLabel + ']'
+        : 'carries conflicting marker(s) [' + foundLabel + ']';
       manual.push({
         kind: 'marker_conflict',
         workItemId,
         issueNumber: remote.issueNumber,
-        detail: `Issue #${remote.issueNumber} carries conflicting roadmap-gh marker(s) [${foundLabel}] (expected ${workItemId})`,
+        detail: `Issue #${remote.issueNumber} ${conflict} (expected ${workItemId})`,
       });
       if (emitBlockers) {
         blockers.push({
           code: 'marker_conflict',
-          message: `Issue #${remote.issueNumber} for ${workItemId} carries conflicting roadmap-gh marker ID(s): ${foundLabel}`,
+          message: `Issue #${remote.issueNumber} for ${workItemId} ${conflict}`,
           context: blockerContext,
           sideEffects: 'none',
           anchor: 'docs/plan-backends.md#marker_conflict',
@@ -2122,6 +2144,18 @@ export function computePlanDiff(
     // Marker completely absent: eligible for marker repair.
     return { markerFixNeeded: true };
   };
+
+  for (const { workItemId, issueNumber, marker, mappedTo } of [...(options.ambiguousMarkers ?? [])]
+    .sort((a, b) => compareText(a.workItemId, b.workItemId))) {
+    inspectRemoteMarker(workItemId, {
+      issueNumber,
+      markerValid: false,
+      markerId: marker.id,
+      markerValidIds: marker.validIds,
+      markerDuplicate: marker.duplicate,
+      markerMalformed: marker.malformed,
+    }, mappedTo);
+  }
 
   for (const item of filesPlan.items) {
     if (localOnlySet.has(item.workItemId)) {
@@ -2169,7 +2203,7 @@ export function computePlanDiff(
     if (!remote) {
       // Do not propose creating a duplicate issue if this workItemId is already
       // mapped to an excluded issue or has duplicate trusted marker issues in discovery.
-      if (excludedMappedIds.has(item.workItemId) || duplicateMarkerSet.has(item.workItemId)) {
+      if (excludedMappedIds.has(item.workItemId) || disputedIds.has(item.workItemId)) {
         continue;
       }
       const itemKind = item.kind ?? 'track';
@@ -2265,7 +2299,7 @@ export function computePlanDiff(
         }
       }
       for (const blockerId of remote.blockedByWorkItemIds) {
-        if (!desiredBlockers.has(blockerId)) {
+        if (!localOnlySet.has(blockerId) && !desiredBlockers.has(blockerId)) {
           blockedByRemove.push({
             workItemId: item.workItemId,
             issueNumber: remote.issueNumber,
@@ -2299,19 +2333,22 @@ export function computePlanDiff(
       const list = nums.map((n) => `#${n}`).join(', ');
       blockers.push({
         code: 'duplicate_marker',
-        message: `Work item ${dup.workItemId} has duplicate trusted marker issues: ${list}`,
+        message: `Work item ${dup.workItemId} has competing issue claims: ${list}`,
         context: blockerContext,
         sideEffects: 'none',
         anchor: 'docs/plan-backends.md#duplicate_marker',
-        fix: `Remove the roadmap-gh marker from one of ${list}, or close the extra issue.`,
+        fix: dup.canCloseExtra
+          ? `Remove the roadmap-gh marker from the extra issue among ${list}, or close that issue.`
+          : `Remove the roadmap-gh marker from the extra issue(s) among ${list}.`,
       });
     }
 
     for (const op of issuesCreate) {
-      if (op.title.length > MAX_ISSUE_TITLE_LENGTH) {
+      const titleLength = [...op.title].length;
+      if (titleLength > MAX_ISSUE_TITLE_LENGTH) {
         blockers.push({
           code: 'title_too_long',
-          message: `Planned issue title for ${op.workItemId} is ${op.title.length} characters (maximum ${MAX_ISSUE_TITLE_LENGTH})`,
+          message: `Planned issue title for ${op.workItemId} is ${titleLength} characters (maximum ${MAX_ISSUE_TITLE_LENGTH})`,
           context: blockerContext,
           sideEffects: 'none',
           anchor: 'docs/plan-backends.md#title_too_long',
@@ -2320,10 +2357,11 @@ export function computePlanDiff(
       }
     }
     for (const op of issuesUpdate) {
-      if (op.titleChanged && op.desiredTitle.length > MAX_ISSUE_TITLE_LENGTH) {
+      const titleLength = [...op.desiredTitle].length;
+      if (op.titleChanged && titleLength > MAX_ISSUE_TITLE_LENGTH) {
         blockers.push({
           code: 'title_too_long',
-          message: `Planned title update for #${op.issueNumber} (${op.workItemId}) is ${op.desiredTitle.length} characters (maximum ${MAX_ISSUE_TITLE_LENGTH})`,
+          message: `Planned title update for #${op.issueNumber} (${op.workItemId}) is ${titleLength} characters (maximum ${MAX_ISSUE_TITLE_LENGTH})`,
           context: blockerContext,
           sideEffects: 'none',
           anchor: 'docs/plan-backends.md#title_too_long',
@@ -2348,8 +2386,8 @@ export function computePlanDiff(
   const executionOperations = operationIdentity({ operations, adopts }, plannedOptionIdByLabel);
 
   const totalOperations =
+    (groupFieldOptions.changed ? 1 : 0) +
     issuesCreate.length +
-    adopts.length +
     issuesUpdate.length +
     issuesClose.length +
     issuesReopen.length +
@@ -2374,33 +2412,17 @@ export function computePlanDiff(
     blockedByRemoves: blockedByRemove.length,
   };
 
-  const inputs = [...(options.inputs ?? filesPlan.inputs ?? [])].sort((a, b) => a.path.localeCompare(b.path));
+  const inputs = [...(options.inputs ?? filesPlan.inputs ?? [])].sort((a, b) => compareText(a.path, b.path));
   const repoVisibility = snapshot.repoVisibility ?? null;
   const projectNumber = snapshot.project?.number ?? null;
 
-  const planId = sha256Hex(
-    canonicalJson({
-      adopts,
-      deferred,
-      executionOperations,
-      filedElsewhere,
-      inputs,
-      localOnly,
-      manual,
-      projectNumber,
-      repo: snapshot.repo,
-      repoVisibility,
-      snapshotFingerprint: snapshot.fingerprint,
-    }),
-  );
-
   const hasChanges =
-    totalOperations > 0 || manual.length > 0 || deferred.length > 0 || blockers.length > 0;
+    totalOperations > 0 || adopts.length > 0 || manual.length > 0 || deferred.length > 0 || blockers.length > 0;
 
-  return {
+  const boundPlan = {
     schema: PLAN_SCHEMA,
     status: hasChanges ? 'changes' : 'in-sync',
-    planId,
+    backend: options.backend ?? 'files',
     repo: snapshot.repo,
     repoVisibility,
     projectNumber,
@@ -2423,7 +2445,12 @@ export function computePlanDiff(
     filedElsewhere,
     blockers,
     executionOperations,
-    ...(options.discovery ? { discovery: options.discovery } : {}),
     operations,
+  } satisfies Omit<PlanDiff, 'planId' | 'discovery'>;
+
+  return {
+    ...boundPlan,
+    planId: sha256Hex(canonicalJson(boundPlan)),
+    ...(options.discovery ? { discovery: options.discovery } : {}),
   };
 }

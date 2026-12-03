@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
@@ -46,6 +47,7 @@ import {
 } from '../src/roadmap-gh/gh.ts';
 import {
   assertSafeStagingPath,
+  canonicalJson,
   computeGitBlobId,
   computePlanDiff,
   extractWorkItemMarker,
@@ -2867,8 +2869,9 @@ function createFakeGitHub(opts?: {
       repository: { id: rec.repoId, nameWithOwner: rec.repoSlug },
       author: { login: rec.authorLogin },
       blockedBy: {
-        pageInfo: { hasNextPage: false },
+        pageInfo: { hasNextPage: rec.blockedBy.length > 50 },
         nodes: rec.blockedBy
+          .slice(0, 50)
           .map((bn) => repoMap.get(bn))
           .filter((b): b is FakeIssueState => b !== undefined)
           .map((b) => ({
@@ -3139,6 +3142,7 @@ describe('Track 118A-1a: mirror-mode planner, discovery, backend, and redaction'
     expect(defRes.stdout).toBe('PLAN_BACKEND: files\n');
 
     const mirrorRepo = setupRepo({ name: 'backend-mirror', backend: 'mirror', roadmap: '# Roadmap\n' });
+    const before = treeSnapshot(mirrorRepo);
     const mirRes = runCli(['backend', mirrorRepo], { ghRunner: failIfCalled });
     expect(mirRes.exitCode, mirRes.stderr).toBe(0);
     expect(mirRes.stdout).toBe('PLAN_BACKEND: mirror\n');
@@ -3146,6 +3150,7 @@ describe('Track 118A-1a: mirror-mode planner, discovery, backend, and redaction'
     const jsonRes = runCli(['backend', '--json', mirrorRepo], { ghRunner: failIfCalled });
     expect(jsonRes.exitCode, jsonRes.stderr).toBe(0);
     expect(JSON.parse(jsonRes.stdout)).toEqual({ schema: BACKEND_SCHEMA, backend: 'mirror' });
+    expect(treeSnapshot(mirrorRepo)).toEqual(before);
 
     const invalidRepo = setupRepo({ name: 'backend-invalid', backend: 'invalid', roadmap: '# Roadmap\n' });
     const invRes = runCli(['backend', invalidRepo], { ghRunner: failIfCalled });
@@ -3249,6 +3254,9 @@ describe('Track 118A-1a: mirror-mode planner, discovery, backend, and redaction'
     const p2 = runJson();
     expect(p1.planId).toMatch(/^[0-9a-f]{64}$/);
     expect(p1.planId).toBe(p2.planId);
+    const { planId, discovery, ...approved } = p1;
+    expect(planId).toBe(createHash('sha256').update(canonicalJson(approved)).digest('hex'));
+    expect(discovery?.checked).toBeGreaterThan(0);
 
     // Text output also prints PLAN_ID and INPUT lines in every mode.
     const textRes = runCli(['plan', repo], { ghRunner: fake.ghRunner, gitRunner: fake.gitRunner });
@@ -3468,6 +3476,7 @@ describe('Track 118A-1a: mirror-mode planner, discovery, backend, and redaction'
     expect(res.stdout).toContain('BLOCKER duplicate_marker:');
     expect(res.stdout).toContain('#201, #202');
     expect(res.stdout).toContain('anchor=docs/plan-backends.md#duplicate_marker');
+    expect(res.stdout).toContain('FIX: Remove the roadmap-gh marker from the extra issue among #201, #202, or close that issue.');
     expect(res.stdout).not.toContain('CREATE wi-d1d2d3');
 
     // Page bound refusal and --discovery-pages override.
@@ -3481,6 +3490,16 @@ describe('Track 118A-1a: mirror-mode planner, discovery, backend, and redaction'
     expect(bounded.stderr).toContain('SIDE_EFFECTS: none');
     expect(bounded.stderr).toContain('ANCHOR: docs/plan-backends.md#discovery_incomplete');
     expect(bounded.stderr).toContain('FIX:');
+    const boundedJson = runCli(['plan', '--json', '--discovery-pages', '1', repo], {
+      ghRunner: fake.ghRunner,
+      gitRunner: fake.gitRunner,
+    });
+    expect(boundedJson.exitCode).toBe(2);
+    expect(JSON.parse(boundedJson.stdout)).toMatchObject({
+      code: 'discovery_incomplete', checkedCount: 2, maxPages: 1, sideEffects: 'none',
+      anchor: 'docs/plan-backends.md#discovery_incomplete',
+    });
+    expect(boundedJson.stderr.trimEnd().split('\n').at(-1)).toContain('FIX:');
 
     const raised = runCli(['plan', '--discovery-pages', '5', repo], {
       ghRunner: fake.ghRunner,
@@ -3529,6 +3548,11 @@ describe('Track 118A-1a: mirror-mode planner, discovery, backend, and redaction'
       title: 'Cross-repo deferred item',
       body: 'Filed in another repo.\n\n<!-- roadmap-dedup:example-org/example-repo:998877665544 -->',
     });
+    const mapped = fake.createIssue({
+      number: 300,
+      title: 'Previously filed item',
+      body: '<!-- roadmap-dedup:example-org/example-repo:889977665544 -->',
+    });
 
     const repo = setupRepo({
       name: 'filed-pointers',
@@ -3540,8 +3564,8 @@ describe('Track 118A-1a: mirror-mode planner, discovery, backend, and redaction'
         '',
         '## Future',
         '',
-        '- **Filed backlog item** — **ID:** wi-111111 — https://github.com/example-org/example-repo/issues/301',
-        '- **Evidence link item** — **ID:** wi-222222 — see https://github.com/example-org/example-repo/issues/302',
+        '- **Filed backlog item** — **ID:** wi-111111 — relates to https://github.com/example-org/example-repo/issues/300, filed at <https://github.com/example-org/example-repo/issues/301>',
+        '- **Evidence link item** — **ID:** wi-222222 — see https://github.com/example-org/example-repo/issues/302, https://github.com/example-org/example-repo/issues/2147483648 and ``https://github.com/example-org/example-repo/issues/55``',
         '- **Cross-repo item** — **ID:** wi-333333 — https://github.com/example-org/other-repo/issues/44',
         '',
       ].join('\n'),
@@ -3550,7 +3574,7 @@ describe('Track 118A-1a: mirror-mode planner, discovery, backend, and redaction'
         repo: 'example-org/example-repo',
         projectNumber: 1,
         trustedLogins: ['example-maintainer'],
-        items: {},
+        items: { 'wi-eeeeee': { issueNumber: mapped.number, issueNodeId: mapped.id, kind: 'future' } },
       },
     });
 
@@ -3562,6 +3586,126 @@ describe('Track 118A-1a: mirror-mode planner, discovery, backend, and redaction'
     expect(res.stdout).toContain('CREATE wi-222222');
     expect(res.stdout).toContain('FILED_ELSEWHERE (wi-333333) https://github.com/example-org/other-repo/issues/44');
     expect(res.stdout).not.toContain('CREATE wi-333333');
+    const queries = fake.requests.filter((req) => req.opName === 'RoadmapGhVerifyPointers').map((req) => req.query).join('\n');
+    expect(queries).not.toContain('number: 2147483648');
+    expect(queries).not.toContain('number: 55');
+  });
+
+  test('review: plan binds the exact map it parsed before the GitHub read', () => {
+    const fake = createFakeGitHub();
+    const repo = setupRepo({
+      name: 'bound-map',
+      backend: 'mirror',
+      roadmap: '# Roadmap\n\n## Future\n\n- **Follow-up** — **ID:** wi-aaaaaa\n',
+      map: { schema: ID_MAP_SCHEMA, localOnly: ['wi-aaaaaa'], items: {} },
+    });
+    const mapPath = join(repo, '.gstack/roadmap-gh-map.json');
+    const original = readFileSync(mapPath);
+    const ghRunner: GhRunner = (args, options) => {
+      writeFileSync(mapPath, JSON.stringify({ schema: ID_MAP_SCHEMA, items: {} }));
+      return fake.ghRunner(args, options);
+    };
+    const result = runCli(['plan', '--json', repo], { ghRunner, gitRunner: fake.gitRunner });
+    expect(result.exitCode, result.stderr).toBe(0);
+    const plan: PlanDiff = JSON.parse(result.stdout);
+    expect(plan.localOnly).toEqual(['wi-aaaaaa']);
+    expect(plan.inputs).toContainEqual({
+      path: '.gstack/roadmap-gh-map.json',
+      blobId: computeGitBlobId(original),
+    });
+  });
+
+  test('review: duplicate claims clear when the extra closes, and ambiguous claims never create', () => {
+    const fake = createFakeGitHub();
+    const marker = formatWorkItemMarker('wi-aaaaaa');
+    const first = fake.createIssue({ title: 'Follow-up', body: marker });
+    const extra = fake.createIssue({ title: 'Duplicate', body: marker });
+    const repo = setupRepo({
+      name: 'duplicate-recovery',
+      backend: 'mirror',
+      roadmap: '# Roadmap\n\n## Future\n\n- **Follow-up** — **ID:** wi-aaaaaa\n',
+    });
+    const plan = (): PlanDiff => {
+      const result = runCli(['plan', '--json', repo], { ghRunner: fake.ghRunner, gitRunner: fake.gitRunner });
+      expect(result.exitCode, result.stderr).toBe(0);
+      return JSON.parse(result.stdout);
+    };
+
+    const duplicate = plan();
+    expect(duplicate.blockers.map((blocker) => blocker.code)).toContain('duplicate_marker');
+    fake.editIssue(extra.number, { state: 'CLOSED' });
+    const resolved = plan();
+    expect(resolved.blockers).toEqual([]);
+    expect(resolved.adopts.map((adopt) => adopt.issueNumber)).toEqual([first.number]);
+    expect(resolved.planId).not.toBe(duplicate.planId);
+
+    fake.editIssue(first.number, { body: `${marker}\n\n${marker}` });
+    const ambiguous = plan();
+    expect(ambiguous.adopts).toEqual([]);
+    expect(ambiguous.operations.issuesCreate).toEqual([]);
+    expect(ambiguous.manual.map((entry) => entry.kind)).toContain('marker_duplicate');
+  });
+
+  test('review: adopted issues must still be readable with complete dependencies', () => {
+    const fake = createFakeGitHub();
+    fake.createIssue({
+      title: 'Follow-up',
+      body: formatWorkItemMarker('wi-aaaaaa'),
+      blockedBy: Array.from({ length: 51 }, (_, idx) => idx + 1),
+    });
+    const repo = setupRepo({
+      name: 'adoption-incomplete',
+      backend: 'mirror',
+      roadmap: '# Roadmap\n\n## Future\n\n- **Follow-up** — **ID:** wi-aaaaaa\n',
+    });
+    const result = runCli(['plan', repo], { ghRunner: fake.ghRunner, gitRunner: fake.gitRunner });
+    expect(result.exitCode, result.stdout).toBe(2);
+    expect(result.stderr).toContain('incomplete_project_read');
+    expect(result.stdout).toBe('');
+  });
+
+  test('review: an unavailable incidental repository leaves the plan usable', () => {
+    const fake = createFakeGitHub();
+    const repo = setupRepo({
+      name: 'incidental-pointer',
+      backend: 'mirror',
+      roadmap: '# Roadmap\n\n## Future\n\n- **Follow-up** — **ID:** wi-aaaaaa — see <https://github.com/example-org/unavailable/issues/2>\n',
+    });
+    const ghRunner: GhRunner = (args, options) => {
+      if (args.some((arg) => arg.startsWith('query=query RoadmapGhVerifyPointers'))) {
+        return {
+          ok: false, exitCode: 1, stderr: '',
+          stdout: JSON.stringify({ data: { repository: null }, errors: [{ type: 'NOT_FOUND', path: ['repository'] }] }),
+        };
+      }
+      return fake.ghRunner(args, options);
+    };
+    const result = runCli(['plan', repo], { ghRunner, gitRunner: fake.gitRunner });
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stdout).toContain('CREATE wi-aaaaaa');
+  });
+
+  test('review: reject mismatched pointer repositories and stop discovery on a stalled cursor', () => {
+    const pointer = verifyFiledPointers(() => ({
+      ok: true, exitCode: 0, stderr: '',
+      stdout: JSON.stringify({ data: { repository: {
+        issue_0: { id: 'issue-node', number: 42, repository: { nameWithOwner: 'example-org/other-repo' } },
+      } } }),
+    }), [{ owner: 'example-org', name: 'example-repo', number: 42 }]);
+    expect(pointer).toEqual({ ok: true, issues: new Map() });
+
+    let requests = 0;
+    const discovery = discoverTrustedIssues(() => {
+      requests++;
+      return {
+        ok: true, exitCode: 0, stderr: '',
+        stdout: JSON.stringify({ data: { repository: { issues: {
+          nodes: [], pageInfo: { hasNextPage: true, endCursor: 'same-cursor' },
+        } } } }),
+      };
+    }, { owner: 'example-org', name: 'example-repo', trustedLogins: ['example-maintainer'] });
+    expect(discovery).toMatchObject({ ok: false, code: 'invalid_graphql_response' });
+    expect(requests).toBe(2);
   });
 
   test('Group option changes are MANUAL (replacing GROUP_OPTIONS), defer Group value while keeping Seq, then propose only Group once option exists', () => {
@@ -3688,6 +3832,7 @@ describe('Track 118A-1a: mirror-mode planner, discovery, backend, and redaction'
     expect(res.stdout).toContain('--trusted-login untrusted-viewer');
     expect(res.stdout).toContain('BLOCKER title_too_long:');
     expect(res.stdout).toContain('anchor=docs/plan-backends.md#title_too_long');
+    expect(res.stdout).toMatch(/FIX: Shorten the title for wi-[a-f0-9]+ in ROADMAP\.md to at most 256 characters\./);
     expect(res.stdout).toContain('side_effects=none');
     expect(res.stdout).toContain('FIX:');
 
@@ -3723,6 +3868,15 @@ describe('Track 118A-1a: mirror-mode planner, discovery, backend, and redaction'
       expect(r1.detail).toContain('op=CanaryRead');
       expect(r1.detail).toContain('type=FORBIDDEN');
       expect(r1.detail).toContain('request_id=REQ-EXAMPLE-0001');
+    }
+    const repo = setupRepo({ name: 'redaction-cli', backend: 'mirror', roadmap: '# Roadmap\n' });
+    const fake = createFakeGitHub();
+    for (const flags of [[], ['--json']]) {
+      const result = runCli(['plan', ...flags, repo], { ghRunner: failRunner, gitRunner: fake.gitRunner });
+      expect(result.exitCode).toBe(2);
+      expect(result.stdout).toBe('');
+      expect(result.stderr).not.toContain('CANARY_SECRET');
+      expect(result.stderr).toContain('type=FORBIDDEN');
     }
 
     // 2. Exit 0 with GraphQL errors + canary in `data`
@@ -3763,6 +3917,16 @@ describe('Track 118A-1a: mirror-mode planner, discovery, backend, and redaction'
     expect(msg).not.toContain(fakeToken);
     expect(msg).not.toContain('second line hidden');
     expect(msg).toContain('<redacted>');
+    const basicValue = Buffer.from('example:fixture').toString('base64');
+    const bearerValue = ['sample', '+', '/value='].join('');
+    const envelope = formatRedactedGraphQLError({
+      operationName: 'ErrorFields', exitCode: 1,
+      envelope: { errors: [{ type: `Basic ${basicValue}`, path: [`Bearer ${bearerValue}`] }] },
+    });
+    expect(envelope).toContain('type=Basic <redacted>');
+    expect(envelope).toContain('path=Bearer <redacted>');
+    expect(envelope).not.toContain(basicValue);
+    expect(envelope).not.toContain(bearerValue);
   });
 
   test('scrubbed discovery and filed-pointer fixtures work directly with discoverTrustedIssues and verifyFiledPointers', () => {

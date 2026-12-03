@@ -7,7 +7,6 @@
  *   2 — usage, config, auth, or GitHub API refusal (`ERROR <code>:` + `FIX:` on stderr)
  */
 
-import { readFileSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import {
   DEFAULT_ID_MAP_REL,
@@ -19,7 +18,6 @@ import {
   resolveDefaultStagingRawPath,
   resolveRepoRoot,
   resolveStagingDir,
-  type PlanBackend,
   type SyncIdMap,
 } from './config.ts';
 import { DOCTOR_SCHEMA, formatDoctorText, runDoctor } from './doctor.ts';
@@ -40,7 +38,6 @@ import {
 } from './gh.ts';
 import {
   assertSafeStagingPath,
-  computeGitBlobId,
   computePlanDiff,
   extractRoadmapDedupMarkers,
   extractWorkItemMarker,
@@ -473,7 +470,7 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
         repoRef: RepoRef;
         idMap: SyncIdMap;
         idMapPath: string;
-        idMapExists: boolean;
+        idMapBlobId: string | null;
         trustedLoginsSource: '--trusted-login' | 'id-map' | 'viewer-default';
       }
     | { ok: false; code: string; detail: string; fix: string };
@@ -608,7 +605,7 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
       repoRef,
       idMap: idMapRes.map,
       idMapPath: idMapRes.path,
-      idMapExists: idMapRes.exists,
+      idMapBlobId: idMapRes.blobId,
       trustedLoginsSource,
     };
   };
@@ -765,15 +762,12 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
   };
 
   const inputs: PlanInputBlob[] = [...(filesPlanRes.plan.inputs ?? [])];
-  if (snapRes.idMapExists) {
-    try {
-      const mapBuf = readFileSync(snapRes.idMapPath);
-      inputs.push({ path: toRelInputPath(snapRes.idMapPath), blobId: computeGitBlobId(mapBuf) });
-    } catch {
-      // Map was already read above; ignore if unreadable here.
-    }
+  if (snapRes.idMapBlobId !== null) {
+    inputs.push({ path: toRelInputPath(snapRes.idMapPath), blobId: snapRes.idMapBlobId });
   }
-  inputs.sort((a, b) => a.path.localeCompare(b.path));
+  if (backendRes.path !== null && backendRes.blobId !== null) {
+    inputs.push({ path: toRelInputPath(backendRes.path), blobId: backendRes.blobId });
+  }
 
   const blockerContext: PlanBlockerContext = {
     repo: snapRes.snapshot.repo,
@@ -788,19 +782,28 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
   const adopts: PlanAdopt[] = [];
   const ignoredMarkers: PlanIgnoredMarker[] = [];
   const filedElsewhere: PlanFiledElsewhere[] = [];
-  const duplicateMarkers: Array<{ workItemId: string; issueNumbers: number[] }> = [];
+  const duplicateMarkers: Array<{ workItemId: string; issueNumbers: number[]; canCloseExtra: boolean }> = [];
+  const ambiguousMarkers: Array<{
+    workItemId: string;
+    issueNumber: number;
+    marker: ReturnType<typeof extractWorkItemMarker>;
+    mappedTo?: string;
+  }> = [];
   let discoveryCounts: { checked: number; pagesFetched: number } | undefined;
 
   if (backendRes.backend === 'mirror') {
+    const mirrorRepoSlug = snapRes.remoteState.canonicalRepoSlug ?? snapRes.repoRef.slug;
+    const [mirrorOwner, mirrorName] = mirrorRepoSlug.split('/') as [string, string];
     const trustedSet = new Set(snapRes.snapshot.trustedLogins.map((l) => l.toLowerCase()));
-    const mappedIssueNumbers = new Set(Object.values(snapRes.idMap.items).map((i) => i.issueNumber));
+    const mappedByIssue = new Map(Object.entries(snapRes.idMap.items).map(([id, item]) => [item.issueNumber, id]));
     const mappedWorkItemIds = new Set(Object.keys(snapRes.idMap.items));
     const localOnlySet = new Set(snapRes.idMap.localOnly ?? []);
     const filesItemById = new Map(filesPlanRes.plan.items.map((i) => [i.workItemId, i]));
 
     const discRes = discoverTrustedIssues(ghRunner, {
-      owner: snapRes.repoRef.owner,
-      name: snapRes.repoRef.name,
+      owner: mirrorOwner,
+      name: mirrorName,
+      repoNodeId: snapRes.remoteState.repoNodeId,
       trustedLogins: snapRes.snapshot.trustedLogins,
       maxPages: args.discoveryPages,
     });
@@ -838,6 +841,7 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
       number: number;
       body: string;
       authorLogin: string | null;
+      state: string;
     };
     const seenCandidateNumbers = new Set<number>();
     const allCandidates: MarkerCandidate[] = [];
@@ -852,74 +856,57 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
       }
     }
 
-    // Track trusted issues carrying a single valid marker per workItemId.
-    const trustedByWorkItem = new Map<string, MarkerCandidate[]>();
-    const seenIgnoredKeys = new Set<string>();
-
-    for (const cand of allCandidates) {
-      const marker = extractWorkItemMarker(cand.body);
-      const isTrusted = cand.authorLogin !== null && trustedSet.has(cand.authorLogin.toLowerCase());
-
-      if (!isTrusted) {
-        if (marker.id !== null && !mappedIssueNumbers.has(cand.number) && filesItemById.has(marker.id)) {
-          const igKey = `${cand.number}:${marker.id}`;
-          if (!seenIgnoredKeys.has(igKey)) {
-            seenIgnoredKeys.add(igKey);
-            ignoredMarkers.push({
-              workItemId: marker.id,
-              issueNumber: cand.number,
-              authorLogin: cand.authorLogin ?? 'unknown',
-            });
+    const trustedByWorkItem = new Map<string, Array<{
+      issue: MarkerCandidate;
+      marker: ReturnType<typeof extractWorkItemMarker>;
+    }>>();
+    for (const issue of allCandidates) {
+      const marker = extractWorkItemMarker(issue.body);
+      const isTrusted = issue.authorLogin !== null && trustedSet.has(issue.authorLogin.toLowerCase());
+      for (const id of marker.validIds) {
+        if (!filesItemById.has(id) || localOnlySet.has(id)) continue;
+        if (!isTrusted) {
+          if (!mappedByIssue.has(issue.number)) {
+            ignoredMarkers.push({ workItemId: id, issueNumber: issue.number, authorLogin: issue.authorLogin ?? 'unknown' });
           }
+          continue;
         }
-        continue;
+        const claims = trustedByWorkItem.get(id);
+        const claim = { issue, marker };
+        if (claims) claims.push(claim);
+        else trustedByWorkItem.set(id, [claim]);
       }
-
-      if (marker.id === null || marker.duplicate || marker.malformed.length > 0) {
-        continue;
-      }
-      if (localOnlySet.has(marker.id)) {
-        continue;
-      }
-      // If this issue is already mapped to a DIFFERENT work item, do not adopt it.
-      if (mappedIssueNumbers.has(cand.number) && snapRes.idMap.items[marker.id]?.issueNumber !== cand.number) {
-        continue;
-      }
-
-      let list = trustedByWorkItem.get(marker.id);
-      if (!list) {
-        list = [];
-        trustedByWorkItem.set(marker.id, list);
-      }
-      list.push(cand);
     }
 
-    const adoptedWorkItemIds = new Set<string>();
     const adoptedIssueNumbers = new Set<number>();
-    const duplicateMarkerWorkItemIds = new Set<string>();
-
-    for (const [workItemId, list] of [...trustedByWorkItem.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-      if (list.length > 1) {
-        duplicateMarkerWorkItemIds.add(workItemId);
-        duplicateMarkers.push({
-          workItemId,
-          issueNumbers: list.map((c) => c.number).sort((a, b) => a - b),
-        });
+    for (const [workItemId, list] of trustedByWorkItem) {
+      const mappedNumber = snapRes.idMap.items[workItemId]?.issueNumber;
+      // Preserve an existing mapping. Otherwise prefer open claims, falling back
+      // to closed claims only when no open issue can be adopted.
+      const active = list.filter(({ issue }) => issue.state === 'OPEN' || issue.number === mappedNumber);
+      const claims = active.length > 0 || mappedNumber !== undefined ? active : list;
+      const issueNumbers = [...new Set([
+        ...(mappedNumber !== undefined ? [mappedNumber] : []),
+        ...claims.map(({ issue }) => issue.number),
+      ])].sort((a, b) => a - b);
+      if (issueNumbers.length > 1) {
+        duplicateMarkers.push({ workItemId, issueNumbers, canCloseExtra: active.length > 0 });
         continue;
       }
-      const only = list[0]!;
-      if (mappedWorkItemIds.has(workItemId) || mappedIssueNumbers.has(only.number)) {
+      const [claim] = claims;
+      if (!claim || mappedNumber !== undefined) continue;
+      const { issue, marker } = claim;
+      const mappedTo = mappedByIssue.get(issue.number);
+      if (mappedTo !== undefined || marker.id !== workItemId || marker.duplicate || marker.malformed.length > 0) {
+        ambiguousMarkers.push({ workItemId, issueNumber: issue.number, marker, mappedTo });
         continue;
       }
-      const filesItem = filesItemById.get(workItemId);
-      if (!filesItem) continue;
-      adoptedWorkItemIds.add(workItemId);
-      adoptedIssueNumbers.add(only.number);
+      adoptedIssueNumbers.add(issue.number);
       adopts.push({
         workItemId,
-        issueNumber: only.number,
-        issueNodeId: only.id,
-        kind: filesItem.kind ?? 'track',
+        issueNumber: issue.number,
+        issueNodeId: issue.id,
+        kind: filesItemById.get(workItemId)!.kind ?? 'track',
         source: 'marker',
       });
     }
@@ -934,8 +921,7 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
         item.issueUrls.length > 0 &&
         !mappedWorkItemIds.has(item.workItemId) &&
         !localOnlySet.has(item.workItemId) &&
-        !adoptedWorkItemIds.has(item.workItemId) &&
-        !duplicateMarkerWorkItemIds.has(item.workItemId),
+        !trustedByWorkItem.has(item.workItemId),
     );
     for (const item of pointerFutureItems) {
       for (const u of item.issueUrls ?? []) {
@@ -943,14 +929,14 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
       }
     }
 
-    if (pointerTargets.length > 0) {
-      const verifiedRes = verifyFiledPointers(ghRunner, pointerTargets);
+    const sourceRepo = pointerTargets.length > 0 ? detectRepoFromGit(args.repoRoot, gitRunner) : null;
+    const sourceRepoSlug = sourceRepo?.ok ? sourceRepo.repo.slug.toLowerCase() : null;
+    if (sourceRepoSlug !== null) {
+      const verifiedRes = verifyFiledPointers(ghRunner, pointerTargets, { mirrorRepoSlug });
       if (!verifiedRes.ok) {
         return { exitCode: 2, stdout: '', stderr: formatError(verifiedRes.code, verifiedRes.detail, verifiedRes.fix) };
       }
-      const gitDetected = detectRepoFromGit(args.repoRoot, gitRunner);
-      const sourceRepoSlugLower = (gitDetected.ok ? gitDetected.repo.slug : snapRes.repoRef.slug).toLowerCase();
-      const mirrorRepoSlugLower = snapRes.repoRef.slug.toLowerCase();
+      const mirrorRepoSlugLower = mirrorRepoSlug.toLowerCase();
 
       for (const item of pointerFutureItems) {
         for (const u of item.issueUrls ?? []) {
@@ -960,22 +946,23 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
           const isTrusted = verified.authorLogin !== null && trustedSet.has(verified.authorLogin.toLowerCase());
           if (!isTrusted) continue;
           const hasMatchingDedup = extractRoadmapDedupMarkers(verified.body).some(
-            (m) => m.repoSlug.toLowerCase() === sourceRepoSlugLower,
+            (m) => m.repoSlug.toLowerCase() === sourceRepoSlug,
           );
           if (!hasMatchingDedup) continue;
 
           if (verified.repoSlug.toLowerCase() === mirrorRepoSlugLower) {
-            if (!mappedIssueNumbers.has(verified.number) && !adoptedIssueNumbers.has(verified.number)) {
-              adoptedWorkItemIds.add(item.workItemId);
-              adoptedIssueNumbers.add(verified.number);
-              adopts.push({
-                workItemId: item.workItemId,
-                issueNumber: verified.number,
-                issueNodeId: verified.id,
-                kind: 'future',
-                source: 'filed_pointer',
-              });
-            }
+            if (mappedByIssue.has(verified.number) || adoptedIssueNumbers.has(verified.number)) continue;
+            const marker = extractWorkItemMarker(verified.body);
+            if (marker.duplicate || marker.malformed.length > 0 ||
+                marker.validIds.some((id) => id !== item.workItemId)) continue;
+            adoptedIssueNumbers.add(verified.number);
+            adopts.push({
+              workItemId: item.workItemId,
+              issueNumber: verified.number,
+              issueNodeId: verified.id,
+              kind: 'future',
+              source: 'filed_pointer',
+            });
           } else {
             filedElsewhere.push({
               workItemId: item.workItemId,
@@ -1000,16 +987,24 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
       let mergedIssues = snapRes.remoteState.issues;
       if (missingAdoptedNumbers.length > 0) {
         const adoptedLiveRes = fetchMappedIssuesByNumber(ghRunner, {
-          owner: snapRes.repoRef.owner,
-          name: snapRes.repoRef.name,
+          owner: mirrorOwner,
+          name: mirrorName,
           issueNumbers: missingAdoptedNumbers,
-          canonicalRepoSlug: snapRes.repoRef.slug,
+          canonicalRepoId: snapRes.remoteState.repoNodeId,
+          canonicalRepoSlug: mirrorRepoSlug,
         });
         if (!adoptedLiveRes.ok) {
           return {
             exitCode: 2,
             stdout: '',
             stderr: formatError(adoptedLiveRes.code, adoptedLiveRes.detail, adoptedLiveRes.fix),
+          };
+        }
+        if (adoptedLiveRes.truncatedBlockedBy) {
+          return {
+            exitCode: 2, stdout: '',
+            stderr: formatError('incomplete_project_read', 'An adopted issue has more than 50 blockedBy dependencies.',
+              'Reduce the issue dependency count so the complete list fits, then rerun plan.'),
           };
         }
         const byNum = new Map(snapRes.remoteState.issues.map((i) => [i.number, i]));
@@ -1040,11 +1035,28 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
       if (!refiltered.ok) {
         return { exitCode: 2, stdout: '', stderr: formatError(refiltered.code, refiltered.detail, refiltered.fix) };
       }
+      const admittedIds = new Set(refiltered.snapshot.members.map((member) => member.workItemId));
+      const liveByNumber = new Map(mergedIssues.map((issue) => [issue.number, issue]));
+      for (const adopt of adopts) {
+        const live = liveByNumber.get(adopt.issueNumber);
+        const marker = live && extractWorkItemMarker(live.body);
+        const carriesClaim = live && marker && !marker.duplicate && marker.malformed.length === 0 &&
+          (adopt.source === 'marker'
+            ? marker.id === adopt.workItemId
+            : marker.validIds.every((id) => id === adopt.workItemId) &&
+              extractRoadmapDedupMarkers(live.body).some((m) => m.repoSlug.toLowerCase() === sourceRepoSlug));
+        if (!admittedIds.has(adopt.workItemId) || !carriesClaim) {
+          return {
+            exitCode: 2, stdout: '',
+            stderr: formatError('incomplete_project_read', 'Could not confirm adoption of #' + adopt.issueNumber + ' for ' + adopt.workItemId + ' on re-read.',
+              'Check the issue repository, author and markers, then rerun plan.'),
+          };
+        }
+      }
       effectiveSnapshot = refiltered.snapshot;
     }
   }
 
-  adopts.sort((a, b) => a.workItemId.localeCompare(b.workItemId));
 
   const diff = computePlanDiff(filesPlanRes.plan, effectiveSnapshot, {
     backend: backendRes.backend,
@@ -1053,6 +1065,7 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
     ignoredMarkers,
     filedElsewhere,
     duplicateMarkers,
+    ambiguousMarkers,
     inputs,
     discovery: discoveryCounts,
     context: blockerContext,

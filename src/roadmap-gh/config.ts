@@ -6,6 +6,7 @@
  * reads credential or token files.
  */
 
+import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
@@ -21,6 +22,11 @@ export const DEFAULT_PLAN_BACKEND: PlanBackend = 'files';
 export const ID_MAP_SCHEMA = 'roadmap-gh-map/v1' as const;
 export const DEFAULT_ID_MAP_REL = '.gstack/roadmap-gh-map.json';
 export const MAX_GRAPHQL_INT32 = 2_147_483_647;
+
+export function computeGitBlobId(content: Buffer | string): string {
+  const bytes = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
+  return createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+}
 
 const REPO_SLUG_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 const GITHUB_LOGIN_RE = /^[A-Za-z0-9][A-Za-z0-9_[\]-]*$/;
@@ -46,7 +52,7 @@ export type PlanBackendResult =
   | { ok: false; code: 'invalid_config'; detail: string; fix: string };
 
 export type RepoPlanBackendResult =
-  | { ok: true; backend: PlanBackend; explicit: boolean; line: number | null; path: string | null }
+  | { ok: true; backend: PlanBackend; explicit: boolean; line: number | null; path: string | null; blobId: string | null }
   | { ok: false; code: 'invalid_config'; detail: string; fix: string; path: string | null };
 
 export type IdMapItem = {
@@ -66,7 +72,7 @@ export type SyncIdMap = {
 };
 
 export type ReadIdMapResult =
-  | { ok: true; exists: boolean; path: string; map: SyncIdMap }
+  | { ok: true; exists: boolean; path: string; map: SyncIdMap; blobId: string | null }
   | { ok: false; code: 'invalid_map'; path: string; detail: string; fix: string };
 
 export type ResolveStagingDirOptions = {
@@ -484,11 +490,15 @@ export function readPlanBackend(claudeMdContent: string): PlanBackendResult {
 export function planBackendForRepo(repoRoot: string): RepoPlanBackendResult {
   const docPath = findDoc(repoRoot, 'CLAUDE.md');
   if (docPath === null) {
-    return { ok: true, backend: DEFAULT_PLAN_BACKEND, explicit: false, line: null, path: null };
+    return { ok: true, backend: DEFAULT_PLAN_BACKEND, explicit: false, line: null, path: null, blobId: null };
   }
 
   try {
-    return { ...readPlanBackend(readFileSync(docPath, 'utf8')), path: docPath };
+    const bytes = readFileSync(docPath);
+    const result = readPlanBackend(bytes.toString('utf8'));
+    return result.ok
+      ? { ...result, path: docPath, blobId: computeGitBlobId(bytes) }
+      : { ...result, path: docPath };
   } catch (error) {
     return {
       ok: false, code: 'invalid_config', path: docPath,
@@ -534,7 +544,7 @@ export function readIdMap(
   } catch (error) {
     const errCode = (error as NodeJS.ErrnoException | null)?.code;
     if (errCode === 'ENOENT' && !isExplicit) {
-      return { ok: true, exists: false, path: resolvedPath, map: { schema: ID_MAP_SCHEMA, items: {} } };
+      return { ok: true, exists: false, path: resolvedPath, map: { schema: ID_MAP_SCHEMA, items: {} }, blobId: null };
     } else if (errCode === 'ENOENT') {
       return failMap(`Explicit ID map path "${resolvedPath}" does not exist.`, `Pass an existing JSON file with --map <path>, or omit --map to use the default ${DEFAULT_ID_MAP_REL}.`);
     } else {
@@ -557,14 +567,14 @@ export function readIdMap(
     }
   }
 
-  let rawText: string;
-  try { rawText = readFileSync(resolvedPath, 'utf8'); } catch (error) {
+  let bytes: Buffer;
+  try { bytes = readFileSync(resolvedPath); } catch (error) {
     return failMap(`Unable to read ID map at ${resolvedPath}: ${errMsg(error)}`, FIX_READ);
   }
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(rawText);
+    parsed = JSON.parse(bytes.toString('utf8'));
   } catch (error) {
     return failMap(`Malformed JSON in ${resolvedPath}: ${errMsg(error)}`, `Fix JSON syntax in ${resolvedPath} so it matches schema "${ID_MAP_SCHEMA}".`);
   }
@@ -649,7 +659,7 @@ export function readIdMap(
     map.items[workItemId] = item;
   }
 
-  return { ok: true, exists: true, path: resolvedPath, map };
+  return { ok: true, exists: true, path: resolvedPath, map, blobId: computeGitBlobId(bytes) };
 }
 
 const MAX_SYMLINK_HOPS = 40;
