@@ -115,6 +115,7 @@ export type RemotePlanState = {
   truncatedProjects?: boolean;
   truncatedFields?: boolean;
   truncatedBlockedBy?: boolean;
+  incompleteProjectIssueNumbers?: number[];
 };
 
 export type DiscoveredIssue = {
@@ -1322,6 +1323,7 @@ export function fetchRemotePlanState(
   let truncatedPagination = false;
   let truncatedFieldValues = false;
   let truncatedBlockedBy = false;
+  const incompleteProjectIssueNumbers = new Set<number>();
   const includeItems = params.includeItems !== false;
   const canonicalRepoSlugLower = canonicalRepoSlug.toLowerCase();
   const mappedSet = new Set(params.mappedIssueNumbers ?? []);
@@ -1399,11 +1401,15 @@ export function fetchRemotePlanState(
           }
         }
 
+        const incompleteFields = itemNode.fieldValues?.pageInfo?.hasNextPage === true && (groupOptionId === null || seq === null);
+        const incompleteBlockers = issueRaw.blockedBy?.pageInfo?.hasNextPage === true;
+        if (incompleteFields || incompleteBlockers) incompleteProjectIssueNumbers.add(issueRaw.number);
+
         const isRelevantItem = mappedSet.has(issueRaw.number);
-        if (isRelevantItem && itemNode.fieldValues?.pageInfo?.hasNextPage === true && (groupOptionId === null || seq === null)) {
+        if (isRelevantItem && incompleteFields) {
           truncatedFieldValues = true;
         }
-        if (isRelevantItem && issueRaw.blockedBy?.pageInfo?.hasNextPage === true) {
+        if (isRelevantItem && incompleteBlockers) {
           truncatedBlockedBy = true;
         }
 
@@ -1477,6 +1483,7 @@ export function fetchRemotePlanState(
       truncatedProjects,
       truncatedFields,
       truncatedBlockedBy,
+      incompleteProjectIssueNumbers: [...incompleteProjectIssueNumbers],
     },
   };
 }

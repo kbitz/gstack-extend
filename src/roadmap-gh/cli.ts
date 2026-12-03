@@ -939,6 +939,7 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
       const mirrorRepoSlugLower = mirrorRepoSlug.toLowerCase();
 
       for (const item of pointerFutureItems) {
+        let unresolvedClaim: (typeof ambiguousMarkers)[number] | undefined;
         for (const u of item.issueUrls ?? []) {
           const key = `${u.slug.toLowerCase()}#${u.number}`;
           const verified = verifiedRes.issues.get(key);
@@ -954,7 +955,10 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
             if (mappedByIssue.has(verified.number) || adoptedIssueNumbers.has(verified.number)) continue;
             const marker = extractWorkItemMarker(verified.body);
             if (marker.duplicate || marker.malformed.length > 0 ||
-                marker.validIds.some((id) => id !== item.workItemId)) continue;
+                marker.validIds.some((id) => id !== item.workItemId)) {
+              unresolvedClaim ??= { workItemId: item.workItemId, issueNumber: verified.number, marker };
+              continue;
+            }
             adoptedIssueNumbers.add(verified.number);
             adopts.push({
               workItemId: item.workItemId,
@@ -971,14 +975,26 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
               issueNumber: verified.number,
             });
           }
+          unresolvedClaim = undefined;
           break;
         }
+        if (unresolvedClaim) ambiguousMarkers.push(unresolvedClaim);
       }
     }
 
     // Fetch live state (with blockedBy) for any adopted issues not already in remoteState.issues,
     // and re-filter snapshot members so the adopted issues' other operations compute against live state.
     if (adopts.length > 0) {
+      const incompleteIssues = new Set(snapRes.remoteState.incompleteProjectIssueNumbers);
+      const incompleteAdopt = adopts.find((adopt) => incompleteIssues.has(adopt.issueNumber));
+      if (incompleteAdopt) {
+        return {
+          exitCode: 2, stdout: '',
+          stderr: formatError('incomplete_project_read',
+            `Project data for adopted issue #${incompleteAdopt.issueNumber} has incomplete fields or dependencies.`,
+            'Reduce Project field values or issue dependencies so the complete data fits, then rerun plan.'),
+        };
+      }
       const existingIssueNumbers = new Set(snapRes.remoteState.issues.map((i) => i.number));
       const missingAdoptedNumbers = adopts
         .map((a) => a.issueNumber)

@@ -3615,6 +3615,24 @@ describe('Track 118A-1a: mirror-mode planner, discovery, backend, and redaction'
     });
   });
 
+  test('review: repository identity is bound even when the proposed creates are identical', () => {
+    const repo = setupRepo({
+      name: 'bound-repository',
+      backend: 'mirror',
+      roadmap: '# Roadmap\n\n## Future\n\n- **Follow-up** — **ID:** wi-aaaaaa\n',
+    });
+    const plan = (repoId: string): PlanDiff => {
+      const fake = createFakeGitHub({ repoId });
+      const result = runCli(['plan', '--json', repo], { ghRunner: fake.ghRunner, gitRunner: fake.gitRunner });
+      expect(result.exitCode, result.stderr).toBe(0);
+      return JSON.parse(result.stdout);
+    };
+    const before = plan('R_example_first');
+    const after = plan('R_example_second');
+    expect(after.operations).toEqual(before.operations);
+    expect(after.planId).not.toBe(before.planId);
+  });
+
   test('review: duplicate claims clear when the extra closes, and ambiguous claims never create', () => {
     const fake = createFakeGitHub();
     const marker = formatWorkItemMarker('wi-aaaaaa');
@@ -3646,12 +3664,13 @@ describe('Track 118A-1a: mirror-mode planner, discovery, backend, and redaction'
     expect(ambiguous.manual.map((entry) => entry.kind)).toContain('marker_duplicate');
   });
 
-  test('review: adopted issues must still be readable with complete dependencies', () => {
+  test.each([false, true])('review: adopted issues need complete dependencies (inProject=%s)', (inProject) => {
     const fake = createFakeGitHub();
     fake.createIssue({
       title: 'Follow-up',
       body: formatWorkItemMarker('wi-aaaaaa'),
       blockedBy: Array.from({ length: 51 }, (_, idx) => idx + 1),
+      inProject,
     });
     const repo = setupRepo({
       name: 'adoption-incomplete',
@@ -3662,6 +3681,25 @@ describe('Track 118A-1a: mirror-mode planner, discovery, backend, and redaction'
     expect(result.exitCode, result.stdout).toBe(2);
     expect(result.stderr).toContain('incomplete_project_read');
     expect(result.stdout).toBe('');
+  });
+
+  test('review: an unresolved marker conflict on a verified pointer suppresses creation', () => {
+    const fake = createFakeGitHub();
+    const issue = fake.createIssue({
+      title: 'Previously filed',
+      body: '<!-- roadmap-dedup:example-org/example-repo:aabbccddeeff -->\n' + formatWorkItemMarker('wi-ffffff'),
+    });
+    const repo = setupRepo({
+      name: 'filed-conflict',
+      backend: 'mirror',
+      roadmap: '# Roadmap\n\n## Future\n\n- **Previously filed** — **ID:** wi-aaaaaa — ' + issue.url + '\n',
+    });
+    const result = runCli(['plan', '--json', repo], { ghRunner: fake.ghRunner, gitRunner: fake.gitRunner });
+    expect(result.exitCode, result.stderr).toBe(0);
+    const plan: PlanDiff = JSON.parse(result.stdout);
+    expect(plan.adopts).toEqual([]);
+    expect(plan.operations.issuesCreate).toEqual([]);
+    expect(plan.blockers.map((blocker) => blocker.code)).toContain('marker_conflict');
   });
 
   test('review: an unavailable incidental repository leaves the plan usable', () => {

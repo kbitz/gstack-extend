@@ -183,6 +183,7 @@ export type ExcludedSummary = {
 export type RemotePlanSnapshot = {
   schema: typeof SNAPSHOT_SCHEMA;
   repo: string;
+  repoNodeId?: string | null;
   repoVisibility?: string | null;
   project: {
     id: string;
@@ -394,6 +395,7 @@ export function filterPlanMembers(
   const withoutFingerprint: Omit<RemotePlanSnapshot, 'fingerprint'> = {
     schema: SNAPSHOT_SCHEMA,
     repo: remote.repo.slug,
+    repoNodeId: remote.repoNodeId ?? null,
     repoVisibility: remote.repoVisibility ?? null,
     project: remote.selectedProject
       ? {
