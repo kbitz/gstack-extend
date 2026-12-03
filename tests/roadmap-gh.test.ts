@@ -5210,6 +5210,18 @@ describe('Track 118A-1d: write readiness for mirror mode (read-only)', () => {
     const nested = join(repo, 'nested');
     mkdirSync(nested);
     expect(checkMapIgnored(nested, join(nested, 'map.json'), defaultGitRunner, env).status).toBe('error');
+
+    rmSync(nestedIgnore);
+    mkdirSync(join(repo, 'config'));
+    const globalIgnore = join(repo, 'config', '.gitignore');
+    const gitRunner: GitRunner = (args, cwd, gitEnv, input) =>
+      defaultGitRunner(['-c', 'core.excludesFile=config/.gitignore', ...args], cwd, gitEnv, input);
+    const globalTracking = () => runDoctor({ repoRoot: repo, env, ghRunner, gitRunner })
+      .checks.find((check) => check.name === 'map-tracking');
+    writeFileSync(globalIgnore, '*.json\n');
+    expect(globalTracking()?.fix).toContain('Add !/.gstack/roadmap-gh-map.json after that rule in config/.gitignore.');
+    writeFileSync(globalIgnore, '*.json\n!/.gstack/roadmap-gh-map.json\n');
+    expect(globalTracking()?.status).toBe('ok');
   });
 
   // --- T4: VISIBILITY, SOURCE and PACING in mirror-mode plan ---
@@ -5388,6 +5400,13 @@ describe('Track 118A-1d: write readiness for mirror mode (read-only)', () => {
 
     symlinkSync('backend-link.md', join(repo, 'indirect-link.md'));
     expect(readPlanSource(repo, ['indirect-link.md'], defaultGitRunner, env))
+      .toEqual({ head: null, planFiles: 'unknown' });
+
+    const nested = join(repo, 'nested');
+    mkdirSync(nested);
+    runGit(nested, ['init'], env);
+    writeFileSync(join(nested, 'map.json'), '{}\n');
+    expect(readPlanSource(repo, ['nested/map.json'], defaultGitRunner, env))
       .toEqual({ head: null, planFiles: 'unknown' });
   });
 

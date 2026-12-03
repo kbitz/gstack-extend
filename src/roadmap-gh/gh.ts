@@ -7,8 +7,8 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { readlinkSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, resolve } from 'node:path';
+import { lstatSync, readlinkSync, realpathSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { shellQuote } from '../audit/lib/shell-quote.ts';
 import { isValidRepoSlug, MAX_GRAPHQL_INT32, repoRelativePath } from './config.ts';
 
@@ -629,6 +629,20 @@ export type PlanSource = {
 const UNKNOWN_PLAN_SOURCE: PlanSource = { head: null, planFiles: 'unknown' };
 const GIT_OID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
+function hasNestedGitBoundary(root: string, path: string): boolean {
+  for (let directory = dirname(path); directory !== root; directory = dirname(directory)) {
+    if (dirname(directory) === directory) return true;
+    try {
+      lstatSync(join(directory, '.git'));
+      return true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Read the repository HEAD commit and clean/dirty state of repo-relative `INPUT`
  * paths using strictly read-only git commands (`rev-parse --show-toplevel HEAD`
@@ -682,10 +696,14 @@ export function readPlanSource(
       const target = realpathSync(absolute);
       const resolved = repoRelativePath(canonicalRoot, target);
       if (resolved === null) return UNKNOWN_PLAN_SOURCE;
+      if (hasNestedGitBoundary(canonicalRoot, target)) return UNKNOWN_PLAN_SOURCE;
       if (resolved !== rel) {
         // Status can check a direct link and its target, but not omitted intermediate links.
         const parent = dirname(absolute);
-        if (realpathSync(parent) !== parent || resolve(parent, readlinkSync(absolute)) !== target) {
+        const link = readlinkSync(absolute);
+        const parts = link.split(sep === '/' ? '/' : /[\\/]/);
+        if (parts.includes('..') || realpathSync(parent) !== parent || resolve(parent, link) !== target
+          || hasNestedGitBoundary(canonicalRoot, absolute)) {
           return UNKNOWN_PLAN_SOURCE;
         }
         relPaths.push(resolved);

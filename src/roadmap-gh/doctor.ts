@@ -444,9 +444,11 @@ export function runDoctor(options: RunDoctorOptions): DoctorReport {
     } else {
       const ignoreRes = checkMapIgnored(options.repoRoot, idMapRes.path, gitRunner, env);
       if (ignoreRes.status === 'ignored') {
-        const ruleDir = !isAbsolute(ignoreRes.source) && basename(ignoreRes.source) === '.gitignore'
-          ? dirname(ignoreRes.source)
-          : '.';
+        const sourceDir = dirname(ignoreRes.source).split(sep).join('/');
+        const perDirectoryRule = !isAbsolute(ignoreRes.source)
+          && basename(ignoreRes.source) === '.gitignore'
+          && repoRelMap?.startsWith(`${sourceDir}/`);
+        const ruleDir = perDirectoryRule ? sourceDir : '.';
         const rulePath = repoRelMap === null ? null : relative(ruleDir, repoRelMap).split(sep).join('/');
         const source = boundedDiagnostic(ignoreRes.source);
         const parentDir = dirname(rulePath ?? DEFAULT_ID_MAP_REL);
