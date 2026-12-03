@@ -1,13 +1,31 @@
 /**
- * config.ts — per-project plan-backend setting, sync ID map validation, and
- * external staging directory resolution for `bin/roadmap-gh`.
+ * config.ts — per-project plan-backend setting, sync ID map validation and
+ * atomic writer, external staging directory resolution, and apply lock-path
+ * resolution for `bin/roadmap-gh`.
  *
- * Pure configuration and path helpers; never mutates the repository and never
- * reads credential or token files.
+ * Configuration, path, and map-write mechanics helpers; never reads credential
+ * or token files. The map writer is a mechanics helper with no CLI caller yet.
  */
 
-import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fsyncSync,
+  fstatSync,
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import type { Token, Tokens } from 'marked';
@@ -81,6 +99,88 @@ export type SyncIdMap = {
 export type ReadIdMapResult =
   | { ok: true; exists: boolean; path: string; map: SyncIdMap; blobId: string | null; bytes: Buffer | null }
   | { ok: false; code: 'invalid_map'; path: string; detail: string; fix: string };
+
+export type IdMapWriteSession = {
+  repoRoot: string;
+  path: string;
+  explicit: boolean;
+  parentRealPath: string;
+  exists: boolean;
+  bytes: Buffer | null;
+  map: SyncIdMap;
+};
+
+export type PrepareIdMapWriteResult =
+  | { ok: true; session: IdMapWriteSession }
+  | { ok: false; code: 'invalid_map'; path: string; detail: string; fix: string };
+
+export type IdMapWriteUpdate = {
+  items: Readonly<Record<string, IdMapItem>>;
+  trustedLogins: readonly string[];
+  repo: string;
+  projectNumber: number;
+};
+
+export type WriteIdMapOptions = {
+  beforeCommit?: () => void;
+};
+
+export type WriteIdMapResult =
+  | {
+      ok: true;
+      session: IdMapWriteSession;
+      changed: boolean;
+      created: boolean;
+      pinnedTrustedLogins: string[] | null;
+    }
+  | {
+      ok: false;
+      code: 'map_changed' | 'invalid_update';
+      path: string;
+      detail: string;
+      fix: string;
+    };
+
+export type ApplyStateRootSource = 'GSTACK_STATE_ROOT' | 'GSTACK_HOME' | 'HOME';
+
+export type ResolveApplyStateRootResult =
+  | {
+      ok: true;
+      root: string;
+      source: ApplyStateRootSource;
+      skippedRelative: ApplyStateRootSource[];
+    }
+  | {
+      ok: false;
+      code: 'invalid_lock_path';
+      path: null;
+      source: null;
+      skippedRelative: ApplyStateRootSource[];
+      detail: string;
+      fix: string;
+    };
+
+export type ResolveApplyLockPathsResult =
+  | {
+      ok: true;
+      stateRoot: string;
+      source: ApplyStateRootSource;
+      skippedRelative: ApplyStateRootSource[];
+      key: string;
+      dir: string;
+      lock: string;
+      pacing: string;
+      creates: string;
+    }
+  | {
+      ok: false;
+      code: 'invalid_lock_path';
+      path: string | null;
+      source: ApplyStateRootSource | null;
+      skippedRelative: ApplyStateRootSource[];
+      detail: string;
+      fix: string;
+    };
 
 export type ResolveStagingDirOptions = {
   stagingDir?: string;
@@ -525,74 +625,44 @@ export function isValidRepoSlug(value: string): boolean {
 }
 export function isValidGitHubLogin(value: string): boolean { return GITHUB_LOGIN_RE.test(value); }
 
-/**
- * Load and validate the sync ID map (default `.gstack/roadmap-gh-map.json`).
- * Absent default map returns `{ ok: true, exists: false, map: { schema: 'roadmap-gh-map/v1', items: {} } }`.
- * An explicit `mapPath` that does not exist fails closed with `code: 'invalid_map'`.
- * Malformed JSON or schema violations fail closed with `code: 'invalid_map'`.
- */
-export function readIdMap(
-  repoRoot: string,
-  mapPath?: string,
-  options?: { cwd?: string },
-): ReadIdMapResult {
-  const isExplicit = mapPath !== undefined;
-  const resolvedPath = isExplicit
-    ? resolve(options?.cwd ?? repoRoot, mapPath)
-    : join(repoRoot, DEFAULT_ID_MAP_REL);
-  const failMap = (detail: string, fix: string, path = resolvedPath): ReadIdMapResult => ({
-    ok: false, code: 'invalid_map', path, detail, fix,
+type ParseIdMapValueResult =
+  | { ok: true; map: SyncIdMap; ignoredKeys: string[] }
+  | { ok: false; code: 'invalid_map'; path: string; detail: string; fix: string };
+
+const ALLOWED_ID_MAP_TOP_KEYS = new Set([
+  'schema',
+  'repo',
+  'projectNumber',
+  'trustedLogins',
+  'localOnly',
+  'items',
+]);
+
+const ALLOWED_ID_MAP_ITEM_KEYS = new Set([
+  'issueNumber',
+  'issueNodeId',
+  'projectItemId',
+  'kind',
+]);
+
+function parseIdMapValue(parsed: unknown, resolvedPath: string): ParseIdMapValueResult {
+  const fail = (detail: string): ParseIdMapValueResult => ({
+    ok: false,
+    code: 'invalid_map',
+    path: resolvedPath,
+    detail: `${resolvedPath}: ${detail}`,
+    fix: `Ensure ${resolvedPath} conforms to schema "${ID_MAP_SCHEMA}" (see docs/plan-backends.md).`,
   });
-
-  const FIX_READ = 'Verify file permissions or pass a readable JSON file with --map <path>.';
-  let lstat: ReturnType<typeof lstatSync>;
-  try {
-    lstat = lstatSync(resolvedPath);
-  } catch (error) {
-    const errCode = (error as NodeJS.ErrnoException | null)?.code;
-    if (errCode === 'ENOENT' && !isExplicit) {
-      return { ok: true, exists: false, path: resolvedPath, map: { schema: ID_MAP_SCHEMA, items: {} }, blobId: null, bytes: null };
-    } else if (errCode === 'ENOENT') {
-      return failMap(`Explicit ID map path "${resolvedPath}" does not exist.`, `Pass an existing JSON file with --map <path>, or omit --map to use the default ${DEFAULT_ID_MAP_REL}.`);
-    } else {
-      return failMap(`Unable to stat ID map at ${resolvedPath}: ${errMsg(error)}`, FIX_READ);
-    }
-  }
-
-  if (!isExplicit) {
-    // Refuse symlinks (including dangling symlinks) or files resolving outside the repository for repo-discovered default ID maps.
-    if (lstat.isSymbolicLink() || !lstat.isFile()) {
-      return failMap(`Refusing non-regular or symlinked ID map at ${resolvedPath}.`, `Replace ${DEFAULT_ID_MAP_REL} with a regular file inside the repository, or pass an explicit --map <path>.`);
-    }
-    try {
-      const realMapPath = realpathSync(resolvedPath);
-      if (!isInsideOrEqual(realMapPath, canonicalizePath(repoRoot))) {
-        return failMap(`Refusing ID map ${resolvedPath} because it resolves outside the repository (${realMapPath}).`, `Keep ${DEFAULT_ID_MAP_REL} inside the repository without symlinks, or pass an explicit --map <path>.`);
-      }
-    } catch (error) {
-      return failMap(`Unable to resolve ID map at ${resolvedPath}: ${errMsg(error)}`, FIX_READ);
-    }
-  }
-
-  let bytes: Buffer;
-  try { bytes = readFileSync(resolvedPath); } catch (error) {
-    return failMap(`Unable to read ID map at ${resolvedPath}: ${errMsg(error)}`, FIX_READ);
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(bytes.toString('utf8'));
-  } catch (error) {
-    return failMap(`Malformed JSON in ${resolvedPath}: ${errMsg(error)}`, `Fix JSON syntax in ${resolvedPath} so it matches schema "${ID_MAP_SCHEMA}".`);
-  }
-
-  const fail = (detail: string): ReadIdMapResult =>
-    failMap(`${resolvedPath}: ${detail}`, `Ensure ${resolvedPath} conforms to schema "${ID_MAP_SCHEMA}" (see docs/plan-backends.md).`);
   const isPosInt32 = (v: unknown): v is number =>
     typeof v === 'number' && Number.isInteger(v) && v > 0 && v <= MAX_GRAPHQL_INT32;
 
   if (!isPlainObject(parsed)) return fail('root value must be a JSON object');
   if (parsed.schema !== ID_MAP_SCHEMA) return fail(`expected schema "${ID_MAP_SCHEMA}", got ${JSON.stringify(parsed.schema)}`);
+
+  const ignoredKeys: string[] = [];
+  for (const key of Object.keys(parsed)) {
+    if (!ALLOWED_ID_MAP_TOP_KEYS.has(key)) ignoredKeys.push(key);
+  }
 
   const map: SyncIdMap = { schema: ID_MAP_SCHEMA, items: {} };
 
@@ -641,6 +711,10 @@ export function readIdMap(
     if (!isValidWorkItemId(workItemId)) return fail(`invalid work-item ID key "${workItemId}"`);
     if (!isPlainObject(rawEntry)) return fail(`items["${workItemId}"] must be an object`);
 
+    for (const key of Object.keys(rawEntry)) {
+      if (!ALLOWED_ID_MAP_ITEM_KEYS.has(key)) ignoredKeys.push(`items["${workItemId}"].${key}`);
+    }
+
     const issueNumber = rawEntry.issueNumber;
     if (!isPosInt32(issueNumber)) return fail(`items["${workItemId}"].issueNumber must be a positive 32-bit integer`);
 
@@ -666,21 +740,575 @@ export function readIdMap(
     map.items[workItemId] = item;
   }
 
-  return { ok: true, exists: true, path: resolvedPath, map, blobId: computeGitBlobId(bytes), bytes };
+  return { ok: true, map, ignoredKeys };
+}
+
+/**
+ * Load and validate the sync ID map (default `.gstack/roadmap-gh-map.json`).
+ * Absent default map returns `{ ok: true, exists: false, map: { schema: 'roadmap-gh-map/v1', items: {} } }`.
+ * An explicit `mapPath` that does not exist fails closed with `code: 'invalid_map'`.
+ * Malformed JSON or schema violations fail closed with `code: 'invalid_map'`.
+ */
+export function readIdMap(
+  repoRoot: string,
+  mapPath?: string,
+  options?: { cwd?: string },
+): ReadIdMapResult {
+  return readIdMapForUse(repoRoot, mapPath, options);
+}
+
+function readMapFileForWrite(path: string): { bytes: Buffer; mode: number } | null {
+  // Check the opened file too, since the path can change after lstat.
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const st = fstatSync(fd);
+    return st.isFile() ? { bytes: readFileSync(fd), mode: st.mode & 0o777 } : null;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function readIdMapForUse(
+  repoRoot: string,
+  mapPath?: string,
+  options?: { cwd?: string },
+  usage: 'read' | 'write' = 'read',
+): ReadIdMapResult {
+  const isExplicit = mapPath !== undefined;
+  const resolvedPath = isExplicit
+    ? resolve(options?.cwd ?? repoRoot, mapPath)
+    : join(repoRoot, DEFAULT_ID_MAP_REL);
+  const failMap = (detail: string, fix: string, path = resolvedPath): ReadIdMapResult => ({
+    ok: false, code: 'invalid_map', path, detail, fix,
+  });
+
+  const FIX_READ = 'Verify file permissions or pass a readable JSON file with --map <path>.';
+  let lstat: ReturnType<typeof lstatSync>;
+  try {
+    lstat = lstatSync(resolvedPath);
+  } catch (error) {
+    const errCode = (error as NodeJS.ErrnoException | null)?.code;
+    if (errCode === 'ENOENT' && !isExplicit) {
+      return { ok: true, exists: false, path: resolvedPath, map: { schema: ID_MAP_SCHEMA, items: {} }, blobId: null, bytes: null };
+    } else if (errCode === 'ENOENT') {
+      return failMap(`Explicit ID map path "${resolvedPath}" does not exist.`, `Pass an existing JSON file with --map <path>, or omit --map to use the default ${DEFAULT_ID_MAP_REL}.`);
+    } else {
+      return failMap(`Unable to stat ID map at ${resolvedPath}: ${errMsg(error)}`, FIX_READ);
+    }
+  }
+
+  const refuseExplicitFile = () => failMap(
+    `Refusing symlinked or non-regular explicit ID map at "${resolvedPath}".`,
+    'Pass a regular file path to --map <path>.',
+  );
+  if (usage === 'write' && isExplicit && !lstat.isFile()) return refuseExplicitFile();
+
+  if (!isExplicit) {
+    // Refuse symlinks (including dangling symlinks) or files resolving outside the repository for repo-discovered default ID maps.
+    if (lstat.isSymbolicLink() || !lstat.isFile()) {
+      return failMap(`Refusing non-regular or symlinked ID map at ${resolvedPath}.`, `Replace ${DEFAULT_ID_MAP_REL} with a regular file inside the repository, or pass an explicit --map <path>.`);
+    }
+    try {
+      const realMapPath = realpathSync(resolvedPath);
+      if (!isInsideOrEqual(realMapPath, canonicalizePath(repoRoot))) {
+        return failMap(`Refusing ID map ${resolvedPath} because it resolves outside the repository (${realMapPath}).`, `Keep ${DEFAULT_ID_MAP_REL} inside the repository without symlinks, or pass an explicit --map <path>.`);
+      }
+    } catch (error) {
+      return failMap(`Unable to resolve ID map at ${resolvedPath}: ${errMsg(error)}`, FIX_READ);
+    }
+  }
+
+  let bytes: Buffer | null;
+  try { bytes = usage === 'write' ? (readMapFileForWrite(resolvedPath)?.bytes ?? null) : readFileSync(resolvedPath); } catch (error) {
+    return failMap(`Unable to read ID map at ${resolvedPath}: ${errMsg(error)}`, FIX_READ);
+  }
+  if (bytes === null) {
+    if (isExplicit) return refuseExplicitFile();
+    return failMap(`Refusing non-regular ID map at ${resolvedPath}.`, FIX_READ);
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(bytes.toString('utf8'));
+  } catch (error) {
+    return failMap(`Malformed JSON in ${resolvedPath}: ${errMsg(error)}`, `Fix JSON syntax in ${resolvedPath} so it matches schema "${ID_MAP_SCHEMA}".`);
+  }
+
+  const validated = parseIdMapValue(parsed, resolvedPath);
+  if (!validated.ok) return validated;
+
+  return { ok: true, exists: true, path: resolvedPath, map: validated.map, blobId: computeGitBlobId(bytes), bytes };
+}
+
+function copyIdMapItem(entry: IdMapItem): IdMapItem {
+  const item: IdMapItem = { issueNumber: entry.issueNumber };
+  if (entry.issueNodeId !== undefined) item.issueNodeId = entry.issueNodeId;
+  if (entry.projectItemId !== undefined) item.projectItemId = entry.projectItemId;
+  if (entry.kind !== undefined) item.kind = entry.kind;
+  return item;
+}
+
+/**
+ * Serialize a sync ID map to canonical JSON bytes:
+ * - Top-level keys in `SyncIdMap` declaration order (absent fields omitted)
+ * - `localOnly` deduplicated and sorted in code-unit order
+ * - `trustedLogins` preserved as given
+ * - `items` keys sorted in code-unit order, each entry's keys in `IdMapItem` declaration order
+ * - 2-space indentation with a trailing newline.
+ */
+export function serializeIdMap(map: SyncIdMap): string {
+  const sortedItems = Object.fromEntries(Object.keys(map.items).sort().map(
+    (workItemId) => [workItemId, copyIdMapItem(map.items[workItemId]!)],
+  ));
+  const canonical: Record<string, unknown> = { schema: map.schema };
+  if (map.repo !== undefined) canonical.repo = map.repo;
+  if (map.projectNumber !== undefined) canonical.projectNumber = map.projectNumber;
+  if (map.trustedLogins !== undefined) canonical.trustedLogins = [...map.trustedLogins];
+  if (map.localOnly !== undefined) canonical.localOnly = [...new Set(map.localOnly)].sort();
+  canonical.items = sortedItems;
+  return `${JSON.stringify(canonical, null, 2)}\n`;
+}
+
+/**
+ * Validate an existing or absent sync ID map and its parent chain before any
+ * GitHub mutation. Writes nothing to disk.
+ */
+export function prepareIdMapWrite(
+  repoRoot: string,
+  mapPath?: string,
+  options?: { cwd?: string },
+): PrepareIdMapWriteResult {
+  const explicit = mapPath !== undefined;
+  let readRoot = repoRoot;
+  if (!explicit) {
+    try {
+      // The public reader keeps its legacy resolution, so require an unambiguous root.
+      readRoot = canonicalizePath(repoRoot, 'existing');
+      if (readRoot !== realpathSync(resolve(repoRoot))) {
+        throw new Error(`Path resolves differently when symlink and parent segments are followed: "${readRoot}".`);
+      }
+    } catch (error) {
+      return {
+        ok: false,
+        code: 'invalid_map',
+        path: join(repoRoot, DEFAULT_ID_MAP_REL),
+        detail: `Unable to resolve repository root "${repoRoot}": ${errMsg(error)}`,
+        fix: 'Verify repository path symlinks and permissions.',
+      };
+    }
+  }
+  const read = readIdMapForUse(readRoot, mapPath, options, 'write');
+  if (!read.ok) return read;
+
+  const failMap = (detail: string, fix: string): PrepareIdMapWriteResult => ({
+    ok: false,
+    code: 'invalid_map',
+    path: read.path,
+    detail,
+    fix,
+  });
+
+  if (read.exists && read.bytes !== null) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(read.bytes.toString('utf8'));
+    } catch (error) {
+      return failMap(
+        `Malformed JSON in ${read.path}: ${errMsg(error)}`,
+        `Fix JSON syntax in ${read.path} so it matches schema "${ID_MAP_SCHEMA}".`,
+      );
+    }
+    const validated = parseIdMapValue(parsed, read.path);
+    if (!validated.ok) return validated;
+    if (validated.ignoredKeys.length > 0) {
+      return failMap(
+        `${read.path}: unknown key(s) that the writer would drop: ${validated.ignoredKeys.join(', ')}`,
+        `Remove the keys the writer would drop (${validated.ignoredKeys.join(', ')}) from ${read.path}.`,
+      );
+    }
+  }
+
+  let canonicalRepoRoot: string;
+  try {
+    canonicalRepoRoot = canonicalizePath(readRoot, 'existing');
+  } catch (error) {
+    return failMap(
+      `Unable to resolve repository root "${repoRoot}": ${errMsg(error)}`,
+      'Verify repository path symlinks and permissions.',
+    );
+  }
+
+  let parentRealPath: string;
+  if (!explicit) {
+    const expectedParent = join(canonicalRepoRoot, '.gstack');
+    try {
+      const st = lstatSync(expectedParent);
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        return failMap(
+          `Refusing non-directory or symlinked ID map parent "${expectedParent}".`,
+          `Replace .gstack with a real directory inside the repository, or pass an explicit --map <path>.`,
+        );
+      }
+      const realParent = realpathSync(expectedParent);
+      if (realParent !== expectedParent) {
+        return failMap(
+          `Refusing ID map parent "${expectedParent}" because it resolves to "${realParent}".`,
+          `Keep .gstack as a real directory directly under the repository root without symlinks.`,
+        );
+      }
+      parentRealPath = expectedParent;
+    } catch (error) {
+      const errCode = (error as NodeJS.ErrnoException | null)?.code;
+      if (errCode === 'ENOENT' && !read.exists) {
+        parentRealPath = expectedParent;
+      } else {
+        return failMap(
+          `Unable to inspect ID map parent "${expectedParent}": ${errMsg(error)}`,
+          `Ensure .gstack is a real directory inside the repository (or absent before first write).`,
+        );
+      }
+    }
+  } else {
+    try {
+      const st = lstatSync(read.path);
+      if (st.isSymbolicLink() || !st.isFile()) {
+        return failMap(
+          `Refusing symlinked or non-regular explicit ID map at "${read.path}".`,
+          'Pass a regular file path to --map <path> rather than a symlink, because atomic rename would replace the link.',
+        );
+      }
+      parentRealPath = realpathSync(dirname(read.path));
+    } catch (error) {
+      return failMap(
+        `Unable to inspect explicit ID map at "${read.path}": ${errMsg(error)}`,
+        'Verify file permissions or pass a regular JSON file with --map <path>.',
+      );
+    }
+  }
+
+  return {
+    ok: true,
+    session: {
+      repoRoot: canonicalRepoRoot,
+      path: read.path,
+      explicit,
+      parentRealPath,
+      exists: read.exists,
+      bytes: read.bytes,
+      map: read.map,
+    },
+  };
+}
+
+function isRealMapDirectory(path: string): boolean {
+  return lstatSync(path).isDirectory() && realpathSync(path) === path;
+}
+
+function verifyParentForWrite(session: IdMapWriteSession, beforeDefaultMkdir = false): boolean {
+  try {
+    if (!session.explicit) {
+      return isRealMapDirectory(beforeDefaultMkdir ? session.repoRoot : session.parentRealPath);
+    }
+    return isRealMapDirectory(session.parentRealPath)
+      && realpathSync(dirname(session.path)) === session.parentRealPath;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP') return false;
+    throw error;
+  }
+}
+
+function removeMapTempFile(path: string): void {
+  try {
+    unlinkSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw error;
+  }
+}
+
+/**
+ * Atomically write updates to the sync ID map with compare-before-rename,
+ * exclusive first create (`linkSync` + `unlinkSync`), and trust pinning.
+ *
+ * Refusals return `{ ok: false, code: 'map_changed' | 'invalid_update', path, detail, fix }`.
+ * Unexpected filesystem errors throw. Failed writes attempt cleanup in the
+ * verified parent directory. Moving that directory during a write can leave
+ * its temporary file at the new location.
+ * Callers (Track 118A-1b) map thrown errors and `invalid_update` to `internal_error`,
+ * and `map_changed` to `STATUS: partial`.
+ */
+export function writeIdMap(
+  session: IdMapWriteSession,
+  update: IdMapWriteUpdate,
+  options?: WriteIdMapOptions,
+): WriteIdMapResult {
+  const failUpdate = (detail: string, fix: string): WriteIdMapResult => ({
+    ok: false,
+    code: 'invalid_update',
+    path: session.path,
+    detail,
+    fix,
+  });
+  const failChanged = (detail: string): WriteIdMapResult => ({
+    ok: false,
+    code: 'map_changed',
+    path: session.path,
+    detail,
+    fix: `Re-read ${session.path} and retry the operation after reconciling concurrent changes.`,
+  });
+
+  // 1. Build the next map from a copy of session.map.
+  const nextMap: SyncIdMap = {
+    schema: ID_MAP_SCHEMA,
+    items: { ...session.map.items, ...update.items },
+  };
+  if (!session.exists) {
+    nextMap.repo = update.repo;
+    nextMap.projectNumber = update.projectNumber;
+  } else {
+    if (session.map.repo !== undefined) nextMap.repo = session.map.repo;
+    if (session.map.projectNumber !== undefined) nextMap.projectNumber = session.map.projectNumber;
+  }
+
+  let pinnedTrustedLogins: string[] | null = null;
+  if (session.map.trustedLogins === undefined) {
+    const normalized = [...new Set(update.trustedLogins.map((l) => l.trim().toLowerCase()).filter(Boolean))].sort();
+    if (normalized.length === 0) {
+      return failUpdate(
+        'Cannot pin an empty trustedLogins list.',
+        'Provide at least one valid GitHub login in trustedLogins.',
+      );
+    }
+    nextMap.trustedLogins = normalized;
+    pinnedTrustedLogins = normalized;
+  } else {
+    nextMap.trustedLogins = [...session.map.trustedLogins];
+  }
+
+  if (session.map.localOnly !== undefined) {
+    nextMap.localOnly = [...session.map.localOnly];
+  }
+
+  // 2. Serialize and round-trip validate before touching the filesystem.
+  const nextText = serializeIdMap(nextMap);
+  const nextBytes = Buffer.from(nextText, 'utf8');
+  const validated = parseIdMapValue(JSON.parse(nextText), session.path);
+  if (!validated.ok) return failUpdate(validated.detail, validated.fix);
+
+  // 3. Create the default parent directory if needed, then verify the parent chain before writing temp.
+  if (!session.explicit && !session.exists) {
+    if (!verifyParentForWrite(session, true)) {
+      return failChanged(`Repository root "${session.repoRoot}" changed before creating the ID map parent.`);
+    }
+    try {
+      mkdirSync(session.parentRealPath);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP') {
+        return failChanged(`Repository root "${session.repoRoot}" changed while creating the ID map parent.`);
+      }
+      if (code !== 'EEXIST') throw error;
+    }
+  }
+  if (!verifyParentForWrite(session)) {
+    return failChanged(`ID map parent "${session.parentRealPath}" changed or failed realpath verification before write.`);
+  }
+
+  const mapBase = basename(session.path);
+  const targetPath = join(session.parentRealPath, mapBase);
+  let existingMode: number | null = null;
+  if (session.exists) {
+    try {
+      const st = lstatSync(targetPath);
+      if (!st.isFile()) return failChanged(`ID map target "${targetPath}" became a symlink or non-regular file.`);
+      existingMode = st.mode & 0o777;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP') {
+        return failChanged(`ID map "${targetPath}" is no longer reachable at the prepared path.`);
+      }
+      throw error;
+    }
+  }
+  const compareTarget = (): WriteIdMapResult | undefined => {
+    if (!verifyParentForWrite(session)) {
+      return failChanged(`ID map parent "${session.parentRealPath}" changed or failed realpath verification before commit.`);
+    }
+
+    let diskBytes: Buffer | null = null;
+    try {
+      const st = lstatSync(targetPath);
+      if (!st.isFile()) {
+        return failChanged(`ID map target "${targetPath}" became a symlink or non-regular file.`);
+      }
+      if (session.bytes === null) {
+        return failChanged(`ID map "${targetPath}" appeared between read and create.`);
+      }
+      if (existingMode !== null && (st.mode & 0o777) !== existingMode) {
+        return failChanged(`ID map "${targetPath}" permissions changed during the write.`);
+      }
+      const current = readMapFileForWrite(targetPath);
+      if (current === null) return failChanged(`ID map target "${targetPath}" became a non-regular file.`);
+      if (existingMode !== null && current.mode !== existingMode) {
+        return failChanged(`ID map "${targetPath}" permissions changed during the write.`);
+      }
+      diskBytes = current.bytes;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ENOTDIR' || code === 'ELOOP' || code === 'ENXIO' || code === 'EOPNOTSUPP') {
+        return failChanged(`ID map target "${targetPath}" is no longer a regular file at the prepared path.`);
+      }
+      if (code !== 'ENOENT') throw error;
+    }
+
+    if ((diskBytes === null) !== (session.bytes === null)) {
+      return failChanged(
+        session.bytes === null
+          ? `ID map "${targetPath}" appeared between read and create.`
+          : `ID map "${targetPath}" disappeared between read and write.`,
+      );
+    }
+    if (diskBytes !== null && session.bytes !== null && !diskBytes.equals(session.bytes)) {
+      return failChanged(`ID map "${targetPath}" changed on disk since it was last read or written.`);
+    }
+  };
+
+  // An unchanged map only needs the compare checks.
+  if (session.bytes !== null && nextBytes.equals(session.bytes)) {
+    const refusal = compareTarget();
+    if (refusal !== undefined) return refusal;
+    if (!verifyParentForWrite(session)) {
+      return failChanged(`ID map parent "${session.parentRealPath}" changed before completing the write.`);
+    }
+    return {
+      ok: true,
+      session: { ...session, exists: true, bytes: nextBytes, map: validated.map },
+      changed: false,
+      created: false,
+      pinnedTrustedLogins,
+    };
+  }
+
+  // 4. Write the temp file exclusively, fsync, and close.
+  const tempPath = join(
+    session.parentRealPath,
+    `.${mapBase}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`,
+  );
+  let fd: number;
+  try {
+    // Let the umask narrow the existing map's read and write permissions.
+    fd = openSync(tempPath, 'wx', (existingMode ?? 0o666) & 0o666);
+  } catch (error) {
+    if (!verifyParentForWrite(session)) {
+      return failChanged(`ID map parent "${session.parentRealPath}" changed before opening the temporary file.`);
+    }
+    throw error;
+  }
+  let closed = false;
+  let tempPresent = true;
+  let tempIdentity: { dev: number; ino: number } | null = null;
+  try {
+    const opened = fstatSync(fd);
+    tempIdentity = { dev: opened.dev, ino: opened.ino };
+    if ((opened.mode & 0o400) === 0) {
+      throw new Error(`Temporary ID map "${tempPath}" lacks owner read permission. Check the umask.`);
+    }
+    writeFileSync(fd, nextBytes);
+    fsyncSync(fd);
+    closeSync(fd);
+    closed = true;
+
+    // 5. Compare before commit: parent check and bytes check.
+    const refusal = compareTarget();
+    if (refusal !== undefined) return refusal;
+
+    // 6. Test seam after compare and before commit.
+    options?.beforeCommit?.();
+    if (!verifyParentForWrite(session)) {
+      return failChanged(`ID map parent "${session.parentRealPath}" changed before commit.`);
+    }
+
+    // 7. Commit: rename for existing map, exclusive link + unlink for first create.
+    if (session.exists) {
+      renameSync(tempPath, targetPath);
+    } else {
+      try {
+        linkSync(tempPath, targetPath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException | null)?.code === 'EEXIST') {
+          return failChanged(`ID map "${targetPath}" appeared concurrently before exclusive create.`);
+        }
+        throw error;
+      }
+      removeMapTempFile(tempPath);
+    }
+    tempPresent = false;
+
+    // 8. Best-effort directory fsync.
+    try {
+      const dirFd = openSync(session.parentRealPath, 'r');
+      try {
+        fsyncSync(dirFd);
+      } finally {
+        closeSync(dirFd);
+      }
+    } catch {
+      // Ignore platform errors from opening or syncing a directory.
+    }
+
+    // 9. Return the next session.
+    return {
+      ok: true,
+      session: { ...session, exists: true, bytes: nextBytes, map: validated.map },
+      changed: true,
+      created: !session.exists,
+      pinnedTrustedLogins,
+    };
+  } finally {
+    if (!closed) {
+      try { closeSync(fd); } catch { /* ignore */ }
+    }
+    if (tempPresent && tempIdentity !== null) {
+      try {
+        // A moved explicit alias does not prevent cleanup in the original physical directory.
+        if (isRealMapDirectory(session.parentRealPath)) {
+          const current = lstatSync(tempPath);
+          if (current.dev === tempIdentity.dev && current.ino === tempIdentity.ino) {
+            removeMapTempFile(tempPath);
+          }
+        }
+      } catch {
+        // Keep the original refusal or error if the temporary file cannot be removed.
+      }
+    }
+  }
 }
 
 const MAX_SYMLINK_HOPS = 40;
 
-/** Canonicalize a path physically, expanding symlinks left-to-right before `..` even on dangling targets. */
-function canonicalizePath(targetPath: string): string {
-  try {
-    return realpathSync(targetPath);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException | null)?.code;
-    if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
+function requireDirectory(path: string, stat: ReturnType<typeof lstatSync>): void {
+  if (!stat.isDirectory()) {
+    throw Object.assign(new Error(`Path component "${path}" is not a directory.`), { code: 'ENOTDIR' });
   }
+}
 
+/** Canonicalize a path physically, expanding symlinks left-to-right before `..` even on dangling targets. */
+function canonicalizePath(targetPath: string, mode: 'legacy' | 'physical' | 'existing' = 'legacy'): string {
   const splitRe = process.platform === 'win32' ? /[\\/]+/ : /\/+/;
+  const canBeMissing = (error: unknown): boolean => {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    return (mode !== 'existing' && code === 'ENOENT') || (mode === 'legacy' && code === 'ENOTDIR');
+  };
+  // Bun's realpathSync normalizes '..' before resolving symlinks in its input.
+  if (mode === 'legacy' || !targetPath.split(splitRe).includes('..')) {
+    try {
+      const canonical = realpathSync(targetPath);
+      if (mode === 'physical') requireDirectory(canonical, lstatSync(canonical));
+      return canonical;
+    } catch (error) {
+      if (!canBeMissing(error)) throw error;
+    }
+  }
   let cur = isAbsolute(targetPath) ? parse(targetPath).root : realpathSync(process.cwd());
   const tail = isAbsolute(targetPath) ? targetPath.slice(cur.length) : targetPath;
   const queue = tail.split(splitRe);
@@ -689,7 +1317,11 @@ function canonicalizePath(targetPath: string): string {
   while (queue.length > 0) {
     const seg = queue.shift()!;
     if (seg === '' || seg === '.') continue;
-    if (seg === '..') { cur = dirname(cur); continue; }
+    if (seg === '..') {
+      if (mode !== 'legacy') requireDirectory(cur, lstatSync(cur));
+      cur = dirname(cur);
+      continue;
+    }
     const next = join(cur, seg);
     try {
       const st = lstatSync(next);
@@ -708,11 +1340,11 @@ function canonicalizePath(targetPath: string): string {
         }
         continue;
       }
+      if (mode === 'physical') requireDirectory(next, st);
       cur = realpathSync(next);
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException | null)?.code;
-      if (code === 'ENOENT' || code === 'ENOTDIR') { cur = next; continue; }
-      throw error;
+      if (!canBeMissing(error)) throw error;
+      cur = next;
     }
   }
   return cur;
@@ -870,11 +1502,7 @@ export function resolveRepoRoot(start: string): string {
   return start;
 }
 
-function computeDefaultStagingRawPath(
-  containmentRoot: string,
-  opts: Omit<ResolveStagingDirOptions, 'stagingDir'>,
-): { ok: true; rawPath: string } | { ok: false; detail: string; fix: string } {
-  const env = opts.env ?? process.env;
+function resolveAbsoluteHome(env: NodeJS.ProcessEnv = process.env): string {
   const rawHome = env['HOME'] ?? '';
   let home = rawHome.trim() !== '' && isAbsolute(rawHome) ? rawHome : '';
   if (home === '') {
@@ -882,6 +1510,15 @@ function computeDefaultStagingRawPath(
       try { const c = get(); if (c && isAbsolute(c)) { home = c; break; } } catch { /* try next */ }
     }
   }
+  return home;
+}
+
+function computeDefaultStagingRawPath(
+  containmentRoot: string,
+  opts: Omit<ResolveStagingDirOptions, 'stagingDir'>,
+): { ok: true; rawPath: string } | { ok: false; detail: string; fix: string } {
+  const env = opts.env ?? process.env;
+  const home = resolveAbsoluteHome(env);
   if (home === '') return { ok: false, detail: 'Unable to determine an absolute HOME directory.', fix: 'Set an absolute HOME or pass --staging-dir <path>.' };
   const slug = (opts.slug?.trim() || basename(containmentRoot)).replace(/[^A-Za-z0-9._-]+/g, '-');
   if (slug === '' || slug === '.' || slug === '..') {
@@ -969,4 +1606,136 @@ export function resolveStagingDir(
     return failStaging(`Default staging directory "${canonicalDefault}" resolves inside the repository work tree "${containmentRoot}"`, 'Pass --staging-dir <path> pointing to a directory outside the repository work tree.');
   }
   return { ok: true, path: canonicalDefault, explicit: false };
+}
+
+const FIX_APPLY_LOCK_PATH = 'Set GSTACK_STATE_ROOT to an absolute writable directory outside the repository.';
+
+function appendUnresolvedPath(parent: string, child: string): string {
+  return parent.endsWith(sep) ? parent + child : parent + sep + child;
+}
+
+/**
+ * Resolve the raw external state root for `roadmap-gh apply` locks and ledgers.
+ * Use the first non-empty absolute trimmed `GSTACK_STATE_ROOT` or `GSTACK_HOME`.
+ * Otherwise append `.gstack` to the resolved home, preserving its path segments
+ * for physical resolution. Report skipped relative values in `skippedRelative`.
+ */
+export function resolveApplyStateRoot(env: NodeJS.ProcessEnv = process.env): ResolveApplyStateRootResult {
+  const skippedRelative: ApplyStateRootSource[] = [];
+  for (const key of ['GSTACK_STATE_ROOT', 'GSTACK_HOME'] as const) {
+    const raw = env[key]?.trim() ?? '';
+    if (raw === '') continue;
+    if (isAbsolute(raw)) {
+      return { ok: true, root: raw, source: key, skippedRelative };
+    }
+    skippedRelative.push(key);
+  }
+
+  const rawEnvHome = env['HOME'] ?? '';
+  if (rawEnvHome.trim() !== '' && !isAbsolute(rawEnvHome)) {
+    skippedRelative.push('HOME');
+  }
+
+  const home = resolveAbsoluteHome(env);
+  if (home === '') {
+    return {
+      ok: false,
+      code: 'invalid_lock_path',
+      path: null,
+      source: null,
+      skippedRelative,
+      detail: 'Unable to determine an absolute state root or HOME directory.',
+      fix: FIX_APPLY_LOCK_PATH,
+    };
+  }
+
+  return { ok: true, root: appendUnresolvedPath(home, '.gstack'), source: 'HOME', skippedRelative };
+}
+
+/**
+ * Compute the lock key for a GitHub repository node ID: lowercase hex SHA-256 of its UTF-8 bytes.
+ * Throws `TypeError` on an empty or whitespace-only node ID.
+ */
+export function applyLockKey(repoNodeId: string): string {
+  if (typeof repoNodeId !== 'string' || repoNodeId.trim() === '') {
+    throw new TypeError('repoNodeId must be a non-empty string');
+  }
+  return createHash('sha256').update(repoNodeId, 'utf8').digest('hex');
+}
+
+/**
+ * Resolve canonical lock, pacing, and creates ledger paths for `roadmap-gh apply`.
+ * Refuses paths when the resolved locks directory, its roadmap-gh parent, the state
+ * root or the selected HOME lies inside the repository or its enclosing Git
+ * worktree. Creates nothing on disk.
+ */
+export function resolveApplyLockPaths(
+  repoRoot: string,
+  repoNodeId: string,
+  opts?: { env?: NodeJS.ProcessEnv },
+): ResolveApplyLockPathsResult {
+  const key = applyLockKey(repoNodeId);
+  const stateRootRes = resolveApplyStateRoot(opts?.env ?? process.env);
+  if (!stateRootRes.ok) return stateRootRes;
+
+  const failLock = (path: string | null, detail: string): ResolveApplyLockPathsResult => ({
+    ok: false,
+    code: 'invalid_lock_path',
+    path,
+    source: stateRootRes.source,
+    skippedRelative: stateRootRes.skippedRelative,
+    detail,
+    fix: FIX_APPLY_LOCK_PATH,
+  });
+
+  let canonicalRepo: string;
+  try {
+    canonicalRepo = canonicalizePath(repoRoot, 'physical');
+  } catch (error) {
+    const errCode = (error as NodeJS.ErrnoException | null)?.code;
+    const codeNote = errCode ? ` (${errCode})` : '';
+    return failLock(repoRoot, `Unable to resolve repository path "${repoRoot}"${codeNote}: ${errMsg(error)}`);
+  }
+
+  const gitRoot = findContainmentGitWorktreeRoot(canonicalRepo);
+  const containmentRoot = gitRoot !== null && isInsideOrEqual(canonicalRepo, gitRoot) ? gitRoot : canonicalRepo;
+
+  const rawLocksDir = appendUnresolvedPath(stateRootRes.root, join('roadmap-gh', 'locks'));
+  let canonicalLocksDir: string;
+  let stateDirectories: string[];
+  try {
+    const canonicalStateRoot = canonicalizePath(stateRootRes.root, 'physical');
+    const canonicalLockParent = canonicalizePath(join(canonicalStateRoot, 'roadmap-gh'), 'physical');
+    canonicalLocksDir = canonicalizePath(join(canonicalLockParent, 'locks'), 'physical');
+    stateDirectories = [canonicalLocksDir, canonicalLockParent, canonicalStateRoot];
+    if (stateRootRes.source === 'HOME') {
+      stateDirectories.push(canonicalizePath(dirname(stateRootRes.root), 'physical'));
+    }
+  } catch (error) {
+    const errCode = (error as NodeJS.ErrnoException | null)?.code;
+    const codeNote = errCode ? ` (${errCode})` : '';
+    return failLock(rawLocksDir, `Unable to resolve lock directory "${rawLocksDir}"${codeNote}: ${errMsg(error)}`);
+  }
+
+  const insideWorktree = stateDirectories.find(
+    (directory) => isInsideOrEqual(directory, canonicalRepo) || isInsideOrEqual(directory, containmentRoot),
+  );
+  if (insideWorktree !== undefined) {
+    return failLock(
+      canonicalLocksDir,
+      `Refusing lock directory "${canonicalLocksDir}" (from ${stateRootRes.source}) because "${insideWorktree}" resolves inside the repository work tree "${containmentRoot}".`,
+    );
+  }
+
+  return {
+    ok: true,
+    stateRoot: stateRootRes.root,
+    source: stateRootRes.source,
+    skippedRelative: stateRootRes.skippedRelative,
+    key,
+    dir: canonicalLocksDir,
+    lock: join(canonicalLocksDir, `${key}.lock`),
+    pacing: join(canonicalLocksDir, `${key}.pacing.jsonl`),
+    creates: join(canonicalLocksDir, `${key}.creates.jsonl`),
+  };
 }

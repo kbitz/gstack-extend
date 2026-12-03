@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.145.1] - 2026-12-03
+
+### Added
+
+- Roadmap can write an issue ID map and lock its path while writing.
+
+### Fixed
+
+- An explicit map path is kept, an unchanged map is not rewritten, and temporary write files are removed.
+- Invalid lock paths are refused, a refused write stays refused, new files follow the umask, and the lock uses the real path on disk.
+
 ## [0.145.0] - 2026-12-03
 
 ### Fixed
