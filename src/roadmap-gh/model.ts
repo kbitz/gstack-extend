@@ -27,7 +27,58 @@ import {
   type ParsedRoadmap,
 } from '../audit/parsers/roadmap.ts';
 import { collectMarkdownHtmlTokens, computeGitBlobId, isValidRepoSlug, MAX_GRAPHQL_INT32, type PlanBackend, type SyncIdMap } from './config.ts';
-import type { ProjectSingleSelectOption, RemoteIssue, RemotePlanState } from './gh.ts';
+import type { PlanSource, ProjectSingleSelectOption, RemoteIssue, RemotePlanState } from './gh.ts';
+
+export type { PlanSource };
+
+export const MAX_CREATES_PER_DOCUMENT = 5;
+export const MIN_DOCUMENT_SPACING_SECONDS = 1;
+export const MAX_ALIASES_PER_MINUTE = 60;
+export const MAX_ALIASES_PER_HOUR = 450;
+export const MAX_MUTATIONS_PER_DOCUMENT = 20;
+
+export type PlanPacing = {
+  mutations: number;
+  minDocuments: number;
+  minSeconds: number;
+  runs: number;
+};
+
+/**
+ * Compute lower-bound pacing estimates for a mirror-mode plan's execution operations.
+ * Adopts are map-only and count as zero mutations; all figures are lower bounds
+ * assuming no rate-limit waits and no other writes in the last hour.
+ */
+export function computePlanPacing(executionOperations: readonly ExecutionOperation[]): PlanPacing {
+  let mutations = 0;
+  let creates = 0;
+  for (const op of executionOperations) {
+    if (op.kind !== 'adopt') mutations++;
+    if (op.kind === 'create') creates++;
+  }
+  const minDocuments =
+    mutations === 0
+      ? 0
+      : Math.max(
+          Math.ceil(creates / MAX_CREATES_PER_DOCUMENT),
+          Math.ceil(mutations / MAX_MUTATIONS_PER_DOCUMENT),
+        );
+  const minSeconds =
+    mutations === 0
+      ? 0
+      : Math.max(
+          (minDocuments - 1) * MIN_DOCUMENT_SPACING_SECONDS,
+          (Math.ceil(mutations / MAX_ALIASES_PER_MINUTE) - 1) * 60,
+          (Math.ceil(mutations / MAX_ALIASES_PER_HOUR) - 1) * 3600,
+        );
+  const runs =
+    mutations > 0
+      ? Math.ceil(mutations / MAX_ALIASES_PER_HOUR)
+      : executionOperations.length > 0
+        ? 1
+        : 0;
+  return { mutations, minDocuments, minSeconds, runs };
+}
 
 export const SNAPSHOT_SCHEMA = 'roadmap-gh-snapshot/v1' as const;
 export const PLAN_SCHEMA = 'roadmap-gh-plan/v1' as const;
@@ -216,6 +267,41 @@ export function computeSnapshotFingerprint(
   return createHash('sha256').update(canonical, 'utf8').digest('hex');
 }
 
+export type ResolvedTrustedLogins = {
+  logins: string[];
+  source: '--trusted-login' | 'id-map' | 'viewer-default';
+};
+
+/**
+ * Resolve the effective trusted logins allowlist with deterministic precedence
+ * (`--trusted-login`, then ID map `trustedLogins`, then authenticated `viewerLogin`)
+ * and normalization (trim, lowercase, deduplicate, sort).
+ */
+export function resolveTrustedLogins(
+  explicitTrustedLogins: string[] | undefined,
+  idMap: Pick<SyncIdMap, 'trustedLogins'>,
+  viewerLogin: string | null,
+): ResolvedTrustedLogins {
+  const source: ResolvedTrustedLogins['source'] =
+    explicitTrustedLogins && explicitTrustedLogins.length > 0
+      ? '--trusted-login'
+      : idMap.trustedLogins !== undefined
+        ? 'id-map'
+        : 'viewer-default';
+
+  const rawLogins =
+    source === '--trusted-login'
+      ? explicitTrustedLogins!
+      : source === 'id-map'
+        ? idMap.trustedLogins!
+        : viewerLogin
+          ? [viewerLogin]
+          : [];
+
+  const logins = [...new Set(rawLogins.map((l) => l.trim().toLowerCase()).filter(Boolean))].sort();
+  return { logins, source };
+}
+
 /**
  * Filter remote GitHub issues into plan members.
  *
@@ -230,16 +316,7 @@ export function filterPlanMembers(
   idMap: SyncIdMap,
   explicitTrustedLogins?: string[],
 ): FilterMembersResult {
-  const rawLogins =
-    explicitTrustedLogins && explicitTrustedLogins.length > 0
-      ? explicitTrustedLogins
-      : idMap.trustedLogins !== undefined
-        ? idMap.trustedLogins
-        : remote.viewerLogin
-          ? [remote.viewerLogin]
-          : [];
-
-  const normalizedLogins = [...new Set(rawLogins.map((l) => l.trim().toLowerCase()).filter(Boolean))].sort();
+  const { logins: normalizedLogins } = resolveTrustedLogins(explicitTrustedLogins, idMap, remote.viewerLogin);
   if (normalizedLogins.length === 0) {
     return {
       ok: false,
@@ -1523,6 +1600,7 @@ export type PlanFiledElsewhere = {
 export type PlanBlockerCode =
   | 'marker_conflict'
   | 'viewer_not_trusted'
+  | 'missing_write_scope'
   | 'duplicate_marker'
   | 'title_too_long';
 
@@ -1542,6 +1620,7 @@ export type PlanBlocker = {
   sideEffects: 'none';
   anchor: string;
   fix: string;
+  recovery?: 'ask_human';
 };
 
 export type ExecutionOperationKind =
@@ -1615,6 +1694,8 @@ export type PlanDiff = {
     checked: number;
     pagesFetched: number;
   };
+  pacing?: PlanPacing;
+  source?: PlanSource;
   operations: {
     groupFieldOptions: GroupFieldOptionsDiff;
     issuesCreate: Array<{
@@ -1680,6 +1761,7 @@ export type ComputePlanDiffOptions = {
   inputs?: PlanInputBlob[];
   discovery?: { checked: number; pagesFetched: number };
   context?: PlanBlockerContext;
+  writeScope?: { listed: string[]; missing: Array<'project' | 'repo'>; fix: string };
 };
 
 function sha256Hex(text: string): string {
@@ -2332,6 +2414,18 @@ export function computePlanDiff(
       }
     }
 
+    if (options.backend === 'mirror' && options.writeScope && options.writeScope.missing.length > 0) {
+      blockers.push({
+        code: 'missing_write_scope',
+        message: `Token scopes (${options.writeScope.listed.join(', ')}) are missing required write scope(s): ${options.writeScope.missing.join(', ')}`,
+        context: blockerContext,
+        sideEffects: 'none',
+        anchor: 'docs/plan-backends.md#missing_write_scope',
+        fix: options.writeScope.fix,
+        recovery: 'ask_human',
+      });
+    }
+
     for (const dup of duplicateMarkers) {
       const nums = [...dup.issueNumbers].sort((a, b) => a - b);
       const list = nums.map((n) => `#${n}`).join(', ');
@@ -2450,11 +2544,12 @@ export function computePlanDiff(
     blockers,
     executionOperations,
     operations,
-  } satisfies Omit<PlanDiff, 'planId' | 'discovery'>;
+  } satisfies Omit<PlanDiff, 'planId' | 'discovery' | 'pacing' | 'source'>;
 
   return {
     ...boundPlan,
     planId: sha256Hex(canonicalJson(boundPlan)),
     ...(options.discovery ? { discovery: options.discovery } : {}),
+    ...(options.backend === 'mirror' ? { pacing: computePlanPacing(executionOperations) } : {}),
   };
 }

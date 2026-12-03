@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
@@ -34,13 +35,21 @@ import { DOCTOR_SCHEMA, runDoctor } from '../src/roadmap-gh/doctor.ts';
 import {
   assertReadOnlyGraphQL,
   checkGhAuth,
+  checkMapIgnored,
+  defaultGitRunner,
   detectRepoFromGit,
   discoverTrustedIssues,
   extractGraphQLOperationName,
   fetchRemotePlanState,
   formatRedactedGraphQLError,
+  missingWriteScopes,
   parseGitHubRemote,
+  readPathScopeFix,
+  readPlanSource,
+  renderCommand,
   runGraphQLRead,
+  scopeFix,
+  tokenEnvVarName,
   verifyFiledPointers,
   type GhRunner,
   type GitRunner,
@@ -50,11 +59,18 @@ import {
   canonicalJson,
   computeGitBlobId,
   computePlanDiff,
+  computePlanPacing,
   extractWorkItemMarker,
   filterPlanMembers,
   formatWorkItemMarker,
   loadFilesPlan,
+  MAX_ALIASES_PER_HOUR,
+  MAX_ALIASES_PER_MINUTE,
+  MAX_CREATES_PER_DOCUMENT,
+  MAX_MUTATIONS_PER_DOCUMENT,
+  MIN_DOCUMENT_SPACING_SECONDS,
   operationIdentity,
+  resolveTrustedLogins,
   type FilesPlan,
   type PlanDiff,
   PLAN_SCHEMA,
@@ -72,6 +88,8 @@ const ROOT = resolve(import.meta.dir, '..');
 const FIXTURES = join(import.meta.dir, 'fixtures', 'roadmap-gh');
 
 const AUTH_STATUS_TXT = readFileSync(join(FIXTURES, 'auth-status.txt'), 'utf8');
+const AUTH_STATUS_NO_SCOPES_TXT = readFileSync(join(FIXTURES, 'auth-status-no-scopes.txt'), 'utf8');
+const AUTH_STATUS_WRITE_TXT = readFileSync(join(FIXTURES, 'auth-status-write.txt'), 'utf8');
 const PROJECT_PULL = JSON.parse(readFileSync(join(FIXTURES, 'project-pull.json'), 'utf8')) as {
   repoProjects: unknown;
   itemsPage1: unknown;
@@ -2729,6 +2747,7 @@ function createFakeGitHub(opts?: {
   projectNumber?: number;
   groupOptions?: Array<{ id: string; name: string }>;
   discoveryPageSize?: number;
+  authStatus?: string;
 }) {
   const repoSlug = opts?.repoSlug ?? 'example-org/example-repo';
   const repoId = opts?.repoId ?? 'R_kgDOFakeRepo01';
@@ -2909,7 +2928,7 @@ function createFakeGitHub(opts?: {
     }
     if (args[0] === 'auth' && args[1] === 'status') {
       requests.push({ args, opName: null, query: null, vars: {} });
-      return { ok: true, exitCode: 0, stdout: AUTH_STATUS_TXT, stderr: '' };
+      return { ok: true, exitCode: 0, stdout: opts?.authStatus ?? AUTH_STATUS_WRITE_TXT, stderr: '' };
     }
     if (args[0] === 'api' && args[1] === 'graphql') {
       const vars: Record<string, string> = {};
@@ -3255,7 +3274,7 @@ describe('Track 118A-1a: mirror-mode planner, discovery, backend, and redaction'
     const p2 = runJson();
     expect(p1.planId).toMatch(/^[0-9a-f]{64}$/);
     expect(p1.planId).toBe(p2.planId);
-    const { planId, discovery, ...approved } = p1;
+    const { planId, discovery, pacing, source, ...approved } = p1;
     expect(planId).toBe(createHash('sha256').update(canonicalJson(approved)).digest('hex'));
     expect(discovery?.checked).toBeGreaterThan(0);
 
@@ -4238,6 +4257,14 @@ describe('Track 118A-1c: plan pipeline extraction', () => {
         'name=example-repo',
       ],
     },
+    {
+      runner: 'gh',
+      argv: ['auth', 'status', '--hostname', 'github.com'],
+    },
+    {
+      runner: 'git',
+      argv: ['-C', '<REPO_DIR>', 'rev-parse', '--show-toplevel', 'HEAD'],
+    },
   ];
 
   const PRE_MOVE_GOLDEN = {
@@ -4258,8 +4285,11 @@ describe('Track 118A-1c: plan pipeline extraction', () => {
       exitCode: 0,
       stdout:
         'PLAN repo=example-org/example-repo project=#1 operations=5\n' +
+        'VISIBILITY: PRIVATE\n' +
+        'SOURCE: none plan_files=unknown\n' +
         `PLAN_ID: ${PINNED_PLAN_ID}\n` +
         'COUNTS: executable=10 manual=0 deferred=0 creates_track=1 creates_future=0 adopts=1 updates=1 closes=0 reopens=0 project_adds=1 field_updates=1 blocked_by_adds=1 blocked_by_removes=0\n' +
+        'PACING: mutations=9 min_documents=1 min_seconds=0 runs=1\n' +
         'DISCOVERY: checked=3 pages=1\n' +
         'DUE_DATE_POLICY: untouched (Due Date)\n' +
         'EXCLUDED: unmapped=0 untrusted_author=0 missing_from_github=0 node_id_mismatch=0\n' +
@@ -4471,6 +4501,16 @@ describe('Track 118A-1c: plan pipeline extraction', () => {
             checked: 3,
             pagesFetched: 1,
           },
+          pacing: {
+            mutations: 9,
+            minDocuments: 1,
+            minSeconds: 0,
+            runs: 1,
+          },
+          source: {
+            head: null,
+            planFiles: 'unknown',
+          },
         },
         null,
         2,
@@ -4576,5 +4616,841 @@ describe('Track 118A-1c: plan pipeline extraction', () => {
       const ok = spec.startsWith('node:') || allowedLocal.has(spec);
       expect(ok, `Disallowed import specifier in plan-pipeline.ts: ${spec}`).toBe(true);
     }
+  });
+});
+
+describe('Track 118A-1d: write readiness for mirror mode (read-only)', () => {
+  const makeIsolatedGitEnv = (): NodeJS.ProcessEnv => {
+    const fakeHome = freshDir('git-home');
+    return {
+      PATH: process.env.PATH ?? '',
+      HOME: fakeHome,
+      XDG_CONFIG_HOME: join(fakeHome, '.config'),
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_NOSYSTEM: '1',
+    };
+  };
+
+  const runGit = (cwd: string, args: string[], env: NodeJS.ProcessEnv): string => {
+    const res = spawnSync('git', args, { cwd, env, encoding: 'utf8' });
+    if (res.status !== 0) {
+      throw new Error(`git ${args.join(' ')} failed (${res.status}): ${res.stderr}`);
+    }
+    return res.stdout;
+  };
+
+  const makeRepo = (opts: {
+    name: string;
+    backend?: 'files' | 'mirror';
+    roadmap?: string;
+    future?: string;
+    map?: SyncIdMap;
+    realGit?: boolean;
+    env?: NodeJS.ProcessEnv;
+  }) => {
+    const repo = freshDir(opts.name);
+    if (opts.realGit) {
+      const env = opts.env ?? makeIsolatedGitEnv();
+      runGit(repo, ['init'], env);
+      runGit(repo, ['config', 'user.email', `test\x40example.invalid`], env);
+      runGit(repo, ['config', 'user.name', 'Example Test'], env);
+    } else {
+      mkdirSync(join(repo, '.git'), { recursive: true });
+    }
+    mkdirSync(join(repo, 'docs'), { recursive: true });
+    mkdirSync(join(repo, '.gstack'), { recursive: true });
+    const backend = opts.backend ?? 'mirror';
+    writeFileSync(join(repo, 'CLAUDE.md'), `# Project\n<!-- roadmap:plan_backend=${backend} -->\n`);
+    writeFileSync(
+      join(repo, 'docs', 'ROADMAP.md'),
+      opts.roadmap ??
+        '# Roadmap\n\n## Current Plan\n\n### Group 1: Core foundation\n\n##### Track 1A: Core work\n_id: wi-a1b2c3_\n',
+    );
+    if (opts.future !== undefined) {
+      writeFileSync(join(repo, 'docs', 'roadmap-future.md'), opts.future);
+    }
+    if (opts.map) {
+      writeFileSync(join(repo, '.gstack', 'roadmap-gh-map.json'), `${JSON.stringify(opts.map, null, 2)}\n`);
+    }
+    return repo;
+  };
+
+  // --- T1: Scope parsing and person-run read-path FIX lines ---
+
+  test('T1: Token scopes: none parses to scopes: [] and doctor gh-auth returns ok', () => {
+    const runner: GhRunner = (args) => {
+      if (args[0] === '--version') return { ok: true, exitCode: 0, stdout: 'gh version 2.65.0\n', stderr: '' };
+      if (args[0] === 'auth' && args[1] === 'status') {
+        return { ok: true, exitCode: 0, stdout: AUTH_STATUS_NO_SCOPES_TXT, stderr: '' };
+      }
+      return makeFixtureGhRunner()(args);
+    };
+
+    const parsed = checkGhAuth(runner, { env: {} });
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.scopes).toEqual([]);
+      expect(parsed.account).toBe('example-maintainer');
+    }
+
+    const repo = makeRepo({ name: 't1-no-scopes', backend: 'files' });
+    const report = runDoctor({
+      repoRoot: repo,
+      env: {},
+      ghRunner: runner,
+      gitRunner: () => ({ ok: true, exitCode: 0, stdout: 'https://github.com/example-org/example-repo.git\n', stderr: '' }),
+    });
+    const authCheck = report.checks.find((c) => c.name === 'gh-auth');
+    expect(authCheck?.status).toBe('ok');
+  });
+
+  test('T1: four gh.ts FIX lines and doctor gh-auth FIX are person-run, mode-neutral, and respect token env vars', () => {
+    const CANARY = 'CANARY_TOKEN_VALUE_DO_NOT_LEAK_999';
+
+    const getFourGhFixes = (env: NodeJS.ProcessEnv): string[] => {
+      // 1. gh_auth_failed
+      const authFail = checkGhAuth(
+        () => ({ ok: false, exitCode: 1, stdout: '', stderr: 'not logged in' }),
+        { env },
+      );
+      expect(authFail.ok).toBe(false);
+
+      // 2. gh_failed (non-zero gh api exit)
+      const ghFail = runGraphQLRead(
+        () => ({ ok: false, exitCode: 1, stdout: '', stderr: 'HTTP 403 Forbidden' }),
+        'query Q { viewer { login } }',
+        {},
+        { env },
+      );
+      expect(ghFail.ok).toBe(false);
+
+      // 3. graphql_error (GraphQL errors envelope)
+      const gqlErr = runGraphQLRead(
+        () => ({
+          ok: true,
+          exitCode: 0,
+          stdout: JSON.stringify({ errors: [{ type: 'FORBIDDEN', message: 'missing scope' }] }),
+          stderr: '',
+        }),
+        'query Q { viewer { login } }',
+        {},
+        { env },
+      );
+      expect(gqlErr.ok).toBe(false);
+
+      // 4. items node missing (null node in Project items query)
+      let callIdx = 0;
+      const itemsNull = fetchRemotePlanState(
+        () => {
+          callIdx++;
+          if (callIdx === 1) {
+            return { ok: true, exitCode: 0, stdout: JSON.stringify(PROJECT_PULL.repoProjects), stderr: '' };
+          }
+          return { ok: true, exitCode: 0, stdout: JSON.stringify({ data: { node: null } }), stderr: '' };
+        },
+        { owner: 'example-org', name: 'example-repo', mappedIssueNumbers: [], includeItems: true },
+        { env },
+      );
+      expect(itemsNull.ok).toBe(false);
+
+      return [
+        !authFail.ok ? authFail.fix : '',
+        !ghFail.ok ? ghFail.fix : '',
+        !gqlErr.ok ? gqlErr.fix : '',
+        !itemsNull.ok ? itemsNull.fix : '',
+      ];
+    };
+
+    const getDoctorAuthWarn = (env: NodeJS.ProcessEnv) => {
+      const repo = makeRepo({ name: 't1-doc-warn', backend: 'files' });
+      const noProjAuth =
+        'github.com\n  ✓ Logged in to github.com account example-maintainer (keyring)\n  - Active account: true\n  - Token scopes: \'gist\', \'repo\'\n';
+      const runner: GhRunner = (args) => {
+        if (args[0] === '--version') return { ok: true, exitCode: 0, stdout: 'gh version 2.65.0\n', stderr: '' };
+        if (args[0] === 'auth' && args[1] === 'status') return { ok: true, exitCode: 0, stdout: noProjAuth, stderr: '' };
+        return makeFixtureGhRunner()(args);
+      };
+      const report = runDoctor({
+        repoRoot: repo,
+        env,
+        ghRunner: runner,
+        gitRunner: () => ({ ok: true, exitCode: 0, stdout: 'https://github.com/example-org/example-repo.git\n', stderr: '' }),
+      });
+      const check = report.checks.find((c) => c.name === 'gh-auth');
+      expect(check?.status).toBe('warn');
+      return check!;
+    };
+
+    // Under env: {}
+    const emptyFixes = [...getFourGhFixes({}), getDoctorAuthWarn({}).fix ?? ''];
+    for (const fix of emptyFixes) {
+      expect(fix).toContain('a person runs in a terminal:');
+      expect(fix).toContain('-h github.com');
+      expect(fix).toContain('read:project');
+      expect(fix).toContain('project');
+    }
+    expect(getDoctorAuthWarn({}).recovery).toBe('ask_human');
+
+    // Under GH_TOKEN
+    const ghTokFixes = [...getFourGhFixes({ GH_TOKEN: CANARY }), getDoctorAuthWarn({ GH_TOKEN: CANARY }).fix ?? ''];
+    for (const fix of ghTokFixes) {
+      expect(fix).toContain('GH_TOKEN');
+      expect(fix).not.toContain('gh auth refresh');
+      expect(fix).not.toContain(CANARY);
+    }
+
+    // Under GITHUB_TOKEN alone
+    const githubTokFixes = [
+      ...getFourGhFixes({ GITHUB_TOKEN: CANARY }),
+      getDoctorAuthWarn({ GITHUB_TOKEN: CANARY }).fix ?? '',
+    ];
+    for (const fix of githubTokFixes) {
+      expect(fix).toContain('GITHUB_TOKEN');
+      expect(fix).not.toContain('GH_TOKEN');
+      expect(fix).not.toContain('gh auth refresh');
+      expect(fix).not.toContain(CANARY);
+    }
+
+    // With both set, GH_TOKEN wins
+    expect(tokenEnvVarName({ GH_TOKEN: CANARY, GITHUB_TOKEN: 'other' })).toBe('GH_TOKEN');
+    const bothFixes = [
+      ...getFourGhFixes({ GH_TOKEN: CANARY, GITHUB_TOKEN: 'other' }),
+      getDoctorAuthWarn({ GH_TOKEN: CANARY, GITHUB_TOKEN: 'other' }).fix ?? '',
+    ];
+    for (const fix of bothFixes) {
+      expect(fix).toContain('GH_TOKEN');
+      expect(fix).not.toContain(CANARY);
+    }
+  });
+
+  test('T1: renderCommand leaves plain tokens bare and quotes shell metacharacters', () => {
+    expect(renderCommand(['gh', 'auth', 'refresh', '-h', 'github.com', '-s', 'project,repo'])).toBe(
+      'gh auth refresh -h github.com -s project,repo',
+    );
+    expect(renderCommand(['echo', '$(rm -rf /)', '`id`', "a'b"])).toBe(
+      "echo '$(rm -rf /)' '`id`' 'a'\\''b'",
+    );
+    expect(readPathScopeFix({})).toContain('gh auth refresh -h github.com -s read:project');
+  });
+
+  test('T1: every gh auth refresh in docs/plan-backends.md is followed by -h github.com', () => {
+    const doc = readFileSync(join(ROOT, 'docs', 'plan-backends.md'), 'utf8');
+    const matches = [...doc.matchAll(/gh auth refresh([^\n`]*)/g)];
+    expect(matches.length).toBeGreaterThan(0);
+    for (const m of matches) {
+      expect(m[0]).toMatch(/^gh auth refresh -h github\.com\b/);
+    }
+  });
+
+  // --- T2: Write scope in mirror-mode plan and doctor ---
+
+  test('T2: mirror-mode plan reports missing_write_scope blocker with auth-status.txt', () => {
+    const fake = createFakeGitHub({ authStatus: AUTH_STATUS_TXT });
+    const repo = makeRepo({
+      name: 't2-missing-scope',
+      backend: 'mirror',
+      map: { schema: ID_MAP_SCHEMA, repo: 'example-org/example-repo', projectNumber: 1, items: {} },
+    });
+
+    const textRes = runCli(['plan', repo], { env: {}, ghRunner: fake.ghRunner, gitRunner: fake.gitRunner });
+    expect(textRes.exitCode, textRes.stderr).toBe(0);
+    expect(textRes.stdout).toContain('BLOCKER missing_write_scope:');
+    expect(textRes.stdout).toContain('anchor=docs/plan-backends.md#missing_write_scope');
+    expect(textRes.stdout).toContain('FIX: a person runs in a terminal: gh auth refresh -h github.com -s project');
+    expect(textRes.stdout).toContain('STATUS: changes');
+
+    const jsonRes = runCli(['plan', '--json', repo], { env: {}, ghRunner: fake.ghRunner, gitRunner: fake.gitRunner });
+    expect(jsonRes.exitCode, jsonRes.stderr).toBe(0);
+    const diff = JSON.parse(jsonRes.stdout) as PlanDiff;
+    const blocker = diff.blockers.find((b) => b.code === 'missing_write_scope');
+    expect(blocker).toBeDefined();
+    expect(blocker?.recovery).toBe('ask_human');
+    expect(blocker?.sideEffects).toBe('none');
+    expect(blocker?.anchor).toBe('docs/plan-backends.md#missing_write_scope');
+  });
+
+  test('T2: unlisted scopes (none) and failed gh auth status emit no missing_write_scope blocker', () => {
+    const repo = makeRepo({
+      name: 't2-unlisted',
+      backend: 'mirror',
+      map: { schema: ID_MAP_SCHEMA, repo: 'example-org/example-repo', projectNumber: 1, items: {} },
+    });
+
+    const fakeNone = createFakeGitHub({ authStatus: AUTH_STATUS_NO_SCOPES_TXT });
+    const noneRes = runCli(['plan', '--json', repo], { env: {}, ghRunner: fakeNone.ghRunner, gitRunner: fakeNone.gitRunner });
+    expect(noneRes.exitCode, noneRes.stderr).toBe(0);
+    const noneDiff = JSON.parse(noneRes.stdout) as PlanDiff;
+    expect(noneDiff.blockers.some((b) => b.code === 'missing_write_scope')).toBe(false);
+
+    const fakeBase = createFakeGitHub();
+    const failingAuthGh: GhRunner = (args, opts) => {
+      if (args[0] === 'auth' && args[1] === 'status') {
+        return { ok: false, exitCode: 1, stdout: '', stderr: 'auth check failed' };
+      }
+      return fakeBase.ghRunner(args, opts);
+    };
+    const failRes = runCli(['plan', '--json', repo], { env: {}, ghRunner: failingAuthGh, gitRunner: fakeBase.gitRunner });
+    expect(failRes.exitCode, failRes.stderr).toBe(0);
+    const failDiff = JSON.parse(failRes.stdout) as PlanDiff;
+    expect(failDiff.blockers.some((b) => b.code === 'missing_write_scope')).toBe(false);
+  });
+
+  test('T2: project without repo/public_repo reports missing repo; public_repo satisfies it', () => {
+    expect(missingWriteScopes([])).toEqual([]);
+    expect(missingWriteScopes(['project', 'repo'])).toEqual([]);
+    expect(missingWriteScopes(['project', 'public_repo'])).toEqual([]);
+    expect(missingWriteScopes(['read:project', 'repo'])).toEqual(['project']);
+    expect(missingWriteScopes(['project'])).toEqual(['repo']);
+    expect(missingWriteScopes(['gist'])).toEqual(['project', 'repo']);
+
+    const projectOnlyAuth =
+      'github.com\n  ✓ Logged in to github.com account example-maintainer (keyring)\n  - Active account: true\n  - Token scopes: \'project\'\n';
+    const fakeProjOnly = createFakeGitHub({ authStatus: projectOnlyAuth });
+    const repo = makeRepo({
+      name: 't2-project-only',
+      backend: 'mirror',
+      map: { schema: ID_MAP_SCHEMA, repo: 'example-org/example-repo', projectNumber: 1, items: {} },
+    });
+    const res = runCli(['plan', repo], { env: {}, ghRunner: fakeProjOnly.ghRunner, gitRunner: fakeProjOnly.gitRunner });
+    expect(res.exitCode, res.stderr).toBe(0);
+    expect(res.stdout).toContain('BLOCKER missing_write_scope:');
+    expect(res.stdout).toContain('gh auth refresh -h github.com -s repo');
+
+    const publicRepoAuth =
+      'github.com\n  ✓ Logged in to github.com account example-maintainer (keyring)\n  - Active account: true\n  - Token scopes: \'project\', \'public_repo\'\n';
+    const fakePub = createFakeGitHub({ authStatus: publicRepoAuth });
+    const pubRes = runCli(['plan', '--json', repo], { env: {}, ghRunner: fakePub.ghRunner, gitRunner: fakePub.gitRunner });
+    expect(pubRes.exitCode, pubRes.stderr).toBe(0);
+    const pubDiff = JSON.parse(pubRes.stdout) as PlanDiff;
+    expect(pubDiff.blockers.some((b) => b.code === 'missing_write_scope')).toBe(false);
+  });
+
+  test('T2: GH_TOKEN in env makes missing_write_scope FIX name GH_TOKEN and never leaks canary', () => {
+    const CANARY = 'PLAN_CANARY_SECRET_777';
+    const fake = createFakeGitHub({ authStatus: AUTH_STATUS_TXT });
+    const repo = makeRepo({
+      name: 't2-gh-token',
+      backend: 'mirror',
+      map: { schema: ID_MAP_SCHEMA, repo: 'example-org/example-repo', projectNumber: 1, items: {} },
+    });
+
+    const textRes = runCli(['plan', repo], {
+      env: { GH_TOKEN: CANARY },
+      ghRunner: fake.ghRunner,
+      gitRunner: fake.gitRunner,
+    });
+    expect(textRes.exitCode, textRes.stderr).toBe(0);
+    expect(textRes.stdout).toContain('GH_TOKEN');
+    expect(textRes.stdout).not.toContain('gh auth refresh');
+    expect(textRes.stdout).not.toContain(CANARY);
+
+    const jsonRes = runCli(['plan', '--json', repo], {
+      env: { GH_TOKEN: CANARY },
+      ghRunner: fake.ghRunner,
+      gitRunner: fake.gitRunner,
+    });
+    expect(jsonRes.exitCode, jsonRes.stderr).toBe(0);
+    expect(jsonRes.stdout).toContain('GH_TOKEN');
+    expect(jsonRes.stdout).not.toContain('gh auth refresh');
+    expect(jsonRes.stdout).not.toContain(CANARY);
+    expect(scopeFix(['project'], { GH_TOKEN: CANARY })).toContain('GH_TOKEN');
+  });
+
+  test('T2: doctor write-scope returns ok, fail, and warn and agrees with plan blocker', () => {
+    const repo = makeRepo({
+      name: 't2-doctor-write-scope',
+      backend: 'mirror',
+      map: { schema: ID_MAP_SCHEMA, repo: 'example-org/example-repo', projectNumber: 1, items: {} },
+    });
+    const notIgnoredGit: GitRunner = (args) => {
+      if (args.includes('check-ignore')) return { ok: false, exitCode: 1, stdout: '', stderr: '' };
+      return { ok: true, exitCode: 0, stdout: 'https://github.com/example-org/example-repo.git\n', stderr: '' };
+    };
+
+    // ok
+    const fakeOk = createFakeGitHub({ authStatus: AUTH_STATUS_WRITE_TXT });
+    const repOk = runDoctor({ repoRoot: repo, env: {}, ghRunner: fakeOk.ghRunner, gitRunner: notIgnoredGit });
+    expect(repOk.checks.find((c) => c.name === 'write-scope')?.status).toBe('ok');
+
+    // fail (agrees with plan blocker)
+    const fakeFail = createFakeGitHub({ authStatus: AUTH_STATUS_TXT });
+    const repFail = runDoctor({ repoRoot: repo, env: {}, ghRunner: fakeFail.ghRunner, gitRunner: notIgnoredGit });
+    const wsFail = repFail.checks.find((c) => c.name === 'write-scope');
+    expect(wsFail?.status).toBe('fail');
+    expect(wsFail?.recovery).toBe('ask_human');
+    expect(wsFail?.fix).toContain('gh auth refresh -h github.com -s project');
+    const cliDocFail = runCli(['doctor', repo], { env: {}, ghRunner: fakeFail.ghRunner, gitRunner: notIgnoredGit });
+    expect(cliDocFail.exitCode).toBe(1);
+
+    // warn (unlisted)
+    const fakeWarn = createFakeGitHub({ authStatus: AUTH_STATUS_NO_SCOPES_TXT });
+    const repWarn = runDoctor({ repoRoot: repo, env: {}, ghRunner: fakeWarn.ghRunner, gitRunner: notIgnoredGit });
+    const wsWarn = repWarn.checks.find((c) => c.name === 'write-scope');
+    expect(wsWarn?.status).toBe('warn');
+    expect(wsWarn?.fix).toBeUndefined();
+
+    // warn with GH_TOKEN gets token-replacement fix
+    const repWarnTok = runDoctor({
+      repoRoot: repo,
+      env: { GH_TOKEN: 'canary_tok' },
+      ghRunner: fakeWarn.ghRunner,
+      gitRunner: notIgnoredGit,
+    });
+    const wsWarnTok = repWarnTok.checks.find((c) => c.name === 'write-scope');
+    expect(wsWarnTok?.status).toBe('warn');
+    expect(wsWarnTok?.fix).toContain('GH_TOKEN');
+    expect(wsWarnTok?.recovery).toBe('ask_human');
+  });
+
+  test('T2: files-mode plan records no auth status call and shows no blocker', () => {
+    const fake = createFakeGitHub({ authStatus: AUTH_STATUS_TXT });
+    const repo = makeRepo({
+      name: 't2-files-mode',
+      backend: 'files',
+      map: { schema: ID_MAP_SCHEMA, repo: 'example-org/example-repo', projectNumber: 1, items: {} },
+    });
+    const res = runCli(['plan', '--json', repo], { env: {}, ghRunner: fake.ghRunner, gitRunner: fake.gitRunner });
+    expect(res.exitCode, res.stderr).toBe(0);
+    expect(fake.requests.some((r) => r.args[0] === 'auth' && r.args[1] === 'status')).toBe(false);
+    const diff = JSON.parse(res.stdout) as PlanDiff;
+    expect(diff.blockers).toEqual([]);
+  });
+
+  // --- T3: Doctor trusted-viewer and map-tracking checks ---
+
+  test('T3: trusted-viewer ok via map, viewer default, and case difference; fail agrees with plan', () => {
+    const notIgnoredGit: GitRunner = (args) => {
+      if (args.includes('check-ignore')) return { ok: false, exitCode: 1, stdout: '', stderr: '' };
+      return { ok: true, exitCode: 0, stdout: 'https://github.com/example-org/example-repo.git\n', stderr: '' };
+    };
+
+    // 1. ok via map's trustedLogins (with case difference)
+    const fakeCase = createFakeGitHub({ viewerLogin: 'Example-Maintainer' });
+    const repoMap = makeRepo({
+      name: 't3-tv-map',
+      backend: 'mirror',
+      map: {
+        schema: ID_MAP_SCHEMA,
+        repo: 'example-org/example-repo',
+        projectNumber: 1,
+        trustedLogins: ['example-maintainer'],
+        items: {},
+      },
+    });
+    const repMap = runDoctor({ repoRoot: repoMap, env: {}, ghRunner: fakeCase.ghRunner, gitRunner: notIgnoredGit });
+    const tvMap = repMap.checks.find((c) => c.name === 'trusted-viewer');
+    expect(tvMap?.status).toBe('ok');
+    expect(tvMap?.detail).toContain('Example-Maintainer');
+    expect(tvMap?.detail).toContain('id-map');
+
+    // 2. ok via viewer default
+    const fakeDef = createFakeGitHub({ viewerLogin: 'example-maintainer' });
+    const repoDef = makeRepo({
+      name: 't3-tv-default',
+      backend: 'mirror',
+      map: { schema: ID_MAP_SCHEMA, repo: 'example-org/example-repo', projectNumber: 1, items: {} },
+    });
+    const repDef = runDoctor({ repoRoot: repoDef, env: {}, ghRunner: fakeDef.ghRunner, gitRunner: notIgnoredGit });
+    const tvDef = repDef.checks.find((c) => c.name === 'trusted-viewer');
+    expect(tvDef?.status).toBe('ok');
+    expect(tvDef?.detail).toContain('viewer-default');
+
+    // 3. fail with --trusted-login other-login, agreeing with plan's viewer_not_trusted blocker
+    const repFail = runDoctor({
+      repoRoot: repoDef,
+      env: {},
+      trustedLogins: ['other-login'],
+      ghRunner: fakeDef.ghRunner,
+      gitRunner: notIgnoredGit,
+    });
+    const tvFail = repFail.checks.find((c) => c.name === 'trusted-viewer');
+    expect(tvFail?.status).toBe('fail');
+    expect(tvFail?.detail).toContain('example-maintainer');
+    expect(tvFail?.detail).toContain('other-login');
+    expect(tvFail?.fix).toContain('--trusted-login example-maintainer');
+
+    const planRes = runCli(['plan', '--json', '--trusted-login', 'other-login', repoDef], {
+      env: {},
+      ghRunner: fakeDef.ghRunner,
+      gitRunner: fakeDef.gitRunner,
+    });
+    expect(planRes.exitCode, planRes.stderr).toBe(0);
+    const planDiff = JSON.parse(planRes.stdout) as PlanDiff;
+    expect(planDiff.blockers.some((b) => b.code === 'viewer_not_trusted')).toBe(true);
+
+    // 4. resolveTrustedLogins normalization
+    expect(resolveTrustedLogins([' Bob ', 'alice', 'BOB'], { trustedLogins: ['x'] }, 'viewer')).toEqual({
+      logins: ['alice', 'bob'],
+      source: '--trusted-login',
+    });
+
+    // 5. files-mode doctor lists exactly 8 checks
+    const filesRepo = makeRepo({ name: 't3-files-doc', backend: 'files' });
+    const filesRep = runDoctor({ repoRoot: filesRepo, env: {}, ghRunner: fakeDef.ghRunner, gitRunner: notIgnoredGit });
+    expect(filesRep.checks.map((c) => c.name)).toEqual([
+      'backend',
+      'gh-cli',
+      'gh-auth',
+      'id-map',
+      'repo',
+      'project',
+      'project-fields',
+      'trusted-logins',
+    ]);
+  });
+
+  test('T3: map-tracking with real git covers .gstack/, negation, .gstack/*, committed map, and non-git dir', () => {
+    const gitEnv = makeIsolatedGitEnv();
+    const fake = createFakeGitHub();
+    const baseMap: SyncIdMap = {
+      schema: ID_MAP_SCHEMA,
+      repo: 'example-org/example-repo',
+      projectNumber: 1,
+      items: {},
+    };
+
+    // 1. .gstack/ -> warn naming .gitignore:1:.gstack/ and fix has .gstack/* and !/.gstack/roadmap-gh-map.json
+    const r1 = makeRepo({ name: 't3-git-dir-rule', backend: 'mirror', map: baseMap, realGit: true, env: gitEnv });
+    writeFileSync(join(r1, '.gitignore'), '.gstack/\n');
+    const doc1 = runDoctor({ repoRoot: r1, env: gitEnv, ghRunner: fake.ghRunner, gitRunner: defaultGitRunner });
+    const mt1 = doc1.checks.find((c) => c.name === 'map-tracking');
+    expect(mt1?.status).toBe('warn');
+    expect(mt1?.detail).toContain('.gitignore:1:.gstack/');
+    expect(mt1?.fix).toContain('.gstack/*');
+    expect(mt1?.fix).toContain('!/.gstack/roadmap-gh-map.json');
+
+    // 2. .gstack/ followed by negation still gives warn
+    writeFileSync(join(r1, '.gitignore'), '.gstack/\n!/.gstack/roadmap-gh-map.json\n');
+    const doc2 = runDoctor({ repoRoot: r1, env: gitEnv, ghRunner: fake.ghRunner, gitRunner: defaultGitRunner });
+    expect(doc2.checks.find((c) => c.name === 'map-tracking')?.status).toBe('warn');
+
+    // 3. .gstack/* followed by negation gives ok
+    writeFileSync(join(r1, '.gitignore'), '.gstack/*\n!/.gstack/roadmap-gh-map.json\n');
+    const doc3 = runDoctor({ repoRoot: r1, env: gitEnv, ghRunner: fake.ghRunner, gitRunner: defaultGitRunner });
+    expect(doc3.checks.find((c) => c.name === 'map-tracking')?.status).toBe('ok');
+
+    // 4. no ignore rule gives ok
+    rmSync(join(r1, '.gitignore'));
+    const doc4 = runDoctor({ repoRoot: r1, env: gitEnv, ghRunner: fake.ghRunner, gitRunner: defaultGitRunner });
+    expect(doc4.checks.find((c) => c.name === 'map-tracking')?.status).toBe('ok');
+
+    // 5. ignored but force-added and committed map gives ok
+    writeFileSync(join(r1, '.gitignore'), '.gstack/\n');
+    runGit(r1, ['add', '-f', '.gstack/roadmap-gh-map.json'], gitEnv);
+    runGit(r1, ['commit', '-m', 'track map'], gitEnv);
+    const doc5 = runDoctor({ repoRoot: r1, env: gitEnv, ghRunner: fake.ghRunner, gitRunner: defaultGitRunner });
+    expect(doc5.checks.find((c) => c.name === 'map-tracking')?.status).toBe('ok');
+
+    // 6. non-git directory gives warn with no fix
+    const nonGit = freshDir('t3-non-git');
+    mkdirSync(join(nonGit, 'docs'), { recursive: true });
+    mkdirSync(join(nonGit, '.gstack'), { recursive: true });
+    writeFileSync(join(nonGit, 'CLAUDE.md'), '<!-- roadmap:plan_backend=mirror -->\n');
+    writeFileSync(join(nonGit, '.gstack', 'roadmap-gh-map.json'), `${JSON.stringify(baseMap, null, 2)}\n`);
+    const doc6 = runDoctor({ repoRoot: nonGit, env: gitEnv, ghRunner: fake.ghRunner, gitRunner: defaultGitRunner });
+    const mt6 = doc6.checks.find((c) => c.name === 'map-tracking');
+    expect(mt6?.status).toBe('warn');
+    expect(mt6?.fix).toBeUndefined();
+  });
+
+  test('T3: checkMapIgnored parser handles source path with colon and ! negation pattern', () => {
+    const repoRoot = '/tmp/example-repo';
+    const mapPath = '/tmp/example-repo/.gstack/roadmap-gh-map.json';
+
+    const colonRunner: GitRunner = () => ({
+      ok: true,
+      exitCode: 0,
+      stdout: '/tmp/dir:with:colon/.gitignore:12:.gstack/\t.gstack/roadmap-gh-map.json\n',
+      stderr: '',
+    });
+    expect(checkMapIgnored(repoRoot, mapPath, colonRunner, {})).toEqual({
+      status: 'ignored',
+      source: '/tmp/dir:with:colon/.gitignore',
+      line: 12,
+      pattern: '.gstack/',
+      path: '.gstack/roadmap-gh-map.json',
+    });
+
+    const negationRunner: GitRunner = () => ({
+      ok: true,
+      exitCode: 0,
+      stdout: '.gitignore:2:!/.gstack/roadmap-gh-map.json\t.gstack/roadmap-gh-map.json\n',
+      stderr: '',
+    });
+    expect(checkMapIgnored(repoRoot, mapPath, negationRunner, {})).toEqual({
+      status: 'not_ignored',
+    });
+  });
+
+  // --- T4: VISIBILITY, SOURCE and PACING in mirror-mode plan ---
+
+  test('T4: PUBLIC fake prints VISIBILITY: PUBLIC', () => {
+    const fake = createFakeGitHub({ visibility: 'PUBLIC' });
+    const repo = makeRepo({
+      name: 't4-public-vis',
+      backend: 'mirror',
+      map: { schema: ID_MAP_SCHEMA, repo: 'example-org/example-repo', projectNumber: 1, items: {} },
+    });
+    const res = runCli(['plan', repo], { env: {}, ghRunner: fake.ghRunner, gitRunner: fake.gitRunner });
+    expect(res.exitCode, res.stderr).toBe(0);
+    expect(res.stdout).toContain('VISIBILITY: PUBLIC\n');
+  });
+
+  test('T4: SOURCE with real git handles unborn HEAD, clean, dirty, unrelated commit, and leaves repo byte-identical', () => {
+    const gitEnv = makeIsolatedGitEnv();
+    const fake = createFakeGitHub();
+    const repo = makeRepo({
+      name: 't4-real-git-source',
+      backend: 'mirror',
+      realGit: true,
+      env: gitEnv,
+      map: { schema: ID_MAP_SCHEMA, repo: 'example-org/example-repo', projectNumber: 1, items: {} },
+    });
+
+    // 1. unborn HEAD -> SOURCE: none plan_files=unknown
+    const unbornRes = runCli(['plan', repo], { env: gitEnv, ghRunner: fake.ghRunner, gitRunner: defaultGitRunner });
+    expect(unbornRes.exitCode, unbornRes.stderr).toBe(0);
+    expect(unbornRes.stdout).toContain('SOURCE: none plan_files=unknown\n');
+
+    // 2. commit all plan inputs -> SOURCE: <HEAD> plan_files=clean
+    runGit(repo, ['add', 'CLAUDE.md', 'docs/ROADMAP.md', '.gstack/roadmap-gh-map.json'], gitEnv);
+    runGit(repo, ['commit', '-m', 'initial plan'], gitEnv);
+    const head1 = runGit(repo, ['rev-parse', 'HEAD'], gitEnv).trim();
+
+    // Verify repo tree including .git/index is byte-identical before and after plan
+    const beforeSnapshot = treeSnapshot(repo);
+    const cleanText = runCli(['plan', repo], { env: gitEnv, ghRunner: fake.ghRunner, gitRunner: defaultGitRunner });
+    const afterSnapshot = treeSnapshot(repo);
+    expect(afterSnapshot).toEqual(beforeSnapshot);
+    expect(cleanText.exitCode, cleanText.stderr).toBe(0);
+    expect(cleanText.stdout).toContain(`SOURCE: ${head1} plan_files=clean\n`);
+
+    const cleanJson = runCli(['plan', '--json', repo], { env: gitEnv, ghRunner: fake.ghRunner, gitRunner: defaultGitRunner });
+    const cleanDiff = JSON.parse(cleanJson.stdout) as PlanDiff;
+    expect(cleanDiff.source).toEqual({ head: head1, planFiles: 'clean' });
+
+    // 3. unrelated commit changes SOURCE head but NOT planId
+    writeFileSync(join(repo, 'README.md'), '# Unrelated\n');
+    runGit(repo, ['add', 'README.md'], gitEnv);
+    runGit(repo, ['commit', '-m', 'unrelated'], gitEnv);
+    const head2 = runGit(repo, ['rev-parse', 'HEAD'], gitEnv).trim();
+    expect(head2).not.toBe(head1);
+
+    const afterCommitJson = runCli(['plan', '--json', repo], {
+      env: gitEnv,
+      ghRunner: fake.ghRunner,
+      gitRunner: defaultGitRunner,
+    });
+    const afterCommitDiff = JSON.parse(afterCommitJson.stdout) as PlanDiff;
+    expect(afterCommitDiff.source).toEqual({ head: head2, planFiles: 'clean' });
+    expect(afterCommitDiff.planId).toBe(cleanDiff.planId);
+
+    // 4. edited docs/ROADMAP.md gives plan_files=dirty
+    writeFileSync(
+      join(repo, 'docs', 'ROADMAP.md'),
+      '# Roadmap\n\n## Current Plan\n\n### Group 1: Core foundation\n\n##### Track 1A: Core work edited\n_id: wi-a1b2c3_\n',
+    );
+    const dirtyEdit = runCli(['plan', repo], { env: gitEnv, ghRunner: fake.ghRunner, gitRunner: defaultGitRunner });
+    expect(dirtyEdit.exitCode, dirtyEdit.stderr).toBe(0);
+    expect(dirtyEdit.stdout).toContain(`SOURCE: ${head2} plan_files=dirty\n`);
+
+    // 5. untracked map gives plan_files=dirty
+    runGit(repo, ['checkout', '--', 'docs/ROADMAP.md'], gitEnv);
+    runGit(repo, ['rm', '--cached', '.gstack/roadmap-gh-map.json'], gitEnv);
+    runGit(repo, ['commit', '-m', 'untrack map'], gitEnv);
+    const head3 = runGit(repo, ['rev-parse', 'HEAD'], gitEnv).trim();
+    const dirtyUntracked = runCli(['plan', repo], { env: gitEnv, ghRunner: fake.ghRunner, gitRunner: defaultGitRunner });
+    expect(dirtyUntracked.exitCode, dirtyUntracked.stderr).toBe(0);
+    expect(dirtyUntracked.stdout).toContain(`SOURCE: ${head3} plan_files=dirty\n`);
+  });
+
+  test('T4: readPlanSource scripted git failures fall back and plan exits 0', () => {
+    const repo = makeRepo({
+      name: 't4-source-fallbacks',
+      backend: 'mirror',
+      map: { schema: ID_MAP_SCHEMA, repo: 'example-org/example-repo', projectNumber: 1, items: {} },
+    });
+    const canonicalRepo = realpathSync(repo);
+    const validSha = 'a'.repeat(40);
+
+    // rev-parse fails
+    expect(
+      readPlanSource(repo, ['docs/ROADMAP.md'], () => ({ ok: false, exitCode: 128, stdout: '', stderr: 'fatal' }), {}),
+    ).toEqual({ head: null, planFiles: 'unknown' });
+
+    // toplevel differs
+    const otherDir = freshDir('t4-other-top');
+    expect(
+      readPlanSource(
+        repo,
+        ['docs/ROADMAP.md'],
+        () => ({ ok: true, exitCode: 0, stdout: `${otherDir}\n${validSha}\n`, stderr: '' }),
+        {},
+      ),
+    ).toEqual({ head: null, planFiles: 'unknown' });
+
+    // head is not hex
+    expect(
+      readPlanSource(
+        repo,
+        ['docs/ROADMAP.md'],
+        () => ({ ok: true, exitCode: 0, stdout: `${canonicalRepo}\nnot-a-sha\n`, stderr: '' }),
+        {},
+      ),
+    ).toEqual({ head: null, planFiles: 'unknown' });
+
+    // status fails
+    const statusFailRunner: GitRunner = (args) => {
+      if (args.includes('rev-parse')) {
+        return { ok: true, exitCode: 0, stdout: `${canonicalRepo}\n${validSha}\n`, stderr: '' };
+      }
+      return { ok: false, exitCode: 128, stdout: '', stderr: 'status failed' };
+    };
+    expect(readPlanSource(repo, ['docs/ROADMAP.md'], statusFailRunner, {})).toEqual({
+      head: null,
+      planFiles: 'unknown',
+    });
+
+    // end-to-end plan still exits 0 with fallback
+    const fake = createFakeGitHub();
+    const res = runCli(['plan', repo], { env: {}, ghRunner: fake.ghRunner, gitRunner: statusFailRunner });
+    expect(res.exitCode, res.stderr).toBe(0);
+    expect(res.stdout).toContain('SOURCE: none plan_files=unknown\n');
+  });
+
+  test('T4: computePlanPacing unit tests and end-to-end 0, 450, 451, adopts-only plans', () => {
+    expect(MAX_CREATES_PER_DOCUMENT).toBe(5);
+    expect(MIN_DOCUMENT_SPACING_SECONDS).toBe(1);
+    expect(MAX_ALIASES_PER_MINUTE).toBe(60);
+    expect(MAX_ALIASES_PER_HOUR).toBe(450);
+    expect(MAX_MUTATIONS_PER_DOCUMENT).toBe(20);
+
+    expect(computePlanPacing([])).toEqual({ mutations: 0, minDocuments: 0, minSeconds: 0, runs: 0 });
+    expect(
+      computePlanPacing([{ id: 'adopt:wi-a1b2c3=#101', kind: 'adopt', workItemId: 'wi-a1b2c3', issueNumber: 101 }]),
+    ).toEqual({ mutations: 0, minDocuments: 0, minSeconds: 0, runs: 1 });
+
+    const makeFutureBullets = (count: number) => {
+      const lines = ['# Future', '', '## Future', ''];
+      for (let i = 1; i <= count; i++) {
+        const hex = i.toString(16).padStart(6, '0');
+        lines.push(`- **Future item ${i}** — **ID:** wi-${hex} — body`);
+      }
+      return `${lines.join('\n')}\n`;
+    };
+
+    const assertHashExcludesUnbound = (diff: PlanDiff) => {
+      const { planId, discovery, source, pacing, ...approved } = diff;
+      expect(planId).toBe(createHash('sha256').update(canonicalJson(approved)).digest('hex'));
+    };
+
+    // 1. Zero operations
+    const fakeZero = createFakeGitHub();
+    fakeZero.createIssue({
+      number: 101,
+      title: 'Track 1A: Core work',
+      body: '<!-- roadmap-gh:id=wi-a1b2c3 -->',
+      inProject: true,
+      groupOptionName: 'Group 1: Core foundation',
+      seq: 1,
+    });
+    const repoZero = makeRepo({
+      name: 't4-pacing-zero',
+      backend: 'mirror',
+      map: {
+        schema: ID_MAP_SCHEMA,
+        repo: 'example-org/example-repo',
+        projectNumber: 1,
+        items: { 'wi-a1b2c3': { issueNumber: 101, kind: 'track' } },
+      },
+    });
+    const zeroText = runCli(['plan', repoZero], { env: {}, ghRunner: fakeZero.ghRunner, gitRunner: fakeZero.gitRunner });
+    expect(zeroText.exitCode, zeroText.stderr).toBe(0);
+    expect(zeroText.stdout).toContain('PACING: mutations=0 min_documents=0 min_seconds=0 runs=0\n');
+    const zeroDiff = JSON.parse(
+      runCli(['plan', '--json', repoZero], { env: {}, ghRunner: fakeZero.ghRunner, gitRunner: fakeZero.gitRunner }).stdout,
+    ) as PlanDiff;
+    expect(zeroDiff.pacing).toEqual({ mutations: 0, minDocuments: 0, minSeconds: 0, runs: 0 });
+    assertHashExcludesUnbound(zeroDiff);
+
+    // 2. Adopts only
+    const fakeAdopt = createFakeGitHub();
+    fakeAdopt.createIssue({
+      number: 101,
+      title: 'Track 1A: Core work',
+      body: '<!-- roadmap-gh:id=wi-a1b2c3 -->',
+      inProject: true,
+      groupOptionName: 'Group 1: Core foundation',
+      seq: 1,
+    });
+    const repoAdopt = makeRepo({
+      name: 't4-pacing-adopt',
+      backend: 'mirror',
+      map: { schema: ID_MAP_SCHEMA, repo: 'example-org/example-repo', projectNumber: 1, items: {} },
+    });
+    const adoptText = runCli(['plan', repoAdopt], { env: {}, ghRunner: fakeAdopt.ghRunner, gitRunner: fakeAdopt.gitRunner });
+    expect(adoptText.exitCode, adoptText.stderr).toBe(0);
+    expect(adoptText.stdout).toContain('PACING: mutations=0 min_documents=0 min_seconds=0 runs=1\n');
+    const adoptDiff = JSON.parse(
+      runCli(['plan', '--json', repoAdopt], { env: {}, ghRunner: fakeAdopt.ghRunner, gitRunner: fakeAdopt.gitRunner }).stdout,
+    ) as PlanDiff;
+    expect(adoptDiff.pacing).toEqual({ mutations: 0, minDocuments: 0, minSeconds: 0, runs: 1 });
+    assertHashExcludesUnbound(adoptDiff);
+
+    // 3. 450 Future creates
+    const fake450 = createFakeGitHub();
+    const repo450 = makeRepo({
+      name: 't4-pacing-450',
+      backend: 'mirror',
+      roadmap: '# Roadmap\n\n## Current Plan\n',
+      future: makeFutureBullets(450),
+      map: { schema: ID_MAP_SCHEMA, repo: 'example-org/example-repo', projectNumber: 1, items: {} },
+    });
+    const text450 = runCli(['plan', repo450], { env: {}, ghRunner: fake450.ghRunner, gitRunner: fake450.gitRunner });
+    expect(text450.exitCode, text450.stderr).toBe(0);
+    expect(text450.stdout).toContain('PACING: mutations=450 min_documents=90 min_seconds=420 runs=1\n');
+    const diff450 = JSON.parse(
+      runCli(['plan', '--json', repo450], { env: {}, ghRunner: fake450.ghRunner, gitRunner: fake450.gitRunner }).stdout,
+    ) as PlanDiff;
+    expect(diff450.pacing).toEqual({ mutations: 450, minDocuments: 90, minSeconds: 420, runs: 1 });
+    assertHashExcludesUnbound(diff450);
+
+    // 4. 451 Future creates
+    const fake451 = createFakeGitHub();
+    const repo451 = makeRepo({
+      name: 't4-pacing-451',
+      backend: 'mirror',
+      roadmap: '# Roadmap\n\n## Current Plan\n',
+      future: makeFutureBullets(451),
+      map: { schema: ID_MAP_SCHEMA, repo: 'example-org/example-repo', projectNumber: 1, items: {} },
+    });
+    const text451 = runCli(['plan', repo451], { env: {}, ghRunner: fake451.ghRunner, gitRunner: fake451.gitRunner });
+    expect(text451.exitCode, text451.stderr).toBe(0);
+    expect(text451.stdout).toContain('PACING: mutations=451 min_documents=91 min_seconds=3600 runs=2\n');
+    const diff451 = JSON.parse(
+      runCli(['plan', '--json', repo451], { env: {}, ghRunner: fake451.ghRunner, gitRunner: fake451.gitRunner }).stdout,
+    ) as PlanDiff;
+    expect(diff451.pacing).toEqual({ mutations: 451, minDocuments: 91, minSeconds: 3600, runs: 2 });
+    assertHashExcludesUnbound(diff451);
+  });
+
+  test('T4: files-mode plan prints none of VISIBILITY/SOURCE/PACING and has no source or pacing JSON keys', () => {
+    const fake = createFakeGitHub();
+    const repo = makeRepo({
+      name: 't4-files-no-lines',
+      backend: 'files',
+      map: { schema: ID_MAP_SCHEMA, repo: 'example-org/example-repo', projectNumber: 1, items: {} },
+    });
+    const textRes = runCli(['plan', repo], { env: {}, ghRunner: fake.ghRunner, gitRunner: fake.gitRunner });
+    expect(textRes.exitCode, textRes.stderr).toBe(0);
+    expect(textRes.stdout).not.toContain('VISIBILITY:');
+    expect(textRes.stdout).not.toContain('SOURCE:');
+    expect(textRes.stdout).not.toContain('PACING:');
+
+    const jsonRes = runCli(['plan', '--json', repo], { env: {}, ghRunner: fake.ghRunner, gitRunner: fake.gitRunner });
+    expect(jsonRes.exitCode, jsonRes.stderr).toBe(0);
+    const diff = JSON.parse(jsonRes.stdout) as Record<string, unknown>;
+    expect('source' in diff).toBe(false);
+    expect('pacing' in diff).toBe(false);
   });
 });

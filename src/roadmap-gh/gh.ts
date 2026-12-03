@@ -7,6 +7,9 @@
  */
 
 import { spawnSync } from 'node:child_process';
+import { realpathSync } from 'node:fs';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { shellQuote } from '../audit/lib/shell-quote.ts';
 import { isValidRepoSlug, MAX_GRAPHQL_INT32 } from './config.ts';
 
 export type GhRunOptions = {
@@ -422,12 +425,78 @@ export function checkGhVersion(runner: GhRunner = defaultGhRunner): GhVersionRes
   };
 }
 
+const BARE_SHELL_TOKEN_RE = /^[A-Za-z0-9_./:@%+=,-]+$/;
+
+/**
+ * Return the first set, non-empty GitHub CLI token environment variable name,
+ * or `null` when neither `GH_TOKEN` nor `GITHUB_TOKEN` is set.
+ * Reads values only to test emptiness and never returns or formats them.
+ */
+export function tokenEnvVarName(env: NodeJS.ProcessEnv = process.env): 'GH_TOKEN' | 'GITHUB_TOKEN' | null {
+  if (typeof env.GH_TOKEN === 'string' && env.GH_TOKEN !== '') return 'GH_TOKEN';
+  if (typeof env.GITHUB_TOKEN === 'string' && env.GITHUB_TOKEN !== '') return 'GITHUB_TOKEN';
+  return null;
+}
+
+/**
+ * Render an argv array as a shell-safe command string.
+ * Tokens matching a restricted shell-safe character set stay bare; all others
+ * are single-quoted through `shellQuote`.
+ */
+export function renderCommand(argv: readonly string[]): string {
+  return argv.map((tok) => (BARE_SHELL_TOKEN_RE.test(tok) ? tok : shellQuote(tok))).join(' ');
+}
+
+/**
+ * Determine which required mirror-mode write scopes are missing from a listed
+ * `gh auth status` scope list. An empty list means scopes are unlisted (returns `[]`).
+ * Matches `project` exactly (`read:project` does not satisfy it), and requires
+ * either `repo` or `public_repo`.
+ */
+export function missingWriteScopes(scopes: readonly string[]): Array<'project' | 'repo'> {
+  if (scopes.length === 0) return [];
+  const missing: Array<'project' | 'repo'> = [];
+  if (!scopes.includes('project')) {
+    missing.push('project');
+  }
+  if (!scopes.includes('repo') && !scopes.includes('public_repo')) {
+    missing.push('repo');
+  }
+  return missing;
+}
+
+/**
+ * Build a person-run write-scope FIX line. When a token environment variable is
+ * set, instructs a person to replace that variable's token instead of running
+ * `gh auth refresh`.
+ */
+export function scopeFix(scopes: readonly string[], env: NodeJS.ProcessEnv = process.env): string {
+  const tokenVar = tokenEnvVarName(env);
+  if (tokenVar !== null) {
+    return `a person replaces the token in ${tokenVar} with a classic token that has the repo and project scopes, or a fine-grained token with Issues and Projects read and write access.`;
+  }
+  return `a person runs in a terminal: ${renderCommand(['gh', 'auth', 'refresh', '-h', 'github.com', '-s', scopes.join(',')])}`;
+}
+
+/**
+ * Build a mode-neutral read-path scope FIX line: keeps `read:project` for reads
+ * and notes that mirror-mode writes need `project`.
+ */
+export function readPathScopeFix(env: NodeJS.ProcessEnv = process.env): string {
+  const tokenVar = tokenEnvVarName(env);
+  if (tokenVar !== null) {
+    return `a person replaces the token in ${tokenVar} with a token that has read:project for reads, or a classic token with repo and project scopes (or a fine-grained token with Issues and Projects read and write access) for mirror-mode writes.`;
+  }
+  return `a person runs in a terminal: ${renderCommand(['gh', 'auth', 'refresh', '-h', 'github.com', '-s', 'read:project'])} (mirror-mode writes need ${renderCommand(['-s', 'project'])}).`;
+}
+
 /**
  * Check `gh auth status` without ever passing `--show-token`.
  * Parses account login and token scopes conservatively without leaking secrets.
  */
-export function checkGhAuth(runner: GhRunner = defaultGhRunner): GhAuthResult {
-  const res = runner(['auth', 'status', '--hostname', 'github.com']);
+export function checkGhAuth(runner: GhRunner = defaultGhRunner, options?: GhRunOptions): GhAuthResult {
+  const env = options?.env ?? process.env;
+  const res = runner(['auth', 'status', '--hostname', 'github.com'], options);
   if (!res.ok) {
     if (looksLikeMissingBinary(res)) {
       return {
@@ -437,11 +506,16 @@ export function checkGhAuth(runner: GhRunner = defaultGhRunner): GhAuthResult {
         fix: 'Install the GitHub CLI and run `gh auth login`.',
       };
     }
+    const tokenVar = tokenEnvVarName(env);
+    const fix =
+      tokenVar !== null
+        ? `Authentication via ${tokenVar} failed; ${readPathScopeFix(env)}`
+        : `Authenticate — a person runs in a terminal: ${renderCommand(['gh', 'auth', 'login', '-h', 'github.com'])}; for scopes, ${readPathScopeFix(env)}`;
     return {
       ok: false,
       code: 'gh_auth_failed',
       detail: `gh auth status failed (exit ${res.exitCode}): ${(res.stderr || res.stdout).trim().split('\n')[0] ?? 'not logged in'}`,
-      fix: 'Authenticate with `gh auth login` (and grant `read:project` scope via `gh auth refresh -s read:project` if needed).',
+      fix,
     };
   }
 
@@ -456,18 +530,173 @@ export function checkGhAuth(runner: GhRunner = defaultGhRunner): GhAuthResult {
   const accountMatch = /Logged in to [^\s]+ account ([^\s(]+)/i.exec(activeBlock)
     ?? /Logged in to [^\s]+ as ([^\s(]+)/i.exec(activeBlock);
   const scopesMatch = /Token scopes:\s*(.+)/i.exec(activeBlock);
-  const scopes = scopesMatch
-    ? scopesMatch[1]!
-        .split(',')
-        .map((s) => s.trim().replace(/^['"]|['"]$/g, ''))
-        .filter(Boolean)
-    : [];
+  const rawScopes = scopesMatch ? scopesMatch[1]!.trim() : '';
+  const scopes =
+    rawScopes === '' || /^none$/i.test(rawScopes.replace(/^['"]|['"]$/g, '').trim())
+      ? []
+      : rawScopes
+          .split(',')
+          .map((s) => s.trim().replace(/^['"]|['"]$/g, ''))
+          .filter(Boolean);
 
   return {
     ok: true,
     loggedIn: true,
     account: accountMatch ? accountMatch[1]! : null,
     scopes,
+  };
+}
+
+export type CheckMapIgnoredResult =
+  | { status: 'not_ignored' }
+  | { status: 'ignored'; source: string; line: number; pattern: string; path: string }
+  | { status: 'error'; detail: string };
+
+/**
+ * Check whether `mapPath` is ignored by git in `repoRoot` using
+ * `git -C <repoRoot> check-ignore -v -- <path>`.
+ *
+ * - Exit 1 means not ignored (tracked files are never reported by `check-ignore`).
+ * - Exit 0 parses `<source>:<line>:<pattern>\t<path>`; a pattern starting with `!`
+ *   is a matching negation rule and counts as not ignored.
+ * - Any other exit (for example, outside a git repo) returns `status: 'error'`
+ *   with a redacted, 200-character-capped first stderr line.
+ */
+export function checkMapIgnored(
+  repoRoot: string,
+  mapPath: string,
+  gitRunner: GitRunner = defaultGitRunner,
+  env?: NodeJS.ProcessEnv,
+): CheckMapIgnoredResult {
+  const rel = relative(repoRoot, mapPath);
+  const insideRepo = rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+  const targetPath = insideRepo ? rel.split(sep).join('/') : mapPath;
+
+  const res = gitRunner(['-C', repoRoot, 'check-ignore', '-v', '--', targetPath], repoRoot, env);
+  if (res.exitCode === 1) {
+    return { status: 'not_ignored' };
+  }
+  if (res.ok && res.exitCode === 0) {
+    const firstLine = res.stdout.replace(/\r?\n$/, '').split(/\r?\n/)[0] ?? '';
+    const tabIdx = firstLine.indexOf('\t');
+    const meta = tabIdx === -1 ? firstLine : firstLine.slice(0, tabIdx);
+    const matchedPath = tabIdx === -1 ? targetPath : firstLine.slice(tabIdx + 1);
+    const m = /^(.+?):(\d+):(.*)$/.exec(meta);
+    if (!m) {
+      return {
+        status: 'error',
+        detail: `unexpected git check-ignore output (exit 0)`,
+      };
+    }
+    const source = m[1]!;
+    const line = Number(m[2]!);
+    const pattern = m[3]!;
+    if (pattern.startsWith('!')) {
+      return { status: 'not_ignored' };
+    }
+    return {
+      status: 'ignored',
+      source,
+      line,
+      pattern,
+      path: matchedPath,
+    };
+  }
+
+  const firstErr = redactTokens((res.stderr || res.stdout).trim().split(/\r?\n/)[0] ?? '').slice(
+    0,
+    MAX_STDERR_LINE_CHARS,
+  );
+  return {
+    status: 'error',
+    detail: firstErr || `git check-ignore exited with code ${res.exitCode ?? 'null'}`,
+  };
+}
+
+export type PlanSource = {
+  head: string | null;
+  planFiles: 'clean' | 'dirty' | 'unknown';
+};
+
+const UNKNOWN_PLAN_SOURCE: PlanSource = { head: null, planFiles: 'unknown' };
+const GIT_OID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/**
+ * Read the repository HEAD commit and clean/dirty state of repo-relative `INPUT`
+ * paths using strictly read-only git commands (`rev-parse --show-toplevel HEAD`
+ * and `--no-optional-locks status --porcelain=v1 -z --untracked-files=all --ignored`).
+ * Never writes `.git/index` and never refuses; falls back to `{ head: null, planFiles: 'unknown' }`.
+ */
+export function readPlanSource(
+  repoRoot: string,
+  inputPaths: readonly string[],
+  gitRunner: GitRunner = defaultGitRunner,
+  env?: NodeJS.ProcessEnv,
+): PlanSource {
+  let canonicalRoot: string;
+  try {
+    canonicalRoot = realpathSync(repoRoot);
+  } catch {
+    return UNKNOWN_PLAN_SOURCE;
+  }
+
+  const revRes = gitRunner(['-C', repoRoot, 'rev-parse', '--show-toplevel', 'HEAD'], repoRoot, env);
+  if (!revRes.ok || revRes.exitCode !== 0) {
+    return UNKNOWN_PLAN_SOURCE;
+  }
+  // Strip only the single trailing newline so paths with spaces are preserved verbatim.
+  const revLines = revRes.stdout.replace(/\r?\n$/, '').split(/\r?\n/);
+  if (revLines.length !== 2) {
+    return UNKNOWN_PLAN_SOURCE;
+  }
+  const [topLevelLine, headLine] = revLines;
+  if (!topLevelLine || !headLine || !GIT_OID_RE.test(headLine)) {
+    return UNKNOWN_PLAN_SOURCE;
+  }
+  let canonicalTopLevel: string;
+  try {
+    canonicalTopLevel = realpathSync(topLevelLine);
+  } catch {
+    return UNKNOWN_PLAN_SOURCE;
+  }
+  if (canonicalTopLevel !== canonicalRoot) {
+    return UNKNOWN_PLAN_SOURCE;
+  }
+
+  const relPaths: string[] = [];
+  for (const p of inputPaths) {
+    if (!p || isAbsolute(p)) continue;
+    const rel = relative(repoRoot, resolve(repoRoot, p));
+    if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) continue;
+    relPaths.push(rel.split(sep).join('/'));
+  }
+  if (relPaths.length === 0) {
+    return UNKNOWN_PLAN_SOURCE;
+  }
+
+  const statusRes = gitRunner(
+    [
+      '-C',
+      repoRoot,
+      '--no-optional-locks',
+      'status',
+      '--porcelain=v1',
+      '-z',
+      '--untracked-files=all',
+      '--ignored',
+      '--',
+      ...relPaths,
+    ],
+    repoRoot,
+    env,
+  );
+  if (!statusRes.ok || statusRes.exitCode !== 0) {
+    return UNKNOWN_PLAN_SOURCE;
+  }
+
+  return {
+    head: headLine,
+    planFiles: statusRes.stdout.length === 0 ? 'clean' : 'dirty',
   };
 }
 
@@ -802,7 +1031,7 @@ export function runGraphQLRead<T>(
         stderr: res.stderr,
         envelope: parsedEnvelope ?? undefined,
       }),
-      fix: 'Check `gh auth status` and ensure your account has access to the repository and Project (with `read:project` scope).',
+      fix: `Check \`gh auth status\` and ensure your account has access to the repository and Project; for scopes, ${readPathScopeFix(options?.env ?? process.env)}`,
     };
   }
 
@@ -849,7 +1078,7 @@ export function runGraphQLRead<T>(
           stderr: res.stderr,
           envelope,
         }),
-        fix: 'Check repository/project permissions (`read:project` scope) and verify the repository and project number.',
+        fix: `Check repository/project permissions and verify the repository and project number; for scopes, ${readPathScopeFix(options?.env ?? process.env)}`,
       };
     }
   }
@@ -1360,7 +1589,7 @@ export function fetchRemotePlanState(
           ok: false,
           code: 'invalid_graphql_response',
           detail: `Project #${selectedProject.number} items query returned a null node or missing items connection.`,
-          fix: 'Verify project visibility and `read:project` scope via `gh auth status`.',
+          fix: `Verify project visibility via \`gh auth status\`; for scopes, ${readPathScopeFix(options?.env ?? process.env)}`,
         };
       }
 
