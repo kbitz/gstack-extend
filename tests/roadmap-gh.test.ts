@@ -4531,23 +4531,20 @@ describe('Track 118A-1c: plan pipeline extraction', () => {
     expect(pipeRes.idMap.items['wi-a1b2c3']?.issueNumber).toBe(101);
     expect(pipeRes.snapshot.project?.id).toBe('PVT_kwDOFakeProj01');
     expect(pipeRes.snapshot.members.map((m) => m.workItemId).sort()).toEqual(['wi-a1b2c3', 'wi-d4e5f6']);
+    expect(pipeRes.remoteState.issues.some((issue) => issue.number === 102)).toBe(true);
   });
 
   test('plan-pipeline.ts imports only allowed read-only modules and node: built-ins', () => {
     const pipelineSource = readFileSync(join(ROOT, 'src', 'roadmap-gh', 'plan-pipeline.ts'), 'utf8');
     const allowedLocal = new Set(['./config.ts', './gh.ts', './model.ts']);
-    const specifiers: string[] = [];
+    const specifiers = new Bun.Transpiler({ loader: 'ts' })
+      .scanImports(pipelineSource)
+      .map(({ path }) => path);
+    // The transpiler elides type-only imports. Check their specifiers too.
+    const typeOnly = /^[ \t]*(?:import|export)\s+type\s+(?:\{[^}]*\}|\*\s+as\s+\w+|\w+)\s*from\s*['"]([^'"]+)['"]/gm;
+    for (const [, specifier] of pipelineSource.matchAll(typeOnly)) specifiers.push(specifier!);
 
-    for (const m of pipelineSource.matchAll(/\b(?:import|export)\s+(?:type\s+)?[\s\S]*?\bfrom\s+['"]([^'"]+)['"]/g)) {
-      specifiers.push(m[1]!);
-    }
-    for (const m of pipelineSource.matchAll(/\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g)) {
-      specifiers.push(m[1]!);
-    }
-    for (const m of pipelineSource.matchAll(/\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g)) {
-      specifiers.push(m[1]!);
-    }
-
+    expect(pipelineSource).not.toMatch(/\b(?:import|require)\s*\(/);
     expect(specifiers.length).toBeGreaterThan(0);
     for (const spec of specifiers) {
       const ok = spec.startsWith('node:') || allowedLocal.has(spec);

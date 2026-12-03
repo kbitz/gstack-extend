@@ -288,6 +288,7 @@ export function buildPlanDiff(ctx: PlanPipelineContext): BuildPlanDiffResult {
   };
 
   let effectiveSnapshot = snapRes.snapshot;
+  let effectiveRemoteState = snapRes.remoteState;
   const adopts: PlanAdopt[] = [];
   const ignoredMarkers: PlanIgnoredMarker[] = [];
   const filedElsewhere: PlanFiledElsewhere[] = [];
@@ -500,7 +501,6 @@ export function buildPlanDiff(ctx: PlanPipelineContext): BuildPlanDiffResult {
         .map((a) => a.issueNumber)
         .filter((n) => !existingIssueNumbers.has(n));
 
-      let mergedIssues = snapRes.remoteState.issues;
       if (missingAdoptedNumbers.length > 0) {
         const adoptedLiveRes = fetchMappedIssuesByNumber(ctx.ghRunner, {
           owner: mirrorOwner,
@@ -531,7 +531,8 @@ export function buildPlanDiff(ctx: PlanPipelineContext): BuildPlanDiffResult {
             byNum.set(issue.number, issue);
           }
         }
-        mergedIssues = [...byNum.values()].sort((a, b) => a.number - b.number);
+        const mergedIssues = [...byNum.values()].sort((a, b) => a.number - b.number);
+        effectiveRemoteState = { ...snapRes.remoteState, issues: mergedIssues };
       }
 
       const augmentedMap: SyncIdMap = {
@@ -546,7 +547,7 @@ export function buildPlanDiff(ctx: PlanPipelineContext): BuildPlanDiffResult {
         };
       }
       const refiltered = filterPlanMembers(
-        { ...snapRes.remoteState, issues: mergedIssues },
+        effectiveRemoteState,
         augmentedMap,
         ctx.trustedLogins,
       );
@@ -554,7 +555,7 @@ export function buildPlanDiff(ctx: PlanPipelineContext): BuildPlanDiffResult {
         return { ok: false, code: refiltered.code, detail: refiltered.detail, fix: refiltered.fix };
       }
       const admittedIds = new Set(refiltered.snapshot.members.map((member) => member.workItemId));
-      const liveByNumber = new Map(mergedIssues.map((issue) => [issue.number, issue]));
+      const liveByNumber = new Map(effectiveRemoteState.issues.map((issue) => [issue.number, issue]));
       for (const adopt of adopts) {
         const live = liveByNumber.get(adopt.issueNumber);
         const marker = live && extractWorkItemMarker(live.body);
@@ -593,7 +594,7 @@ export function buildPlanDiff(ctx: PlanPipelineContext): BuildPlanDiffResult {
     ok: true,
     diff,
     snapshot: effectiveSnapshot,
-    remoteState: snapRes.remoteState,
+    remoteState: effectiveRemoteState,
     repoRef: snapRes.repoRef,
     idMap: snapRes.idMap,
     idMapPath: snapRes.idMapPath,
