@@ -64,6 +64,7 @@ import {
   writeStagingFiles,
   type RemotePlanSnapshot,
 } from '../src/roadmap-gh/model.ts';
+import { buildPlanDiff } from '../src/roadmap-gh/plan-pipeline.ts';
 import { makeBaseTmp } from './helpers/fixture-repo.ts';
 import { runBin } from './helpers/run-bin.ts';
 
@@ -4498,5 +4499,59 @@ describe('Track 118A-1c: plan pipeline extraction', () => {
     expect(run1).toEqual(PRE_MOVE_GOLDEN);
     const parsed = JSON.parse(run1.planJson.stdout) as PlanDiff;
     expect(parsed.planId).toBe(PINNED_PLAN_ID);
+  });
+
+  test('buildPlanDiff() returns the same planId as plan --json and exposes internal apply fields', () => {
+    const h = buildExtractionHarness('same-plan-id');
+    const cliRes = h.runRecorded(['plan', '--json', h.repo]);
+    expect(cliRes.exitCode, cliRes.stderr).toBe(0);
+    const cliPlan = JSON.parse(cliRes.stdout) as PlanDiff;
+
+    const pipeRes = buildPlanDiff({
+      repoRoot: h.repo,
+      cwd: h.repo,
+      env: {},
+      ghRunner: h.fake.ghRunner,
+      gitRunner: h.fake.gitRunner,
+      trustedLogins: [],
+    });
+    expect(pipeRes.ok).toBe(true);
+    if (!pipeRes.ok) return;
+
+    expect(pipeRes.diff.planId).toBe(cliPlan.planId);
+    expect(pipeRes.diff.planId).toBe(PINNED_PLAN_ID);
+    expect(pipeRes.diff).toEqual(cliPlan);
+    expect(pipeRes.repoRef.slug).toBe('example-org/example-repo');
+    expect(pipeRes.viewer).toBe('example-maintainer');
+    expect(pipeRes.trustedLoginsSource).toBe('id-map');
+    expect(pipeRes.idMapPath).toBe(join(h.repo, '.gstack', 'roadmap-gh-map.json'));
+    const mapBytes = readFileSync(pipeRes.idMapPath);
+    expect(pipeRes.idMapBytes).toEqual(mapBytes);
+    expect(pipeRes.idMapBlobId).toBe(computeGitBlobId(mapBytes));
+    expect(pipeRes.idMap.items['wi-a1b2c3']?.issueNumber).toBe(101);
+    expect(pipeRes.snapshot.project?.id).toBe('PVT_kwDOFakeProj01');
+    expect(pipeRes.snapshot.members.map((m) => m.workItemId).sort()).toEqual(['wi-a1b2c3', 'wi-d4e5f6']);
+  });
+
+  test('plan-pipeline.ts imports only allowed read-only modules and node: built-ins', () => {
+    const pipelineSource = readFileSync(join(ROOT, 'src', 'roadmap-gh', 'plan-pipeline.ts'), 'utf8');
+    const allowedLocal = new Set(['./config.ts', './gh.ts', './model.ts']);
+    const specifiers: string[] = [];
+
+    for (const m of pipelineSource.matchAll(/\b(?:import|export)\s+(?:type\s+)?[\s\S]*?\bfrom\s+['"]([^'"]+)['"]/g)) {
+      specifiers.push(m[1]!);
+    }
+    for (const m of pipelineSource.matchAll(/\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g)) {
+      specifiers.push(m[1]!);
+    }
+    for (const m of pipelineSource.matchAll(/\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g)) {
+      specifiers.push(m[1]!);
+    }
+
+    expect(specifiers.length).toBeGreaterThan(0);
+    for (const spec of specifiers) {
+      const ok = spec.startsWith('node:') || allowedLocal.has(spec);
+      expect(ok, `Disallowed import specifier in plan-pipeline.ts: ${spec}`).toBe(true);
+    }
   });
 });

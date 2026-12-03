@@ -72,7 +72,7 @@ export type SyncIdMap = {
 };
 
 export type ReadIdMapResult =
-  | { ok: true; exists: boolean; path: string; map: SyncIdMap; blobId: string | null }
+  | { ok: true; exists: boolean; path: string; map: SyncIdMap; blobId: string | null; bytes: Buffer | null }
   | { ok: false; code: 'invalid_map'; path: string; detail: string; fix: string };
 
 export type ResolveStagingDirOptions = {
@@ -544,7 +544,7 @@ export function readIdMap(
   } catch (error) {
     const errCode = (error as NodeJS.ErrnoException | null)?.code;
     if (errCode === 'ENOENT' && !isExplicit) {
-      return { ok: true, exists: false, path: resolvedPath, map: { schema: ID_MAP_SCHEMA, items: {} }, blobId: null };
+      return { ok: true, exists: false, path: resolvedPath, map: { schema: ID_MAP_SCHEMA, items: {} }, blobId: null, bytes: null };
     } else if (errCode === 'ENOENT') {
       return failMap(`Explicit ID map path "${resolvedPath}" does not exist.`, `Pass an existing JSON file with --map <path>, or omit --map to use the default ${DEFAULT_ID_MAP_REL}.`);
     } else {
@@ -659,7 +659,7 @@ export function readIdMap(
     map.items[workItemId] = item;
   }
 
-  return { ok: true, exists: true, path: resolvedPath, map, blobId: computeGitBlobId(bytes) };
+  return { ok: true, exists: true, path: resolvedPath, map, blobId: computeGitBlobId(bytes), bytes };
 }
 
 const MAX_SYMLINK_HOPS = 40;
