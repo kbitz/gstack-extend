@@ -1,0 +1,28 @@
+{
+  "data": {
+    "repository": {
+      "issue_0": {
+        "id": "I_kwDOExamplePtr01",
+        "number": 301,
+        "title": "Filed backlog item",
+        "body": "Deferred from roadmap.\n\n<!-- roadmap-dedup:example-org/example-repo:a1b2c3d4e5f6 -->",
+        "state": "OPEN",
+        "url": "https://github.com/example-org/example-repo/issues/301",
+        "updatedAt": "2026-01-17T09:00:00Z",
+        "author": { "login": "example-maintainer" },
+        "repository": { "id": "R_kgDOExampleRepo", "nameWithOwner": "example-org/example-repo" }
+      },
+      "issue_1": {
+        "id": "I_kwDOExamplePtr02",
+        "number": 302,
+        "title": "Incidental evidence issue",
+        "body": "Referenced as evidence, not filed by roadmap.",
+        "state": "OPEN",
+        "url": "https://github.com/example-org/example-repo/issues/302",
+        "updatedAt": "2026-01-17T09:10:00Z",
+        "author": { "login": "example-maintainer" },
+        "repository": { "id": "R_kgDOExampleRepo", "nameWithOwner": "example-org/example-repo" }
+      }
+    }
+  }
+}

@@ -61,6 +61,7 @@ export type SyncIdMap = {
   repo?: string;
   projectNumber?: number;
   trustedLogins?: string[];
+  localOnly?: string[];
   items: Record<string, IdMapItem>;
 };
 
@@ -602,6 +603,18 @@ export function readIdMap(
       logins.push(entry);
     }
     map.trustedLogins = logins;
+  }
+
+  if (parsed.localOnly !== undefined) {
+    if (!Array.isArray(parsed.localOnly)) return fail('localOnly must be an array of wi-<hex> work-item IDs');
+    const localOnlySet = new Set<string>();
+    for (const entry of parsed.localOnly) {
+      if (typeof entry !== 'string' || !isValidWorkItemId(entry)) {
+        return fail(`invalid localOnly work-item ID ${JSON.stringify(entry)} (expected wi-<4..8 lowercase hex>)`);
+      }
+      localOnlySet.add(entry);
+    }
+    map.localOnly = [...localOnlySet];
   }
 
   if (!isPlainObject(parsed.items)) return fail('items must be an object keyed by wi-<hex> work-item IDs');

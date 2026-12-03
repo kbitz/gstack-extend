@@ -33,6 +33,7 @@ Plan membership is tracked in a repo-local JSON map (default `.gstack/roadmap-gh
   "repo": "example-org/example-repo",
   "projectNumber": 1,
   "trustedLogins": ["example-maintainer"],
+  "localOnly": ["wi-001122"],
   "items": {
     "wi-a1b2c3": {
       "issueNumber": 101,
@@ -50,6 +51,7 @@ Validation rules:
 - `repo` (optional) must match `owner/repo`.
 - `projectNumber` (optional) must be a positive integer.
 - `trustedLogins` (optional) must be non-empty ASCII GitHub login strings (without a leading symbol).
+- `localOnly` (optional) is an array of valid `wi-<4..8 lowercase hex>` work-item IDs. `plan` never proposes a create, update, or adopt for `localOnly` items and lists them as `LOCAL_ONLY (<wi>)`. Malformed entries fail closed with `invalid_map`.
 - An absent default map file is treated as an empty map (`items: {}`). An explicit `--map <path>` that does not exist, malformed JSON, or schema violations fail closed with `invalid_map`.
 
 ## Plan membership and hidden markers
@@ -91,10 +93,17 @@ Missing, duplicate, malformed, or mismatched markers on admitted issues are surf
 - `bin/roadmap-gh plan [options] [repo-path]`
   - Loads the local files plan (`ROADMAP.md` plus optional `docs/roadmap-shipped.md` and `docs/roadmap-future.md`) and computes the minimal diff (`roadmap-gh-plan/v1`) against the live remote GitHub snapshot (using the repository's ID map). When both `ROADMAP.md` and `docs/roadmap-future.md` hold Future bullets, only the `ROADMAP.md` bullets are planned (`bin/roadmap-audit` reports that split as `SPLIT_INCOMPLETE`).
   - Fails closed (`missing_work_item_id`) if any active Track lacks a valid `_id: wi-<hex>_` line.
-  - Emits `STATUS: in-sync` (0 operations) when state matches, or `STATUS: changes` with only the minimal required operations (`groupFieldOptions`, `issuesCreate`, `issuesUpdate`, `issuesClose`, `issuesReopen`, `projectItemsAdd`, `fieldUpdates`, `blockedByAdd`, `blockedByRemove`).
+  - Emits `PLAN_ID: <64 lowercase hex>` (`planId` in JSON) in every backend mode. `PLAN_ID` is the deterministic SHA-256 approval handle over the minimal diff, execution-operation identities, repository visibility, snapshot fingerprint, and `INPUT` blob IDs for the upcoming `apply` subcommand; no command consumes `PLAN_ID` in this release.
+  - Emits `COUNTS:` per operation kind (separating Track and Future creates, plus executable, manual, and deferred totals), full untruncated `CREATE` lines (showing kind, Group, Seq, and blockers), `INPUT <path> <blob>` lines (Git blob SHA-1 of each read planning file and the sync ID map), `LOCAL_ONLY (<wi>)` lines, `MANUAL` lines (replacing the old `GROUP_OPTIONS:` line for Group option adds/renames/reorders in final order, and for malformed, duplicate, or conflicting markers), and `DEFERRED` lines (when a Track's Group option does not exist on the Project yet; Seq and other operations still stay).
+  - In `mirror` mode only, `plan` performs complete read-only discovery of issues created by each trusted login (50 issues per page, newest first, bounded by 20 pages per login by default; raise with `--discovery-pages <n>`). Discovery proposes `ADOPT #<n> (<wi>)` instead of a create for a trusted issue carrying a single valid marker not mapped elsewhere, lists untrusted marker issues as `IGNORED_MARKER #<n> (<wi>) author=<login>`, and verifies candidate Future issue URLs via a batched read-only query: a trusted issue in the mirror repository carrying this source repository's `roadmap-dedup` marker becomes `ADOPT #<n> (<wi>)`, a verified pointer in another repository is listed as `FILED_ELSEWHERE (<wi>)` with no operation, and an unverified or incidental URL changes nothing.
+  - In `mirror` mode, `plan` surfaces plan-time blockers (`marker_conflict`, `viewer_not_trusted`, `duplicate_marker`, `title_too_long`) as `BLOCKER <code>` lines with context, `side_effects=none`, troubleshooting anchor, and `FIX:` (carried in JSON as `blockers`).
+  - Emits `STATUS: in-sync` or `STATUS: changes` with exit `0` (including plans with `BLOCKER` lines); `discovery_incomplete` refuses with exit `2`. JSON changes to `roadmap-gh-plan/v1` are additive.
 - `bin/roadmap-gh doctor [options] [repo-path]`
   - Checks `backend`, `gh-cli`, `gh-auth`, `id-map`, `repo`, `project`, `project-fields`, and `trusted-logins`.
   - Reports `OK`, `WARN`, or `FAIL` per check and `STATUS: ok | warn | fail` (or `roadmap-gh-doctor/v1` with `--json`).
+- `bin/roadmap-gh backend [--json] [repo-path]`
+  - Local read-only lookup of the repository's `roadmap:plan_backend` setting (reusing `readPlanBackend`, with no `gh` or network call).
+  - Prints `PLAN_BACKEND: files|mirror|github` (or `{"schema":"roadmap-gh-backend/v1","backend":"..."}` with `--json`) and exits `0`, or prints `ERROR invalid_config:` and exits `2`.
 
 ### Options
 
@@ -103,6 +112,7 @@ Missing, duplicate, malformed, or mismatched markers on admitted issues are surf
 - `--map <path>` — path to the sync ID map (default `.gstack/roadmap-gh-map.json`).
 - `--trusted-login <login>` — trusted GitHub author login (repeatable).
 - `--staging-dir <path>` — external staging directory for `pull`. Any path resolving inside the repository work tree is refused (`invalid_staging_dir`), and a staging path under a directory another local user could modify (group- or world-writable without the sticky bit, or owned by someone other than you or root) is refused (`unsafe_staging_dir`).
+- `--discovery-pages <n>` — maximum number of 50-issue pages per trusted login during mirror-mode `plan` discovery (default: `20`). Only valid with `plan`.
 - `--json` — emit machine-readable JSON.
 - `-h`, `--help` — print usage contract and exit `0`.
 
@@ -138,3 +148,18 @@ No live-GitHub qualification has run yet. The following five GitHub API and Proj
 - **`ERROR missing_work_item_id`:** run `bin/roadmap-id migrate <repo>` to assign canonical `wi-<hex>` IDs to active Tracks.
 - **`ERROR ambiguous_blocker`:** name the intended blocker by its canonical `wi-<hex>` ID in `_blocked-by:`.
 - **`ERROR unsupported_subcommand`:** `bin/roadmap-gh` is read-only; write operations are not implemented in this command.
+
+### <a id="discovery_incomplete"></a>`discovery_incomplete`
+Mirror-mode `plan` discovery reached the per-login page bound (default 20 pages of 50 issues) before reading every issue created by a trusted login. Side effects: `none`. Rerun with `--discovery-pages <n>` set above the current bound, or reconcile manually by adding the work item's `issueNumber`, `issueNodeId`, and `kind` to `.gstack/roadmap-gh-map.json`.
+
+### <a id="duplicate_marker"></a>`duplicate_marker`
+Two or more trusted issues in the mirror repository carry the same valid `<!-- roadmap-gh:id=wi-<hex> -->` marker. Side effects: `none`. Remove the hidden marker from the extra issue or close it, then rerun `plan`.
+
+### <a id="marker_conflict"></a>`marker_conflict`
+A mapped or adopted issue's body carries a valid `roadmap-gh` marker naming a different work-item ID (or multiple distinct valid IDs). Side effects: `none`. Edit the issue body so it carries only the expected `<!-- roadmap-gh:id=wi-<hex> -->` marker, or fix the sync ID map entry.
+
+### <a id="viewer_not_trusted"></a>`viewer_not_trusted`
+In mirror mode, the authenticated `gh` viewer login is not in the effective `trustedLogins` allowlist. Side effects: `none`. Add the login to `trustedLogins` in `.gstack/roadmap-gh-map.json` or pass `--trusted-login <login>`.
+
+### <a id="title_too_long"></a>`title_too_long`
+A planned issue create or title update exceeds GitHub's 256-character issue title limit. Side effects: `none`. Shorten the Track or Future title in `ROADMAP.md` to at most 256 characters and rerun `plan`.

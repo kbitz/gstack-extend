@@ -15,7 +15,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, isAbsolute, join, parse } from 'node:path';
+import { dirname, isAbsolute, join, parse, relative, sep } from 'node:path';
 import { findDoc } from '../audit/lib/planning-docs.ts';
 import { extractInlineBulletId, futureBulletParts, isValidWorkItemId } from '../audit/lib/work-item-id.ts';
 import {
@@ -24,19 +24,28 @@ import {
   parseRoadmap,
   type ParsedRoadmap,
 } from '../audit/parsers/roadmap.ts';
-import { collectMarkdownHtmlTokens, type SyncIdMap } from './config.ts';
+import { collectMarkdownHtmlTokens, type PlanBackend, type SyncIdMap } from './config.ts';
 import type { ProjectSingleSelectOption, RemoteIssue, RemotePlanState } from './gh.ts';
 
 export const SNAPSHOT_SCHEMA = 'roadmap-gh-snapshot/v1' as const;
 export const PLAN_SCHEMA = 'roadmap-gh-plan/v1' as const;
+export const MAX_ISSUE_TITLE_LENGTH = 256;
 
 const HIDDEN_MARKER_COMMENT_RE = /^\s*roadmap-gh:id=([^\n]*)(?:\n\s*)?$/;
+const DEDUP_MARKER_COMMENT_RE = /^\s*roadmap-dedup:([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+):([0-9a-fA-F]{6,64})\s*$/;
+const GITHUB_ISSUE_URL_RE = /https:\/\/github\.com\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)\/issues\/([1-9]\d*)(?=[/?#\s),.\]]|$)/gi;
 const GROUP_LABEL_PREFIX_RE = /^Group\s+(\d+)\b/i;
 
 export type ExtractedMarker = {
   id: string | null;
+  validIds: string[];
   duplicate: boolean;
   malformed: string[];
+};
+
+export type DedupMarker = {
+  repoSlug: string;
+  hash: string;
 };
 
 /** Format the invisible GitHub Markdown marker linking an issue to its `wi-<hex>` ID. */
@@ -47,7 +56,8 @@ export function formatWorkItemMarker(id: string): string {
 /**
  * Extract and validate `<!-- roadmap-gh:id=wi-<hex> -->` markers from an issue body,
  * using the shared `marked` lexer to ignore markers inside fenced/indented code blocks,
- * inline code spans, and blockquotes.
+ * inline code spans, and blockquotes. Reports every distinct valid ID in `validIds`
+ * so a conflict is never mistaken for an absent marker.
  */
 export function extractWorkItemMarker(body: string): ExtractedMarker {
   const valid: string[] = [];
@@ -66,16 +76,58 @@ export function extractWorkItemMarker(body: string): ExtractedMarker {
   }
 
   if (valid.length === 0) {
-    return { id: null, duplicate: false, malformed };
+    return { id: null, validIds: [], duplicate: false, malformed };
   }
 
-  const uniqueValid = [...new Set(valid)];
+  const uniqueValid = [...new Set(valid)].sort();
   const duplicate = valid.length > 1;
   return {
     id: uniqueValid.length === 1 ? uniqueValid[0]! : null,
+    validIds: uniqueValid,
     duplicate,
     malformed,
   };
+}
+
+/**
+ * Extract `<!-- roadmap-dedup:<owner/repo>:<hash> -->` markers from an issue body,
+ * ignoring markers inside code blocks, inline code, and blockquotes.
+ */
+export function extractRoadmapDedupMarkers(body: string): DedupMarker[] {
+  const found: DedupMarker[] = [];
+  for (const tok of collectMarkdownHtmlTokens(body)) {
+    if (tok.indentedCode) continue;
+    const match = DEDUP_MARKER_COMMENT_RE.exec(tok.text);
+    if (!match) continue;
+    found.push({ repoSlug: match[1]!, hash: match[2]! });
+  }
+  return found;
+}
+
+/** Compute the Git blob object ID (`blob <len>\0<content>`, SHA-1) in-process. */
+export function computeGitBlobId(content: Buffer | string): string {
+  const buf = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
+  const header = Buffer.from(`blob ${buf.length}\0`, 'utf8');
+  return createHash('sha1').update(header).update(buf).digest('hex');
+}
+
+/** Serialize a JSON-compatible value with recursively sorted object keys and preserved array order. */
+export function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => (item === undefined ? 'null' : canonicalJson(item))).join(',')}]`;
+  }
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj).sort();
+  const entries: string[] = [];
+  for (const k of keys) {
+    const v = obj[k];
+    if (v === undefined) continue;
+    entries.push(`${JSON.stringify(k)}:${canonicalJson(v)}`);
+  }
+  return `{${entries.join(',')}}`;
 }
 
 export type PlanMember = {
@@ -97,6 +149,9 @@ export type PlanMember = {
   blockedByIssueNumbers: number[];
   markerId: string | null;
   markerValid: boolean;
+  markerValidIds?: string[];
+  markerDuplicate?: boolean;
+  markerMalformed?: string[];
   groupFieldCreator: string | null;
   seqFieldCreator: string | null;
 };
@@ -106,6 +161,7 @@ export type MarkerMismatch = {
   issueNumber: number;
   expected: string;
   found: string | null;
+  validIds?: string[];
   duplicate: boolean;
   malformed: string[];
 };
@@ -125,6 +181,7 @@ export type ExcludedSummary = {
 export type RemotePlanSnapshot = {
   schema: typeof SNAPSHOT_SCHEMA;
   repo: string;
+  repoVisibility?: string | null;
   project: {
     id: string;
     number: number;
@@ -278,6 +335,7 @@ export function filterPlanMembers(
         issueNumber: issue.number,
         expected: workItemId,
         found: marker.id,
+        validIds: marker.validIds,
         duplicate: marker.duplicate,
         malformed: marker.malformed,
       });
@@ -311,6 +369,9 @@ export function filterPlanMembers(
       blockedByIssueNumbers,
       markerId: marker.id,
       markerValid,
+      markerValidIds: marker.validIds,
+      markerDuplicate: marker.duplicate,
+      markerMalformed: marker.malformed,
       groupFieldCreator: issue.groupFieldCreator,
       seqFieldCreator: issue.seqFieldCreator,
     };
@@ -331,6 +392,7 @@ export function filterPlanMembers(
   const withoutFingerprint: Omit<RemotePlanSnapshot, 'fingerprint'> = {
     schema: SNAPSHOT_SCHEMA,
     repo: remote.repo.slug,
+    repoVisibility: remote.repoVisibility ?? null,
     project: remote.selectedProject
       ? {
           id: remote.selectedProject.id,
@@ -367,6 +429,19 @@ export type FilesPlanGroup = {
   state: 'in-progress' | 'current-plan';
 };
 
+export type FilesPlanIssueUrl = {
+  owner: string;
+  name: string;
+  slug: string;
+  number: number;
+  url: string;
+};
+
+export type PlanInputBlob = {
+  path: string;
+  blobId: string;
+};
+
 export type FilesPlanItem = {
   workItemId: string;
   kind?: 'track' | 'future';
@@ -377,12 +452,14 @@ export type FilesPlanItem = {
   seq: number | null;
   state: 'OPEN' | 'CLOSED';
   blockedBy: string[];
+  issueUrls?: FilesPlanIssueUrl[];
 };
 
 export type FilesPlan = {
   roadmapPath: string;
   groups: FilesPlanGroup[];
   items: FilesPlanItem[];
+  inputs?: PlanInputBlob[];
 };
 
 export type LoadFilesPlanResult =
@@ -420,16 +497,30 @@ export function loadFilesPlan(repoRoot: string): LoadFilesPlanResult {
   }
 
   let parsed: ReturnType<typeof parseRoadmap>;
+  const inputs: PlanInputBlob[] = [];
+  const toInputPath = (absPath: string): string => {
+    const rel = relative(repoRoot, absPath);
+    if (rel !== '' && !rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel)) {
+      return rel.split(sep).join('/');
+    }
+    return absPath;
+  };
   try {
-    parsed = parseRoadmap(readFileSync(roadmapPath, 'utf8'));
+    const roadmapBuf = readFileSync(roadmapPath);
+    inputs.push({ path: toInputPath(roadmapPath), blobId: computeGitBlobId(roadmapBuf) });
+    parsed = parseRoadmap(roadmapBuf.toString('utf8'));
     const shippedPath = findDoc(repoRoot, 'roadmap-shipped.md');
     if (shippedPath !== null) {
-      const shippedParsed = parseRoadmap(readFileSync(shippedPath, 'utf8'), { fromShippedArchive: true });
+      const shippedBuf = readFileSync(shippedPath);
+      inputs.push({ path: toInputPath(shippedPath), blobId: computeGitBlobId(shippedBuf) });
+      const shippedParsed = parseRoadmap(shippedBuf.toString('utf8'), { fromShippedArchive: true });
       parsed = mergeShippedArchive(parsed, shippedParsed);
     }
     const futurePath = findDoc(repoRoot, 'roadmap-future.md');
     if (futurePath !== null) {
-      const futureParsed = parseRoadmap(readFileSync(futurePath, 'utf8'));
+      const futureBuf = readFileSync(futurePath);
+      inputs.push({ path: toInputPath(futurePath), blobId: computeGitBlobId(futureBuf) });
+      const futureParsed = parseRoadmap(futureBuf.toString('utf8'));
       parsed = mergeFutureArchive(parsed, futureParsed);
     }
   } catch (error) {
@@ -451,10 +542,36 @@ export function loadFilesPlan(repoRoot: string): LoadFilesPlanResult {
     };
   }
 
-  return projectFilesPlan(roadmapPath, parsed.value);
+  inputs.sort((a, b) => a.path.localeCompare(b.path));
+  return projectFilesPlan(roadmapPath, parsed.value, inputs);
 }
 
-function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFilesPlanResult {
+function extractGitHubIssueUrls(bullet: string): FilesPlanIssueUrl[] {
+  // Strip inline code spans so example URLs in backticks are ignored.
+  const withoutCode = bullet.replace(/`[^`]*`/g, ' ');
+  const results: FilesPlanIssueUrl[] = [];
+  const seen = new Set<string>();
+  GITHUB_ISSUE_URL_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = GITHUB_ISSUE_URL_RE.exec(withoutCode)) !== null) {
+    const owner = match[1]!;
+    const name = match[2]!;
+    const number = Number(match[3]!);
+    if (!Number.isSafeInteger(number) || number <= 0) continue;
+    const slug = `${owner}/${name}`;
+    const key = `${slug.toLowerCase()}#${number}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    results.push({ owner, name, slug, number, url: match[0]! });
+  }
+  return results;
+}
+
+function projectFilesPlan(
+  roadmapPath: string,
+  roadmap: ParsedRoadmap,
+  inputs: PlanInputBlob[] = [],
+): LoadFilesPlanResult {
   const groups: FilesPlanGroup[] = [];
   const groupByNum = new Map<string, FilesPlanGroup>();
 
@@ -774,6 +891,7 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
     seenWorkItemIds.set(parsedId.id, `Future(${parsedId.id})`);
     const parts = futureBulletParts(bullet);
     const title = parts.title.trim() || parsedId.id;
+    const issueUrls = extractGitHubIssueUrls(bullet);
     items.push({
       workItemId: parsedId.id,
       kind: 'future',
@@ -784,6 +902,7 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
       seq: null,
       state: 'OPEN',
       blockedBy: [],
+      ...(issueUrls.length > 0 ? { issueUrls } : {}),
     });
   }
 
@@ -793,6 +912,7 @@ function projectFilesPlan(roadmapPath: string, roadmap: ParsedRoadmap): LoadFile
       roadmapPath,
       groups,
       items,
+      inputs,
     },
   };
 }
@@ -1345,10 +1465,121 @@ export type GroupFieldOptionsDiff = {
   options: GroupOptionPlanEntry[];
 };
 
+export type PlanAdopt = {
+  workItemId: string;
+  issueNumber: number;
+  issueNodeId: string;
+  kind: 'track' | 'future';
+  source: 'marker' | 'filed_pointer';
+};
+
+export type PlanIgnoredMarker = {
+  workItemId: string;
+  issueNumber: number;
+  authorLogin: string;
+};
+
+export type PlanManualItem = {
+  kind:
+    | 'group_option_add'
+    | 'group_option_rename'
+    | 'group_option_reorder'
+    | 'marker_malformed'
+    | 'marker_duplicate'
+    | 'marker_conflict';
+  detail: string;
+  optionName?: string;
+  previousName?: string;
+  finalOrder?: string[];
+  workItemId?: string;
+  issueNumber?: number;
+};
+
+export type PlanDeferredItem = {
+  workItemId: string;
+  issueNumber: number | null;
+  field: 'group';
+  desiredValue: string;
+  reason: 'group_option_missing';
+};
+
+export type PlanFiledElsewhere = {
+  workItemId: string;
+  url: string;
+  repo: string;
+  issueNumber: number;
+};
+
+export type PlanBlockerCode =
+  | 'marker_conflict'
+  | 'viewer_not_trusted'
+  | 'duplicate_marker'
+  | 'title_too_long';
+
+export type PlanBlockerContext = {
+  repo: string;
+  projectNumber: number | null;
+  mapPath: string;
+  viewer: string | null;
+  trustedLogins: string[];
+  trustedLoginsSource: '--trusted-login' | 'id-map' | 'viewer-default';
+};
+
+export type PlanBlocker = {
+  code: PlanBlockerCode;
+  message: string;
+  context: PlanBlockerContext;
+  sideEffects: 'none';
+  anchor: string;
+  fix: string;
+};
+
+export type ExecutionOperationKind =
+  | 'create'
+  | 'adopt'
+  | 'update-title'
+  | 'update-marker'
+  | 'close'
+  | 'reopen'
+  | 'project-add'
+  | 'field-group'
+  | 'field-seq'
+  | 'blocked-by-add'
+  | 'blocked-by-remove';
+
+export type ExecutionOperation = {
+  id: string;
+  kind: ExecutionOperationKind;
+  workItemId: string;
+  issueNumber?: number;
+  itemKind?: 'track' | 'future';
+  payloadHash?: string;
+  target?: string | number | null;
+  blockerWorkItemId?: string;
+};
+
+export type PlanCounts = {
+  executable: number;
+  manual: number;
+  deferred: number;
+  createsTrack: number;
+  createsFuture: number;
+  adopts: number;
+  updates: number;
+  closes: number;
+  reopens: number;
+  projectAdds: number;
+  fieldUpdates: number;
+  blockedByAdds: number;
+  blockedByRemoves: number;
+};
+
 export type PlanDiff = {
   schema: typeof PLAN_SCHEMA;
   status: 'in-sync' | 'changes';
+  planId: string;
   repo: string;
+  repoVisibility: string | null;
   projectNumber: number | null;
   snapshotFingerprint: string;
   dueDateFieldsUntouched: string[];
@@ -1359,10 +1590,25 @@ export type PlanDiff = {
     nodeIdMismatch: number;
   };
   totalOperations: number;
+  counts: PlanCounts;
+  inputs: PlanInputBlob[];
+  adopts: PlanAdopt[];
+  ignoredMarkers: PlanIgnoredMarker[];
+  manual: PlanManualItem[];
+  deferred: PlanDeferredItem[];
+  localOnly: string[];
+  filedElsewhere: PlanFiledElsewhere[];
+  blockers: PlanBlocker[];
+  executionOperations: ExecutionOperation[];
+  discovery?: {
+    checked: number;
+    pagesFetched: number;
+  };
   operations: {
     groupFieldOptions: GroupFieldOptionsDiff;
     issuesCreate: Array<{
       workItemId: string;
+      kind: 'track' | 'future';
       trackId: string;
       title: string;
       bodyMarker: string;
@@ -1396,7 +1642,7 @@ export type PlanDiff = {
     fieldUpdates: Array<{
       workItemId: string;
       issueNumber: number;
-      group?: { from: string | null; to: string | null };
+      group?: { from: string | null; to: string | null; optionId?: string | null };
       seq?: { from: number | null; to: number | null };
     }>;
     blockedByAdd: Array<{
@@ -1411,6 +1657,204 @@ export type PlanDiff = {
     }>;
   };
 };
+
+export type ComputePlanDiffOptions = {
+  backend?: PlanBackend;
+  localOnly?: string[];
+  adopts?: PlanAdopt[];
+  ignoredMarkers?: PlanIgnoredMarker[];
+  filedElsewhere?: PlanFiledElsewhere[];
+  duplicateMarkers?: Array<{ workItemId: string; issueNumbers: number[] }>;
+  inputs?: PlanInputBlob[];
+  discovery?: { checked: number; pagesFetched: number };
+  context?: PlanBlockerContext;
+};
+
+function sha256Hex(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+/**
+ * Expand a computed plan diff into its ordered execution operations and build
+ * deterministic identity strings for each operation. Track 118A-1b's executor
+ * imports this function and never rebuilds identities.
+ */
+export function operationIdentity(
+  diff: Pick<PlanDiff, 'operations' | 'adopts'>,
+  optionIdByLabel?: Map<string, string>,
+): ExecutionOperation[] {
+  const resolvedOptionIds = new Map<string, string>(optionIdByLabel ?? []);
+  if (optionIdByLabel === undefined) {
+    for (const opt of diff.operations.groupFieldOptions.options) {
+      if (opt.id !== null) {
+        resolvedOptionIds.set(opt.name, opt.id);
+      }
+    }
+  }
+
+  const ops: ExecutionOperation[] = [];
+
+  for (const adopt of diff.adopts) {
+    ops.push({
+      id: `adopt:${adopt.workItemId}=#${adopt.issueNumber}`,
+      kind: 'adopt',
+      workItemId: adopt.workItemId,
+      issueNumber: adopt.issueNumber,
+      itemKind: adopt.kind,
+    });
+  }
+
+  for (const op of diff.operations.issuesCreate) {
+    const itemKind = op.kind ?? 'track';
+    const payloadHash = sha256Hex(
+      canonicalJson({
+        blockedBy: [...op.blockedBy].sort(),
+        group: op.group,
+        kind: itemKind,
+        seq: op.seq,
+        title: op.title,
+      }),
+    );
+    ops.push({
+      id: `create:${op.workItemId}:${payloadHash}`,
+      kind: 'create',
+      workItemId: op.workItemId,
+      itemKind,
+      payloadHash,
+    });
+    if (itemKind === 'track') {
+      ops.push({
+        id: `project-add:${op.workItemId}`,
+        kind: 'project-add',
+        workItemId: op.workItemId,
+      });
+      if (op.group !== null) {
+        const optionId = resolvedOptionIds.get(op.group);
+        if (optionId !== undefined) {
+          ops.push({
+            id: `field:${op.workItemId}:group=${optionId}`,
+            kind: 'field-group',
+            workItemId: op.workItemId,
+            target: optionId,
+          });
+        }
+      }
+      if (op.seq !== null) {
+        ops.push({
+          id: `field:${op.workItemId}:seq=${op.seq}`,
+          kind: 'field-seq',
+          workItemId: op.workItemId,
+          target: op.seq,
+        });
+      }
+      for (const blockerId of op.blockedBy) {
+        ops.push({
+          id: `blocked-by-add:${op.workItemId}:${blockerId}`,
+          kind: 'blocked-by-add',
+          workItemId: op.workItemId,
+          blockerWorkItemId: blockerId,
+        });
+      }
+    }
+  }
+
+  for (const op of diff.operations.issuesUpdate) {
+    if (op.titleChanged) {
+      const titleHash = sha256Hex(op.desiredTitle);
+      ops.push({
+        id: `update:${op.workItemId}:title=${titleHash}`,
+        kind: 'update-title',
+        workItemId: op.workItemId,
+        issueNumber: op.issueNumber,
+        target: titleHash,
+      });
+    }
+    if (op.markerFixNeeded) {
+      ops.push({
+        id: `update:${op.workItemId}:marker`,
+        kind: 'update-marker',
+        workItemId: op.workItemId,
+        issueNumber: op.issueNumber,
+      });
+    }
+  }
+
+  for (const op of diff.operations.issuesReopen) {
+    ops.push({
+      id: `reopen:${op.workItemId}`,
+      kind: 'reopen',
+      workItemId: op.workItemId,
+      issueNumber: op.issueNumber,
+    });
+  }
+
+  for (const op of diff.operations.issuesClose) {
+    ops.push({
+      id: `close:${op.workItemId}`,
+      kind: 'close',
+      workItemId: op.workItemId,
+      issueNumber: op.issueNumber,
+    });
+  }
+
+  for (const op of diff.operations.projectItemsAdd) {
+    ops.push({
+      id: `project-add:${op.workItemId}`,
+      kind: 'project-add',
+      workItemId: op.workItemId,
+      issueNumber: op.issueNumber,
+    });
+  }
+
+  for (const op of diff.operations.fieldUpdates) {
+    if (op.group !== undefined) {
+      const targetOptionId =
+        op.group.to === null
+          ? null
+          : op.group.optionId !== undefined
+            ? op.group.optionId
+            : (resolvedOptionIds.get(op.group.to) ?? null);
+      ops.push({
+        id: `field:${op.workItemId}:group=${targetOptionId ?? 'null'}`,
+        kind: 'field-group',
+        workItemId: op.workItemId,
+        issueNumber: op.issueNumber,
+        target: targetOptionId,
+      });
+    }
+    if (op.seq !== undefined) {
+      ops.push({
+        id: `field:${op.workItemId}:seq=${op.seq.to ?? 'null'}`,
+        kind: 'field-seq',
+        workItemId: op.workItemId,
+        issueNumber: op.issueNumber,
+        target: op.seq.to,
+      });
+    }
+  }
+
+  for (const op of diff.operations.blockedByAdd) {
+    ops.push({
+      id: `blocked-by-add:${op.workItemId}:${op.blockerWorkItemId}`,
+      kind: 'blocked-by-add',
+      workItemId: op.workItemId,
+      issueNumber: op.issueNumber,
+      blockerWorkItemId: op.blockerWorkItemId,
+    });
+  }
+
+  for (const op of diff.operations.blockedByRemove) {
+    ops.push({
+      id: `blocked-by-remove:${op.workItemId}:${op.blockerWorkItemId}`,
+      kind: 'blocked-by-remove',
+      workItemId: op.workItemId,
+      issueNumber: op.issueNumber,
+      blockerWorkItemId: op.blockerWorkItemId,
+    });
+  }
+
+  return ops;
+}
 
 function groupPrefixKey(label: string): string | null {
   const m = GROUP_LABEL_PREFIX_RE.exec(label.trim());
@@ -1523,12 +1967,71 @@ function computeGroupFieldOptionsDiff(
 export function computePlanDiff(
   filesPlan: FilesPlan,
   snapshot: RemotePlanSnapshot,
+  options: ComputePlanDiffOptions = {},
 ): PlanDiff {
   const groupFieldOptions = computeGroupFieldOptionsDiff(filesPlan.groups, snapshot.groupOptions);
   const plannedOptionIdByLabel = new Map<string, string>();
   for (const opt of groupFieldOptions.options) {
     if (opt.id !== null) {
       plannedOptionIdByLabel.set(opt.name, opt.id);
+    }
+  }
+
+  const localOnlySet = new Set(options.localOnly ?? []);
+  const filedElsewhere = [...(options.filedElsewhere ?? [])].sort((a, b) =>
+    a.workItemId.localeCompare(b.workItemId),
+  );
+  const filedElsewhereSet = new Set(filedElsewhere.map((f) => f.workItemId));
+  const duplicateMarkers = [...(options.duplicateMarkers ?? [])].sort((a, b) =>
+    a.workItemId.localeCompare(b.workItemId),
+  );
+  const duplicateMarkerSet = new Set(duplicateMarkers.map((d) => d.workItemId));
+  const adopts = (options.adopts ?? []).filter((a) => !localOnlySet.has(a.workItemId));
+  const ignoredMarkers = [...(options.ignoredMarkers ?? [])].sort(
+    (a, b) => a.issueNumber - b.issueNumber || a.workItemId.localeCompare(b.workItemId),
+  );
+
+  const blockerContext: PlanBlockerContext = options.context ?? {
+    repo: snapshot.repo,
+    projectNumber: snapshot.project?.number ?? null,
+    mapPath: '.gstack/roadmap-gh-map.json',
+    viewer: null,
+    trustedLogins: snapshot.trustedLogins,
+    trustedLoginsSource: 'viewer-default',
+  };
+  const emitBlockers = options.backend === 'mirror' || options.backend === undefined;
+
+  const manual: PlanManualItem[] = [];
+  const deferred: PlanDeferredItem[] = [];
+  const localOnly: string[] = [];
+  const blockers: PlanBlocker[] = [];
+
+  if (groupFieldOptions.changed) {
+    const finalOrder = groupFieldOptions.options.map((o) => o.name);
+    for (const opt of groupFieldOptions.options) {
+      if (opt.action === 'add') {
+        manual.push({
+          kind: 'group_option_add',
+          optionName: opt.name,
+          finalOrder,
+          detail: `Add Group option "${opt.name}" on Project`,
+        });
+      } else if (opt.action === 'rename') {
+        manual.push({
+          kind: 'group_option_rename',
+          optionName: opt.name,
+          previousName: opt.previousName,
+          finalOrder,
+          detail: `Rename Group option "${opt.previousName}" to "${opt.name}" on Project`,
+        });
+      }
+    }
+    if (groupFieldOptions.reordered) {
+      manual.push({
+        kind: 'group_option_reorder',
+        finalOrder,
+        detail: 'Reorder Group options on Project',
+      });
     }
   }
 
@@ -1542,9 +2045,19 @@ export function computePlanDiff(
   ]);
 
   // Precompute valid blocker targets: either an admitted remote member or an active item scheduled for creation.
-  const validBlockerTargets = new Set<string>(memberById.keys());
+  const validBlockerTargets = new Set<string>();
+  for (const id of memberById.keys()) {
+    if (!localOnlySet.has(id)) validBlockerTargets.add(id);
+  }
   for (const item of filesPlan.items) {
-    if (item.state === 'OPEN' && !memberById.has(item.workItemId) && !excludedMappedIds.has(item.workItemId)) {
+    if (
+      item.state === 'OPEN' &&
+      !localOnlySet.has(item.workItemId) &&
+      !filedElsewhereSet.has(item.workItemId) &&
+      !duplicateMarkerSet.has(item.workItemId) &&
+      !memberById.has(item.workItemId) &&
+      !excludedMappedIds.has(item.workItemId)
+    ) {
       validBlockerTargets.add(item.workItemId);
     }
   }
@@ -1558,7 +2071,70 @@ export function computePlanDiff(
   const blockedByAdd: PlanDiff['operations']['blockedByAdd'] = [];
   const blockedByRemove: PlanDiff['operations']['blockedByRemove'] = [];
 
+  const inspectRemoteMarker = (workItemId: string, remote: PlanMember): { markerFixNeeded: boolean } => {
+    if (remote.markerValid) return { markerFixNeeded: false };
+    const validIds = remote.markerValidIds ?? (remote.markerId ? [remote.markerId] : []);
+    const isDuplicate = remote.markerDuplicate ?? false;
+    const malformed = remote.markerMalformed ?? [];
+    const conflictingIds = validIds.filter((id) => id !== workItemId);
+
+    if (conflictingIds.length > 0 || validIds.length > 1) {
+      const foundLabel = validIds.join(', ');
+      manual.push({
+        kind: 'marker_conflict',
+        workItemId,
+        issueNumber: remote.issueNumber,
+        detail: `Issue #${remote.issueNumber} carries conflicting roadmap-gh marker(s) [${foundLabel}] (expected ${workItemId})`,
+      });
+      if (emitBlockers) {
+        blockers.push({
+          code: 'marker_conflict',
+          message: `Issue #${remote.issueNumber} for ${workItemId} carries conflicting roadmap-gh marker ID(s): ${foundLabel}`,
+          context: blockerContext,
+          sideEffects: 'none',
+          anchor: 'docs/plan-backends.md#marker_conflict',
+          fix: `Edit issue #${remote.issueNumber} to keep only <!-- roadmap-gh:id=${workItemId} -->, or fix the sync ID map entry.`,
+        });
+      }
+      return { markerFixNeeded: false };
+    }
+
+    if (malformed.length > 0) {
+      manual.push({
+        kind: 'marker_malformed',
+        workItemId,
+        issueNumber: remote.issueNumber,
+        detail: `Issue #${remote.issueNumber} (${workItemId}) carries malformed roadmap-gh marker(s): ${malformed.join(', ')}`,
+      });
+      return { markerFixNeeded: false };
+    }
+
+    if (isDuplicate) {
+      manual.push({
+        kind: 'marker_duplicate',
+        workItemId,
+        issueNumber: remote.issueNumber,
+        detail: `Issue #${remote.issueNumber} (${workItemId}) carries duplicate roadmap-gh markers`,
+      });
+      return { markerFixNeeded: false };
+    }
+
+    // Marker completely absent: eligible for marker repair.
+    return { markerFixNeeded: true };
+  };
+
   for (const item of filesPlan.items) {
+    if (localOnlySet.has(item.workItemId)) {
+      if (!localOnly.includes(item.workItemId)) {
+        localOnly.push(item.workItemId);
+      }
+      continue;
+    }
+
+    if (filedElsewhereSet.has(item.workItemId)) {
+      continue;
+    }
+
     const remote = memberById.get(item.workItemId);
 
     if (item.state === 'CLOSED') {
@@ -1570,7 +2146,8 @@ export function computePlanDiff(
             title: item.title,
           });
         }
-        if (!remote.markerValid) {
+        const { markerFixNeeded } = inspectRemoteMarker(item.workItemId, remote);
+        if (markerFixNeeded) {
           issuesUpdate.push({
             workItemId: item.workItemId,
             issueNumber: remote.issueNumber,
@@ -1587,16 +2164,27 @@ export function computePlanDiff(
 
     // Active (OPEN) Track or Future item
     const safeDesiredBlockers = item.blockedBy.filter(
-      (bId) => !excludedMappedIds.has(bId) && validBlockerTargets.has(bId),
+      (bId) => !excludedMappedIds.has(bId) && !localOnlySet.has(bId) && validBlockerTargets.has(bId),
     );
     if (!remote) {
       // Do not propose creating a duplicate issue if this workItemId is already
-      // mapped to an existing issue that was excluded by trust or node-ID policy.
-      if (excludedMappedIds.has(item.workItemId)) {
+      // mapped to an excluded issue or has duplicate trusted marker issues in discovery.
+      if (excludedMappedIds.has(item.workItemId) || duplicateMarkerSet.has(item.workItemId)) {
         continue;
+      }
+      const itemKind = item.kind ?? 'track';
+      if (itemKind !== 'future' && item.groupLabel !== null && !plannedOptionIdByLabel.has(item.groupLabel)) {
+        deferred.push({
+          workItemId: item.workItemId,
+          issueNumber: null,
+          field: 'group',
+          desiredValue: item.groupLabel,
+          reason: 'group_option_missing',
+        });
       }
       issuesCreate.push({
         workItemId: item.workItemId,
+        kind: itemKind,
         trackId: item.trackId,
         title: item.title,
         bodyMarker: formatWorkItemMarker(item.workItemId),
@@ -1616,7 +2204,7 @@ export function computePlanDiff(
     }
 
     const titleChanged = remote.title !== item.title;
-    const markerFixNeeded = !remote.markerValid;
+    const { markerFixNeeded } = inspectRemoteMarker(item.workItemId, remote);
     if (titleChanged || markerFixNeeded) {
       issuesUpdate.push({
         workItemId: item.workItemId,
@@ -1638,16 +2226,30 @@ export function computePlanDiff(
       }
 
       const plannedGroupOptionId = item.groupLabel !== null ? plannedOptionIdByLabel.get(item.groupLabel) ?? null : null;
+      const groupOptionMissing = item.groupLabel !== null && plannedGroupOptionId === null;
+      if (groupOptionMissing) {
+        deferred.push({
+          workItemId: item.workItemId,
+          issueNumber: remote.issueNumber,
+          field: 'group',
+          desiredValue: item.groupLabel!,
+          reason: 'group_option_missing',
+        });
+      }
+
       const groupChanged =
-        plannedGroupOptionId !== null && remote.groupOptionId !== null
+        !groupOptionMissing &&
+        (plannedGroupOptionId !== null && remote.groupOptionId !== null
           ? remote.groupOptionId !== plannedGroupOptionId
-          : remote.groupOptionName !== item.groupLabel;
+          : remote.groupOptionName !== item.groupLabel);
       const seqChanged = remote.seq !== item.seq;
       if (groupChanged || seqChanged) {
         fieldUpdates.push({
           workItemId: item.workItemId,
           issueNumber: remote.issueNumber,
-          ...(groupChanged ? { group: { from: remote.groupOptionName, to: item.groupLabel } } : {}),
+          ...(groupChanged
+            ? { group: { from: remote.groupOptionName, to: item.groupLabel, optionId: plannedGroupOptionId } }
+            : {}),
           ...(seqChanged ? { seq: { from: remote.seq, to: item.seq } } : {}),
         });
       }
@@ -1674,9 +2276,80 @@ export function computePlanDiff(
     }
   }
 
+  // Plan-time blockers (mirror mode)
+  if (emitBlockers) {
+    if (options.backend === 'mirror' && options.context !== undefined) {
+      const trustedSet = new Set(snapshot.trustedLogins.map((l) => l.toLowerCase()));
+      const viewer = options.context.viewer;
+      if (!viewer || !trustedSet.has(viewer.toLowerCase())) {
+        const viewerLabel = viewer ?? 'unknown';
+        blockers.push({
+          code: 'viewer_not_trusted',
+          message: `Authenticated viewer "${viewerLabel}" is not in trustedLogins (${snapshot.trustedLogins.join(', ')})`,
+          context: blockerContext,
+          sideEffects: 'none',
+          anchor: 'docs/plan-backends.md#viewer_not_trusted',
+          fix: `Add "${viewerLabel}" to trustedLogins in ${blockerContext.mapPath}, or pass --trusted-login ${viewerLabel}.`,
+        });
+      }
+    }
+
+    for (const dup of duplicateMarkers) {
+      const nums = [...dup.issueNumbers].sort((a, b) => a - b);
+      const list = nums.map((n) => `#${n}`).join(', ');
+      blockers.push({
+        code: 'duplicate_marker',
+        message: `Work item ${dup.workItemId} has duplicate trusted marker issues: ${list}`,
+        context: blockerContext,
+        sideEffects: 'none',
+        anchor: 'docs/plan-backends.md#duplicate_marker',
+        fix: `Remove the roadmap-gh marker from one of ${list}, or close the extra issue.`,
+      });
+    }
+
+    for (const op of issuesCreate) {
+      if (op.title.length > MAX_ISSUE_TITLE_LENGTH) {
+        blockers.push({
+          code: 'title_too_long',
+          message: `Planned issue title for ${op.workItemId} is ${op.title.length} characters (maximum ${MAX_ISSUE_TITLE_LENGTH})`,
+          context: blockerContext,
+          sideEffects: 'none',
+          anchor: 'docs/plan-backends.md#title_too_long',
+          fix: `Shorten the title for ${op.workItemId} in ROADMAP.md to at most ${MAX_ISSUE_TITLE_LENGTH} characters.`,
+        });
+      }
+    }
+    for (const op of issuesUpdate) {
+      if (op.titleChanged && op.desiredTitle.length > MAX_ISSUE_TITLE_LENGTH) {
+        blockers.push({
+          code: 'title_too_long',
+          message: `Planned title update for #${op.issueNumber} (${op.workItemId}) is ${op.desiredTitle.length} characters (maximum ${MAX_ISSUE_TITLE_LENGTH})`,
+          context: blockerContext,
+          sideEffects: 'none',
+          anchor: 'docs/plan-backends.md#title_too_long',
+          fix: `Shorten the title for ${op.workItemId} in ROADMAP.md to at most ${MAX_ISSUE_TITLE_LENGTH} characters.`,
+        });
+      }
+    }
+  }
+
+  const operations: PlanDiff['operations'] = {
+    groupFieldOptions,
+    issuesCreate,
+    issuesUpdate,
+    issuesClose,
+    issuesReopen,
+    projectItemsAdd,
+    fieldUpdates,
+    blockedByAdd,
+    blockedByRemove,
+  };
+
+  const executionOperations = operationIdentity({ operations, adopts }, plannedOptionIdByLabel);
+
   const totalOperations =
-    (groupFieldOptions.changed ? 1 : 0) +
     issuesCreate.length +
+    adopts.length +
     issuesUpdate.length +
     issuesClose.length +
     issuesReopen.length +
@@ -1685,11 +2358,52 @@ export function computePlanDiff(
     blockedByAdd.length +
     blockedByRemove.length;
 
+  const counts: PlanCounts = {
+    executable: executionOperations.length,
+    manual: manual.length,
+    deferred: deferred.length,
+    createsTrack: issuesCreate.filter((c) => c.kind !== 'future').length,
+    createsFuture: issuesCreate.filter((c) => c.kind === 'future').length,
+    adopts: adopts.length,
+    updates: issuesUpdate.length,
+    closes: issuesClose.length,
+    reopens: issuesReopen.length,
+    projectAdds: projectItemsAdd.length,
+    fieldUpdates: fieldUpdates.length,
+    blockedByAdds: blockedByAdd.length,
+    blockedByRemoves: blockedByRemove.length,
+  };
+
+  const inputs = [...(options.inputs ?? filesPlan.inputs ?? [])].sort((a, b) => a.path.localeCompare(b.path));
+  const repoVisibility = snapshot.repoVisibility ?? null;
+  const projectNumber = snapshot.project?.number ?? null;
+
+  const planId = sha256Hex(
+    canonicalJson({
+      adopts,
+      deferred,
+      executionOperations,
+      filedElsewhere,
+      inputs,
+      localOnly,
+      manual,
+      projectNumber,
+      repo: snapshot.repo,
+      repoVisibility,
+      snapshotFingerprint: snapshot.fingerprint,
+    }),
+  );
+
+  const hasChanges =
+    totalOperations > 0 || manual.length > 0 || deferred.length > 0 || blockers.length > 0;
+
   return {
     schema: PLAN_SCHEMA,
-    status: totalOperations === 0 ? 'in-sync' : 'changes',
+    status: hasChanges ? 'changes' : 'in-sync',
+    planId,
     repo: snapshot.repo,
-    projectNumber: snapshot.project?.number ?? null,
+    repoVisibility,
+    projectNumber,
     snapshotFingerprint: snapshot.fingerprint,
     dueDateFieldsUntouched: snapshot.project?.dueDateFieldsUntouched ?? [],
     excludedSummary: {
@@ -1699,16 +2413,17 @@ export function computePlanDiff(
       nodeIdMismatch: (snapshot.excluded.nodeIdMismatch ?? []).length,
     },
     totalOperations,
-    operations: {
-      groupFieldOptions,
-      issuesCreate,
-      issuesUpdate,
-      issuesClose,
-      issuesReopen,
-      projectItemsAdd,
-      fieldUpdates,
-      blockedByAdd,
-      blockedByRemove,
-    },
+    counts,
+    inputs,
+    adopts,
+    ignoredMarkers,
+    manual,
+    deferred,
+    localOnly,
+    filedElsewhere,
+    blockers,
+    executionOperations,
+    ...(options.discovery ? { discovery: options.discovery } : {}),
+    operations,
   };
 }
