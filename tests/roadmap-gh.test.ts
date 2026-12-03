@@ -4806,6 +4806,28 @@ describe('Track 118A-1e: map writer, trust pinning and lock path', () => {
     expect(prepared.session.bytes?.toString()).toBe(bytes);
   });
 
+  test('relative explicit map preparation keeps the reader path through a repository alias', () => {
+    const physicalParent = freshDir('1e-explicit-physical');
+    const repo = join(physicalParent, 'repo');
+    mkdirSync(repo);
+    const aliasParent = freshDir('1e-explicit-logical');
+    const alias = join(aliasParent, 'repo');
+    symlinkSync(repo, alias);
+    const expectedPath = join(aliasParent, 'map.json');
+    const expectedBytes = serializeIdMap({ schema: ID_MAP_SCHEMA, items: {} });
+    const otherBytes = serializeIdMap({ schema: ID_MAP_SCHEMA, items: { 'wi-1111': { issueNumber: 1 } } });
+    writeFileSync(expectedPath, expectedBytes);
+    writeFileSync(join(physicalParent, 'map.json'), otherBytes);
+
+    const read = readIdMap(alias, '../map.json');
+    const prepared = prepareIdMapWrite(alias, '../map.json');
+    if (!read.ok) throw new Error(read.detail);
+    if (!prepared.ok) throw new Error(prepared.detail);
+    expect(read.path).toBe(expectedPath);
+    expect(prepared.session.path).toBe(read.path);
+    expect(prepared.session.bytes).toEqual(read.bytes);
+  });
+
   test('missing map is created by exclusive create, round-trips through readIdMap, and leaves no tmp files', () => {
     const repo = freshDir('1e-create');
     const prep = prepareIdMapWrite(repo);
@@ -5051,6 +5073,61 @@ describe('Track 118A-1e: map writer, trust pinning and lock path', () => {
       process.umask(previousUmask);
     }
     expect(statSync(mapPath).mode & 0o777).toBe(0o600);
+  });
+
+  test('the writer preserves an existing map if the umask would make its replacement unreadable', () => {
+    const repo = freshDir('1e-unreadable-replacement');
+    const mapPath = join(repo, 'map.json');
+    const bytes = serializeIdMap({ schema: ID_MAP_SCHEMA, items: {} });
+    writeFileSync(mapPath, bytes);
+    chmodSync(mapPath, 0o600);
+    const prepared = prepareIdMapWrite(repo, mapPath);
+    if (!prepared.ok) throw new Error(prepared.detail);
+
+    const previousUmask = process.umask(0o400);
+    try {
+      expect(() => writeIdMap(prepared.session, {
+        items: { 'wi-1111': { issueNumber: 1 } },
+        trustedLogins: ['alice'],
+        repo: 'acme/repo',
+        projectNumber: 1,
+      })).toThrow('lacks owner read permission');
+    } finally {
+      process.umask(previousUmask);
+      // Restore readability for the comparison even on a failing-before run.
+      chmodSync(mapPath, 0o600);
+    }
+    expect(readFileSync(mapPath, 'utf8')).toBe(bytes);
+    expect(readdirSync(repo)).toEqual(['map.json']);
+  });
+
+  test('the original explicit map directory is cleaned if its alias changes during the write', () => {
+    const repo = freshDir('1e-retarget-repo');
+    const originalDir = freshDir('1e-retarget-original');
+    const newDir = freshDir('1e-retarget-new');
+    const alias = join(repo, 'map-dir');
+    symlinkSync(originalDir, alias);
+    const bytes = serializeIdMap({ schema: ID_MAP_SCHEMA, items: {} });
+    const physicalMap = join(originalDir, 'map.json');
+    writeFileSync(physicalMap, bytes);
+    const prepared = prepareIdMapWrite(repo, join(alias, 'map.json'));
+    if (!prepared.ok) throw new Error(prepared.detail);
+
+    const result = writeIdMap(prepared.session, {
+      items: { 'wi-1111': { issueNumber: 1 } },
+      trustedLogins: ['alice'],
+      repo: 'acme/repo',
+      projectNumber: 1,
+    }, {
+      beforeCommit: () => {
+        rmSync(alias);
+        symlinkSync(newDir, alias);
+      },
+    });
+    expect(result).toMatchObject({ ok: false, code: 'map_changed' });
+    expect(readFileSync(physicalMap, 'utf8')).toBe(bytes);
+    expect(readdirSync(originalDir)).toEqual(['map.json']);
+    expect(readdirSync(newDir)).toEqual([]);
   });
 
   test('a failed commit callback leaves the existing map bytes and removes the temp file', () => {

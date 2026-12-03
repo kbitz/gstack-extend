@@ -873,7 +873,7 @@ export function prepareIdMapWrite(
 ): PrepareIdMapWriteResult {
   const explicit = mapPath !== undefined;
   let readRoot = repoRoot;
-  if (mapPath === undefined || (options?.cwd === undefined && !isAbsolute(mapPath))) {
+  if (!explicit) {
     try {
       // The public reader keeps its legacy resolution, so require an unambiguous root.
       readRoot = canonicalizePath(repoRoot, 'existing');
@@ -884,7 +884,7 @@ export function prepareIdMapWrite(
       return {
         ok: false,
         code: 'invalid_map',
-        path: mapPath === undefined ? join(repoRoot, DEFAULT_ID_MAP_REL) : resolve(repoRoot, mapPath),
+        path: join(repoRoot, DEFAULT_ID_MAP_REL),
         detail: `Unable to resolve repository root "${repoRoot}": ${errMsg(error)}`,
         fix: 'Verify repository path symlinks and permissions.',
       };
@@ -1140,7 +1140,13 @@ export function writeIdMap(
   }
   let closed = false;
   let tempPresent = true;
+  let tempIdentity: { dev: number; ino: number } | null = null;
   try {
+    const opened = fstatSync(fd);
+    tempIdentity = { dev: opened.dev, ino: opened.ino };
+    if ((opened.mode & 0o400) === 0) {
+      throw new Error(`Temporary ID map "${tempPath}" lacks owner read permission. Check the umask.`);
+    }
     writeFileSync(fd, nextBytes);
     fsyncSync(fd);
     closeSync(fd);
@@ -1156,6 +1162,12 @@ export function writeIdMap(
       const st = lstatSync(targetPath);
       if (!st.isFile()) {
         return failChanged(`ID map target "${targetPath}" became a symlink or non-regular file.`);
+      }
+      if (session.bytes === null) {
+        return failChanged(`ID map "${targetPath}" appeared between read and create.`);
+      }
+      if (existingMode !== null && (st.mode & 0o777) !== existingMode) {
+        return failChanged(`ID map "${targetPath}" permissions changed during the write.`);
       }
       const current = readMapFileForWrite(targetPath);
       if (current === null) return failChanged(`ID map target "${targetPath}" became a non-regular file.`);
@@ -1183,6 +1195,9 @@ export function writeIdMap(
     }
 
     if (session.bytes !== null && nextBytes.equals(session.bytes)) {
+      if (!verifyParentForWrite(session)) {
+        return failChanged(`ID map parent "${session.parentRealPath}" changed before completing the write.`);
+      }
       removeMapTempFile(tempPath);
       tempPresent = false;
       return {
@@ -1240,9 +1255,15 @@ export function writeIdMap(
     if (!closed) {
       try { closeSync(fd); } catch { /* ignore */ }
     }
-    if (tempPresent) {
+    if (tempPresent && tempIdentity !== null) {
       try {
-        if (verifyParentForWrite(session)) removeMapTempFile(tempPath);
+        // A moved explicit alias does not prevent cleanup in the original physical directory.
+        if (isRealMapDirectory(session.parentRealPath)) {
+          const current = lstatSync(tempPath);
+          if (current.dev === tempIdentity.dev && current.ino === tempIdentity.ino) {
+            removeMapTempFile(tempPath);
+          }
+        }
       } catch {
         // Keep the original refusal or error if the temporary file cannot be removed.
       }
