@@ -1,0 +1,11 @@
+### [review:files=src/roadmap-gh/config.ts|tests/roadmap-gh.test.ts] Test gap: Unknown ID-map keys stay readable
+- **ID:** wi-fe6ff5
+- **Filed by:** worker
+- **Test gap:** no demonstrated defect; filed under `test-gaps=record`
+- **Description:** The legacy reader may ignore extension keys while the writer must refuse maps containing them. The existing fixture asserts only the writer refusal.
+- **Hypothesis (untested):** Use the same file for both calls and check that the reader returns the recognized fields.
+- **Upstream severity:** INFORMATIONAL
+- **Found in:** src/roadmap-gh/config.ts:747
+- **Evidence:** Step 7 compared the existing unknown-key fixture with both call paths. No failure was reproduced.
+- **Context:** Filed by /review-and-prep on https://github.com/kbitz/gstack-extend/pull/363 at fbe58d4 (2026-12-03).
+- **Effort:** ? (user triages in /roadmap)
