@@ -10,8 +10,11 @@
 import { createHash, randomBytes } from 'node:crypto';
 import {
   closeSync,
+  constants,
   existsSync,
+  fchmodSync,
   fsyncSync,
+  fstatSync,
   linkSync,
   lstatSync,
   mkdirSync,
@@ -745,6 +748,25 @@ export function readIdMap(
   mapPath?: string,
   options?: { cwd?: string },
 ): ReadIdMapResult {
+  return readIdMapForUse(repoRoot, mapPath, options);
+}
+
+function readMapBytesForWrite(path: string): Buffer | null {
+  // Check the opened file too, since the path can change after lstat.
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    return fstatSync(fd).isFile() ? readFileSync(fd) : null;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function readIdMapForUse(
+  repoRoot: string,
+  mapPath?: string,
+  options?: { cwd?: string },
+  usage: 'read' | 'write' = 'read',
+): ReadIdMapResult {
   const isExplicit = mapPath !== undefined;
   const resolvedPath = isExplicit
     ? resolve(options?.cwd ?? repoRoot, mapPath)
@@ -768,6 +790,12 @@ export function readIdMap(
     }
   }
 
+  const refuseExplicitFile = () => failMap(
+    `Refusing symlinked or non-regular explicit ID map at "${resolvedPath}".`,
+    'Pass a regular file path to --map <path>.',
+  );
+  if (usage === 'write' && isExplicit && !lstat.isFile()) return refuseExplicitFile();
+
   if (!isExplicit) {
     // Refuse symlinks (including dangling symlinks) or files resolving outside the repository for repo-discovered default ID maps.
     if (lstat.isSymbolicLink() || !lstat.isFile()) {
@@ -783,9 +811,13 @@ export function readIdMap(
     }
   }
 
-  let bytes: Buffer;
-  try { bytes = readFileSync(resolvedPath); } catch (error) {
+  let bytes: Buffer | null;
+  try { bytes = usage === 'write' ? readMapBytesForWrite(resolvedPath) : readFileSync(resolvedPath); } catch (error) {
     return failMap(`Unable to read ID map at ${resolvedPath}: ${errMsg(error)}`, FIX_READ);
+  }
+  if (bytes === null) {
+    if (isExplicit) return refuseExplicitFile();
+    return failMap(`Refusing non-regular ID map at ${resolvedPath}.`, FIX_READ);
   }
 
   let parsed: unknown;
@@ -818,10 +850,9 @@ function copyIdMapItem(entry: IdMapItem): IdMapItem {
  * - 2-space indentation with a trailing newline.
  */
 export function serializeIdMap(map: SyncIdMap): string {
-  const sortedItems: Record<string, IdMapItem> = {};
-  for (const workItemId of Object.keys(map.items).sort()) {
-    sortedItems[workItemId] = copyIdMapItem(map.items[workItemId]!);
-  }
+  const sortedItems = Object.fromEntries(Object.keys(map.items).sort().map(
+    (workItemId) => [workItemId, copyIdMapItem(map.items[workItemId]!)],
+  ));
   const canonical: Record<string, unknown> = { schema: map.schema };
   if (map.repo !== undefined) canonical.repo = map.repo;
   if (map.projectNumber !== undefined) canonical.projectNumber = map.projectNumber;
@@ -841,7 +872,22 @@ export function prepareIdMapWrite(
   options?: { cwd?: string },
 ): PrepareIdMapWriteResult {
   const explicit = mapPath !== undefined;
-  const read = readIdMap(repoRoot, mapPath, options);
+  let readRoot = repoRoot;
+  if (!explicit) {
+    try {
+      // Read and write the same physical default map, even when repoRoot is an alias.
+      readRoot = canonicalizePath(repoRoot, true);
+    } catch (error) {
+      return {
+        ok: false,
+        code: 'invalid_map',
+        path: join(repoRoot, DEFAULT_ID_MAP_REL),
+        detail: `Unable to resolve repository root "${repoRoot}": ${errMsg(error)}`,
+        fix: 'Verify repository path symlinks and permissions.',
+      };
+    }
+  }
+  const read = readIdMapForUse(readRoot, mapPath, options, 'write');
   if (!read.ok) return read;
 
   const failMap = (detail: string, fix: string): PrepareIdMapWriteResult => ({
@@ -874,7 +920,7 @@ export function prepareIdMapWrite(
 
   let canonicalRepoRoot: string;
   try {
-    canonicalRepoRoot = realpathSync(repoRoot);
+    canonicalRepoRoot = realpathSync(readRoot);
   } catch (error) {
     return failMap(
       `Unable to resolve repository root "${repoRoot}": ${errMsg(error)}`,
@@ -944,18 +990,29 @@ export function prepareIdMapWrite(
   };
 }
 
-function verifyParentForWrite(session: IdMapWriteSession): boolean {
+function isRealMapDirectory(path: string): boolean {
+  return lstatSync(path).isDirectory() && realpathSync(path) === path;
+}
+
+function verifyParentForWrite(session: IdMapWriteSession, beforeDefaultMkdir = false): boolean {
   try {
     if (!session.explicit) {
-      const st = lstatSync(session.parentRealPath);
-      if (st.isSymbolicLink() || !st.isDirectory()) return false;
-      return realpathSync(session.parentRealPath) === session.parentRealPath;
+      return isRealMapDirectory(beforeDefaultMkdir ? session.repoRoot : session.parentRealPath);
     }
-    return realpathSync(dirname(session.path)) === session.parentRealPath;
+    return isRealMapDirectory(session.parentRealPath)
+      && realpathSync(dirname(session.path)) === session.parentRealPath;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | null)?.code;
     if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP') return false;
     throw error;
+  }
+}
+
+function removeMapTempFile(path: string): void {
+  try {
+    unlinkSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw error;
   }
 }
 
@@ -989,15 +1046,10 @@ export function writeIdMap(
   });
 
   // 1. Build the next map from a copy of session.map.
-  const nextItems: Record<string, IdMapItem> = {};
-  for (const [workItemId, entry] of Object.entries(session.map.items)) {
-    nextItems[workItemId] = copyIdMapItem(entry);
-  }
-  for (const [workItemId, entry] of Object.entries(update.items)) {
-    nextItems[workItemId] = copyIdMapItem(entry);
-  }
-
-  const nextMap: SyncIdMap = { schema: ID_MAP_SCHEMA, items: nextItems };
+  const nextMap: SyncIdMap = {
+    schema: ID_MAP_SCHEMA,
+    items: { ...session.map.items, ...update.items },
+  };
   if (!session.exists) {
     nextMap.repo = update.repo;
     nextMap.projectNumber = update.projectNumber;
@@ -1030,19 +1082,20 @@ export function writeIdMap(
   const nextBytes = Buffer.from(nextText, 'utf8');
   const validated = parseIdMapValue(JSON.parse(nextText), session.path);
   if (!validated.ok) return failUpdate(validated.detail, validated.fix);
-  if (validated.ignoredKeys.length > 0) {
-    return failUpdate(
-      `${session.path}: unexpected keys in serialized map: ${validated.ignoredKeys.join(', ')}`,
-      'Ensure the map update contains only schema-defined fields.',
-    );
-  }
 
   // 3. Create the default parent directory if needed, then verify the parent chain before writing temp.
   if (!session.explicit && !session.exists) {
+    if (!verifyParentForWrite(session, true)) {
+      return failChanged(`Repository root "${session.repoRoot}" changed before creating the ID map parent.`);
+    }
     try {
       mkdirSync(session.parentRealPath);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException | null)?.code !== 'EEXIST') throw error;
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP') {
+        return failChanged(`Repository root "${session.repoRoot}" changed while creating the ID map parent.`);
+      }
+      if (code !== 'EEXIST') throw error;
     }
   }
   if (!verifyParentForWrite(session)) {
@@ -1051,13 +1104,36 @@ export function writeIdMap(
 
   // 4. Write the temp file exclusively, fsync, and close.
   const mapBase = basename(session.path);
+  const targetPath = join(session.parentRealPath, mapBase);
+  let existingMode: number | null = null;
+  if (session.exists) {
+    try {
+      const st = lstatSync(targetPath);
+      if (!st.isFile()) return failChanged(`ID map target "${targetPath}" became a symlink or non-regular file.`);
+      existingMode = st.mode & 0o777;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw error;
+      return failChanged(`ID map "${targetPath}" disappeared between read and write.`);
+    }
+  }
   const tempPath = join(
     session.parentRealPath,
     `.${mapBase}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`,
   );
-  const fd = openSync(tempPath, 'wx', 0o666);
-  let closed = false;
+  let fd: number;
   try {
+    fd = openSync(tempPath, 'wx', existingMode ?? 0o666);
+  } catch (error) {
+    if (!verifyParentForWrite(session)) {
+      return failChanged(`ID map parent "${session.parentRealPath}" changed before opening the temporary file.`);
+    }
+    throw error;
+  }
+  let closed = false;
+  let tempPresent = true;
+  try {
+    // Carry forward existing permission bits before the temp file contains data.
+    if (existingMode !== null) fchmodSync(fd, existingMode);
     writeFileSync(fd, nextBytes);
     fsyncSync(fd);
     closeSync(fd);
@@ -1068,20 +1144,21 @@ export function writeIdMap(
       return failChanged(`ID map parent "${session.parentRealPath}" changed or failed realpath verification before commit.`);
     }
 
-    const targetPath = join(session.parentRealPath, mapBase);
     let diskBytes: Buffer | null = null;
     try {
       const st = lstatSync(targetPath);
-      if (st.isSymbolicLink() || !st.isFile()) {
+      if (!st.isFile()) {
         return failChanged(`ID map target "${targetPath}" became a symlink or non-regular file.`);
       }
-      diskBytes = readFileSync(targetPath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
-        diskBytes = null;
-      } else {
-        throw error;
+      if (existingMode !== null && (st.mode & 0o777) !== existingMode) {
+        return failChanged(`ID map "${targetPath}" permissions changed during the write.`);
       }
+      diskBytes = readMapBytesForWrite(targetPath);
+      if (diskBytes === null) return failChanged(`ID map target "${targetPath}" became a non-regular file.`);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ELOOP') return failChanged(`ID map target "${targetPath}" became a symlink.`);
+      if (code !== 'ENOENT') throw error;
     }
 
     if ((diskBytes === null) !== (session.bytes === null)) {
@@ -1107,6 +1184,9 @@ export function writeIdMap(
 
     // 6. Test seam after compare and before commit.
     options?.beforeCommit?.();
+    if (!verifyParentForWrite(session)) {
+      return failChanged(`ID map parent "${session.parentRealPath}" changed before commit.`);
+    }
 
     // 7. Commit: rename for existing map, exclusive link + unlink for first create.
     if (session.exists) {
@@ -1120,8 +1200,9 @@ export function writeIdMap(
         }
         throw error;
       }
-      unlinkSync(tempPath);
+      removeMapTempFile(tempPath);
     }
+    tempPresent = false;
 
     // 8. Best-effort directory fsync.
     try {
@@ -1147,28 +1228,24 @@ export function writeIdMap(
     if (!closed) {
       try { closeSync(fd); } catch { /* ignore */ }
     }
-    try {
-      unlinkSync(tempPath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
-        // Best-effort cleanup; avoid masking a primary error.
-      }
-    }
+    if (tempPresent) removeMapTempFile(tempPath);
   }
 }
 
 const MAX_SYMLINK_HOPS = 40;
 
 /** Canonicalize a path physically, expanding symlinks left-to-right before `..` even on dangling targets. */
-function canonicalizePath(targetPath: string): string {
-  try {
-    return realpathSync(targetPath);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException | null)?.code;
-    if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
-  }
-
+function canonicalizePath(targetPath: string, preserveParentSegments = false): string {
   const splitRe = process.platform === 'win32' ? /[\\/]+/ : /\/+/;
+  // Bun's realpathSync normalizes '..' before resolving symlinks in its input.
+  if (!preserveParentSegments || !targetPath.split(splitRe).includes('..')) {
+    try {
+      return realpathSync(targetPath);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
+    }
+  }
   let cur = isAbsolute(targetPath) ? parse(targetPath).root : realpathSync(process.cwd());
   const tail = isAbsolute(targetPath) ? targetPath.slice(cur.length) : targetPath;
   const queue = tail.split(splitRe);
@@ -1466,6 +1543,10 @@ export function resolveStagingDir(
 
 const FIX_APPLY_LOCK_PATH = 'Set GSTACK_STATE_ROOT to an absolute writable directory outside the repository.';
 
+function appendUnresolvedPath(parent: string, child: string): string {
+  return parent.endsWith(sep) ? parent + child : parent + sep + child;
+}
+
 /**
  * Resolve the raw external state root for `roadmap-gh apply` locks and ledgers.
  * Precedence: first non-empty absolute trimmed `GSTACK_STATE_ROOT`, then `GSTACK_HOME`,
@@ -1483,8 +1564,8 @@ export function resolveApplyStateRoot(env: NodeJS.ProcessEnv = process.env): Res
     skippedRelative.push(key);
   }
 
-  const rawEnvHome = env['HOME']?.trim() ?? '';
-  if (rawEnvHome !== '' && !isAbsolute(rawEnvHome)) {
+  const rawEnvHome = env['HOME'] ?? '';
+  if (rawEnvHome.trim() !== '' && !isAbsolute(rawEnvHome)) {
     skippedRelative.push('HOME');
   }
 
@@ -1501,7 +1582,7 @@ export function resolveApplyStateRoot(env: NodeJS.ProcessEnv = process.env): Res
     };
   }
 
-  return { ok: true, root: join(home, '.gstack'), source: 'HOME', skippedRelative };
+  return { ok: true, root: appendUnresolvedPath(home, '.gstack'), source: 'HOME', skippedRelative };
 }
 
 /**
@@ -1541,7 +1622,7 @@ export function resolveApplyLockPaths(
 
   let canonicalRepo: string;
   try {
-    canonicalRepo = canonicalizePath(repoRoot);
+    canonicalRepo = canonicalizePath(repoRoot, true);
   } catch (error) {
     const errCode = (error as NodeJS.ErrnoException | null)?.code;
     const codeNote = errCode ? ` (${errCode})` : '';
@@ -1551,20 +1632,30 @@ export function resolveApplyLockPaths(
   const gitRoot = findContainmentGitWorktreeRoot(canonicalRepo);
   const containmentRoot = gitRoot !== null && isInsideOrEqual(canonicalRepo, gitRoot) ? gitRoot : canonicalRepo;
 
-  const rawLocksDir = join(stateRootRes.root, 'roadmap-gh', 'locks');
+  const rawLocksDir = appendUnresolvedPath(stateRootRes.root, join('roadmap-gh', 'locks'));
   let canonicalLocksDir: string;
+  let stateDirectories: string[];
   try {
-    canonicalLocksDir = canonicalizePath(rawLocksDir);
+    const canonicalStateRoot = canonicalizePath(stateRootRes.root, true);
+    const canonicalLockParent = canonicalizePath(join(canonicalStateRoot, 'roadmap-gh'), true);
+    canonicalLocksDir = canonicalizePath(join(canonicalLockParent, 'locks'), true);
+    stateDirectories = [canonicalLocksDir, canonicalLockParent, canonicalStateRoot];
+    if (stateRootRes.source === 'HOME') {
+      stateDirectories.push(canonicalizePath(dirname(stateRootRes.root), true));
+    }
   } catch (error) {
     const errCode = (error as NodeJS.ErrnoException | null)?.code;
     const codeNote = errCode ? ` (${errCode})` : '';
     return failLock(rawLocksDir, `Unable to resolve lock directory "${rawLocksDir}"${codeNote}: ${errMsg(error)}`);
   }
 
-  if (isInsideOrEqual(canonicalLocksDir, canonicalRepo) || isInsideOrEqual(canonicalLocksDir, containmentRoot)) {
+  const insideWorktree = stateDirectories.find(
+    (directory) => isInsideOrEqual(directory, canonicalRepo) || isInsideOrEqual(directory, containmentRoot),
+  );
+  if (insideWorktree !== undefined) {
     return failLock(
       canonicalLocksDir,
-      `Refusing lock directory "${canonicalLocksDir}" (from ${stateRootRes.source}) because it resolves inside the repository work tree "${containmentRoot}".`,
+      `Refusing lock directory "${canonicalLocksDir}" (from ${stateRootRes.source}) because "${insideWorktree}" resolves inside the repository work tree "${containmentRoot}".`,
     );
   }
 

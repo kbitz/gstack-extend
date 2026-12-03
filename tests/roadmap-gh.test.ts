@@ -4588,9 +4588,6 @@ describe('Track 118A-1c: plan pipeline extraction', () => {
 
 describe('Track 118A-1e: map writer, trust pinning and lock path', () => {
   test('serializeIdMap produces exact canonical bytes from shuffled, 4-space, no-trailing-newline input', () => {
-    const repo = freshDir('1e-canon');
-    mkdirSync(join(repo, '.gstack'), { recursive: true });
-    const mapPath = join(repo, '.gstack', 'roadmap-gh-map.json');
     const handWritten = [
       '{',
       '    "items": {',
@@ -4612,11 +4609,6 @@ describe('Track 118A-1e: map writer, trust pinning and lock path', () => {
       '    "schema": "roadmap-gh-map/v1"',
       '}',
     ].join('\n');
-    writeFileSync(mapPath, handWritten, 'utf8');
-
-    const read = readIdMap(repo);
-    expect(read.ok).toBe(true);
-    if (!read.ok) throw new Error(read.detail);
 
     const expected =
       '{\n' +
@@ -4645,7 +4637,7 @@ describe('Track 118A-1e: map writer, trust pinning and lock path', () => {
       '  }\n' +
       '}\n';
 
-    expect(serializeIdMap(read.map)).toBe(expected);
+    expect(serializeIdMap(JSON.parse(handWritten) as SyncIdMap)).toBe(expected);
   });
 
   test('two branches that adopt the same issues in different orders produce identical bytes', () => {
@@ -4770,6 +4762,37 @@ describe('Track 118A-1e: map writer, trust pinning and lock path', () => {
       expect(resAbsent.session.parentRealPath).toBe(join(realpathSync(repo), '.gstack'));
     }
     expect(existsSync(join(repo, '.gstack'))).toBe(false);
+  });
+
+  test('explicit map preparation rejects a directory as a non-regular file', () => {
+    const repo = freshDir('1e-explicit-directory');
+    const directoryPath = join(repo, 'map-directory');
+    mkdirSync(directoryPath);
+    const prepared = prepareIdMapWrite(repo, directoryPath);
+    expect(prepared.ok).toBe(false);
+    if (prepared.ok) throw new Error('Expected the map directory to be refused');
+    expect(prepared.code).toBe('invalid_map');
+    expect(prepared.detail).toContain('non-regular explicit ID map');
+    expect(readdirSync(directoryPath)).toEqual([]);
+  });
+
+  test('an aliased repository uses the physical default map for preparation', () => {
+    const repo = freshDir('1e-physical-repo');
+    const nested = join(repo, 'nested');
+    mkdirSync(nested);
+    const alias = join(freshDir('1e-physical-repo-parent'), 'alias');
+    symlinkSync(nested, alias);
+    const mapDir = join(repo, '.gstack');
+    mkdirSync(mapDir);
+    const mapPath = join(mapDir, 'roadmap-gh-map.json');
+    const bytes = serializeIdMap({ schema: ID_MAP_SCHEMA, items: { 'wi-1111': { issueNumber: 1 } } });
+    writeFileSync(mapPath, bytes);
+
+    const prepared = prepareIdMapWrite(`${alias}/..`);
+    if (!prepared.ok) throw new Error(prepared.detail);
+    expect(prepared.session.repoRoot).toBe(realpathSync(repo));
+    expect(prepared.session.path).toBe(realpathSync(mapPath));
+    expect(prepared.session.bytes?.toString()).toBe(bytes);
   });
 
   test('missing map is created by exclusive create, round-trips through readIdMap, and leaves no tmp files', () => {
@@ -4945,6 +4968,55 @@ describe('Track 118A-1e: map writer, trust pinning and lock path', () => {
     if (!res.ok) expect(res.code).toBe('map_changed');
     expect(readFileSync(join(movedDir, 'roadmap-gh-map.json'), 'utf8')).toBe(initial);
     expect(readdirSync(movedDir)).toEqual(['roadmap-gh-map.json']);
+  });
+
+  test('a prepared default map reports map_changed if the repository was moved before first write', () => {
+    const repo = freshDir('1e-moved-repo');
+    const prepared = prepareIdMapWrite(repo);
+    if (!prepared.ok) throw new Error(prepared.detail);
+    const moved = join(freshDir('1e-moved-repo-parent'), 'moved');
+    renameSync(repo, moved);
+
+    const result = writeIdMap(prepared.session, {
+      items: { 'wi-1111': { issueNumber: 1 } },
+      trustedLogins: ['alice'],
+      repo: 'acme/repo',
+      projectNumber: 1,
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.code).toBe('map_changed');
+    expect(readdirSync(moved)).toEqual([]);
+    expect(existsSync(repo)).toBe(false);
+  });
+
+  test('replace preserves a private explicit map and pins trust for an existing map without the field', () => {
+    const repo = freshDir('1e-explicit-private');
+    const mapPath = join(repo, 'map.json');
+    writeFileSync(mapPath, serializeIdMap({ schema: ID_MAP_SCHEMA, items: {} }));
+    chmodSync(mapPath, 0o600);
+    const originalMode = statSync(mapPath).mode & 0o777;
+    const prepared = prepareIdMapWrite(repo, mapPath);
+    if (!prepared.ok) throw new Error(prepared.detail);
+
+    const result = writeIdMap(prepared.session, {
+      items: { 'wi-1111': { issueNumber: 1 } },
+      trustedLogins: ['Bob', ' alice ', 'bob'],
+      repo: 'acme/repo',
+      projectNumber: 1,
+    });
+
+    if (!result.ok) throw new Error(result.detail);
+    expect(result.changed).toBe(true);
+    expect(result.created).toBe(false);
+    expect(result.pinnedTrustedLogins).toEqual(['alice', 'bob']);
+    const reread = readIdMap(repo, mapPath);
+    if (!reread.ok) throw new Error(reread.detail);
+    expect(reread.map.trustedLogins).toEqual(['alice', 'bob']);
+    expect(reread.map.repo).toBeUndefined();
+    expect(reread.map.projectNumber).toBeUndefined();
+    expect(statSync(mapPath).mode & 0o777).toBe(originalMode);
+    expect(readdirSync(repo)).toEqual(['map.json']);
   });
 
   test('trust pinning normalizes multiple logins, keeps existing lists untouched, and refuses empty list', () => {
@@ -5127,6 +5199,9 @@ describe('Track 118A-1e: map writer, trust pinning and lock path', () => {
       source: 'HOME',
       skippedRelative: [],
     });
+
+    const relativeOverrides = resolveApplyStateRoot({ GSTACK_HOME: 'relative/home', HOME: ` ${fakeHome}` });
+    expect(relativeOverrides.skippedRelative).toEqual(['GSTACK_HOME', 'HOME']);
   });
 
   test('applyLockKey hashes node ID deterministically and throws TypeError on empty input', () => {
@@ -5220,5 +5295,39 @@ describe('Track 118A-1e: map writer, trust pinning and lock path', () => {
 
     // 6. Empty node ID throws
     expect(() => resolveApplyLockPaths(repo, '', { env: { GSTACK_STATE_ROOT: externalState } })).toThrow(TypeError);
+  });
+
+  test('equivalent physical state roots use the same lock and ledgers', () => {
+    const repo = freshDir('1e-alias-repo');
+    const stateRoot = freshDir('1e-alias-state');
+    const nested = join(stateRoot, 'nested');
+    mkdirSync(nested);
+    const alias = join(freshDir('1e-alias-parent'), 'alias');
+    symlinkSync(nested, alias);
+    const nodeId = 'R_example';
+
+    const direct = resolveApplyLockPaths(repo, nodeId, { env: { GSTACK_STATE_ROOT: stateRoot } });
+    const indirect = resolveApplyLockPaths(repo, nodeId, { env: { GSTACK_STATE_ROOT: `${alias}/..` } });
+
+    if (!direct.ok) throw new Error(direct.detail);
+    if (!indirect.ok) throw new Error(indirect.detail);
+    expect(indirect.dir).toBe(direct.dir);
+    expect(indirect.lock).toBe(direct.lock);
+    expect(indirect.pacing).toBe(direct.pacing);
+    expect(indirect.creates).toBe(direct.creates);
+    expect(existsSync(direct.dir)).toBe(false);
+  });
+
+  test('a worktree state root is refused even when its lock directory resolves elsewhere', () => {
+    const repo = freshDir('1e-internal-root');
+    const external = freshDir('1e-external-locks');
+    symlinkSync(external, join(repo, '.gstack'));
+    const result = resolveApplyLockPaths(repo, 'R_example', { env: { HOME: repo } });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error('Expected the worktree root to be refused');
+    expect(result.code).toBe('invalid_lock_path');
+    expect(result.source).toBe('HOME');
+    expect(readdirSync(external)).toEqual([]);
   });
 });
