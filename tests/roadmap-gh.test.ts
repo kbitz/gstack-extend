@@ -4501,6 +4501,32 @@ describe('Track 118A-1c: plan pipeline extraction', () => {
     expect(parsed.planId).toBe(PINNED_PLAN_ID);
   });
 
+  test('pull --json prints the staged snapshot and staging paths', () => {
+    const h = buildExtractionHarness('pull-json');
+    const result = h.runRecorded(['pull', '--json', '--staging-dir', h.staging, h.repo]);
+    const snapshot = JSON.parse(readFileSync(join(h.staging, 'snapshot.json'), 'utf8')) as RemotePlanSnapshot;
+    const printed = {
+      ...snapshot,
+      staging: {
+        stagingDir: '<STAGING_DIR>',
+        snapshotPath: '<STAGING_DIR>/snapshot.json',
+        roadmapPath: '<STAGING_DIR>/ROADMAP.md',
+      },
+    };
+
+    expect(result).toEqual({
+      exitCode: 0,
+      stdout: `${JSON.stringify(printed, null, 2)}\n`,
+      stderr: '',
+      calls: EXPECTED_PULL_CALLS,
+    });
+  });
+
+  test('a missing default ID map has no bytes or blob ID', () => {
+    const result = readIdMap(freshDir('without-id-map'));
+    expect(result).toMatchObject({ ok: true, exists: false, bytes: null, blobId: null });
+  });
+
   test('buildPlanDiff() returns the same planId as plan --json and exposes internal apply fields', () => {
     const h = buildExtractionHarness('same-plan-id');
     const cliRes = h.runRecorded(['plan', '--json', h.repo]);
