@@ -4704,6 +4704,12 @@ describe('Track 118A-1d: write readiness for mirror mode (read-only)', () => {
     expect(authCheck?.status).toBe('ok');
   });
 
+  test('T1: an empty scope heading does not consume the next status line', () => {
+    const status = AUTH_STATUS_NO_SCOPES_TXT.replace('Token scopes: none', 'Token scopes: \n  - Status: active');
+    const runner: GhRunner = () => ({ ok: true, exitCode: 0, stdout: status, stderr: '' });
+    expect(checkGhAuth(runner, { env: {} })).toMatchObject({ ok: true, scopes: [] });
+  });
+
   test('T1: four gh.ts FIX lines and doctor gh-auth FIX are person-run, mode-neutral, and respect token env vars', () => {
     const CANARY = 'CANARY_TOKEN_VALUE_DO_NOT_LEAK_999';
 
@@ -5157,29 +5163,51 @@ describe('Track 118A-1d: write readiness for mirror mode (read-only)', () => {
     const repoRoot = '/tmp/example-repo';
     const mapPath = '/tmp/example-repo/.gstack/roadmap-gh-map.json';
 
-    const colonRunner: GitRunner = () => ({
-      ok: true,
-      exitCode: 0,
-      stdout: '/tmp/dir:with:colon/.gitignore:12:.gstack/\t.gstack/roadmap-gh-map.json\n',
-      stderr: '',
-    });
+    function ignoreRunner(source: string, line: string, pattern: string): GitRunner {
+      return (args, _cwd, _env, input) => {
+        if (args.includes('--show-prefix')) {
+          return { ok: true, exitCode: 0, stdout: '\n', stderr: '' };
+        }
+        expect(input).toBe('.gstack/roadmap-gh-map.json\0');
+        return {
+          ok: true,
+          exitCode: 0,
+          stdout: [source, line, pattern, '.gstack/roadmap-gh-map.json', ''].join('\0'),
+          stderr: '',
+        };
+      };
+    }
+    const colonRunner = ignoreRunner('/tmp/dir:12:example/.gitignore', '3', '.gstack/');
     expect(checkMapIgnored(repoRoot, mapPath, colonRunner, {})).toEqual({
       status: 'ignored',
-      source: '/tmp/dir:with:colon/.gitignore',
-      line: 12,
+      source: '/tmp/dir:12:example/.gitignore',
+      line: 3,
       pattern: '.gstack/',
       path: '.gstack/roadmap-gh-map.json',
     });
 
-    const negationRunner: GitRunner = () => ({
-      ok: true,
-      exitCode: 0,
-      stdout: '.gitignore:2:!/.gstack/roadmap-gh-map.json\t.gstack/roadmap-gh-map.json\n',
-      stderr: '',
-    });
+    const negationRunner = ignoreRunner('.gitignore', '2', '!/.gstack/roadmap-gh-map.json');
     expect(checkMapIgnored(repoRoot, mapPath, negationRunner, {})).toEqual({
       status: 'not_ignored',
     });
+  });
+
+  test('T3: map-tracking anchors the exception in its ignore file and checks only the named worktree', () => {
+    const env = makeIsolatedGitEnv();
+    const map: SyncIdMap = { schema: ID_MAP_SCHEMA, repo: 'example-org/example-repo', projectNumber: 1, items: {} };
+    const repo = makeRepo({ name: 't3-nested-ignore', backend: 'mirror', realGit: true, env, map });
+    const { ghRunner } = createFakeGitHub();
+    const nestedIgnore = join(repo, '.gstack', '.gitignore');
+    const mapTracking = () => runDoctor({ repoRoot: repo, env, ghRunner })
+      .checks.find((check) => check.name === 'map-tracking');
+    writeFileSync(nestedIgnore, '*.json\n');
+    expect(mapTracking()?.fix).toContain('Add !/roadmap-gh-map.json after that rule in .gstack/.gitignore.');
+    writeFileSync(nestedIgnore, '*.json\n!/roadmap-gh-map.json\n');
+    expect(mapTracking()?.status).toBe('ok');
+
+    const nested = join(repo, 'nested');
+    mkdirSync(nested);
+    expect(checkMapIgnored(nested, join(nested, 'map.json'), defaultGitRunner, env).status).toBe('error');
   });
 
   // --- T4: VISIBILITY, SOURCE and PACING in mirror-mode plan ---
@@ -5316,6 +5344,26 @@ describe('Track 118A-1d: write readiness for mirror mode (read-only)', () => {
     const res = runCli(['plan', repo], { env: {}, ghRunner: fake.ghRunner, gitRunner: statusFailRunner });
     expect(res.exitCode, res.stderr).toBe(0);
     expect(res.stdout).toContain('SOURCE: none plan_files=unknown\n');
+  });
+
+  test('T4: SOURCE checks literal input names and the file a tracked link reads', () => {
+    const env = makeIsolatedGitEnv();
+    const repo = makeRepo({ name: 't4-literal-source', backend: 'mirror', realGit: true, env });
+    mkdirSync(join(repo, '..settings'));
+    writeFileSync(join(repo, '..settings/map[1].json'), '{}\n');
+    writeFileSync(join(repo, '..settings/map1.json'), '{}\n');
+    writeFileSync(join(repo, 'docs/backend.md'), 'backend\n');
+    symlinkSync('docs/backend.md', join(repo, 'backend-link.md'));
+    runGit(repo, ['--literal-pathspecs', 'add', '--', '..settings', 'docs/backend.md', 'backend-link.md'], env);
+    runGit(repo, ['commit', '-m', 'add inputs'], env);
+    const source = () => readPlanSource(repo, ['..settings/map[1].json', 'backend-link.md'], defaultGitRunner, env);
+    writeFileSync(join(repo, '..settings/map1.json'), '{"unrelated":true}\n');
+    expect(source().planFiles).toBe('clean');
+    writeFileSync(join(repo, '..settings/map[1].json'), '{"changed":true}\n');
+    expect(source().planFiles).toBe('dirty');
+    runGit(repo, ['--literal-pathspecs', 'restore', '--', '..settings/map[1].json'], env);
+    writeFileSync(join(repo, 'docs/backend.md'), 'edited backend\n');
+    expect(source().planFiles).toBe('dirty');
   });
 
   test('T4: computePlanPacing unit tests and end-to-end 0, 450, 451, adopts-only plans', () => {

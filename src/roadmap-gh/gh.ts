@@ -8,9 +8,9 @@
 
 import { spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import { shellQuote } from '../audit/lib/shell-quote.ts';
-import { isValidRepoSlug, MAX_GRAPHQL_INT32 } from './config.ts';
+import { isValidRepoSlug, MAX_GRAPHQL_INT32, repoRelativePath } from './config.ts';
 
 export type GhRunOptions = {
   cwd?: string;
@@ -25,7 +25,7 @@ export type GhRunResult = {
 };
 
 export type GhRunner = (args: string[], options?: GhRunOptions) => GhRunResult;
-export type GitRunner = (args: string[], cwd: string, env?: NodeJS.ProcessEnv) => GhRunResult;
+export type GitRunner = (args: string[], cwd: string, env?: NodeJS.ProcessEnv, input?: string) => GhRunResult;
 
 export type GhVersionResult =
   | { ok: true; version: string; raw: string }
@@ -231,7 +231,7 @@ export function extractGraphQLOperationName(doc: string): string {
   return m ? m[1]! : 'anonymous';
 }
 
-function boundedDiagnostic(value: string, max: number): string {
+export function boundedDiagnostic(value: string, max = MAX_STDERR_LINE_CHARS): string {
   const safe = redactTokens(value).replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ').trim();
   return safe.length > max ? `${safe.slice(0, max - 1)}…` : safe;
 }
@@ -331,6 +331,10 @@ const ISOLATED_GIT_ENV_VARS = [
   'GIT_GLOB_PATHSPECS',
   'GIT_NOGLOB_PATHSPECS',
   'GIT_ICASE_PATHSPECS',
+  'GH_TOKEN',
+  'GITHUB_TOKEN',
+  'GH_ENTERPRISE_TOKEN',
+  'GITHUB_ENTERPRISE_TOKEN',
 ] as const;
 
 function buildCleanGitEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
@@ -376,10 +380,11 @@ export const defaultGhRunner: GhRunner = (args, options) => {
   };
 };
 
-export const defaultGitRunner: GitRunner = (args, cwd, env) => {
+export const defaultGitRunner: GitRunner = (args, cwd, env, input) => {
   const result = spawnSync('git', args, {
     cwd,
     encoding: 'utf8',
+    input,
     env: buildCleanGitEnv(env),
     timeout: 15_000,
   });
@@ -529,7 +534,7 @@ export function checkGhAuth(runner: GhRunner = defaultGhRunner, options?: GhRunO
 
   const accountMatch = /Logged in to [^\s]+ account ([^\s(]+)/i.exec(activeBlock)
     ?? /Logged in to [^\s]+ as ([^\s(]+)/i.exec(activeBlock);
-  const scopesMatch = /Token scopes:\s*(.+)/i.exec(activeBlock);
+  const scopesMatch = /Token scopes:[ \t]*([^\r\n]*)/i.exec(activeBlock);
   const rawScopes = scopesMatch ? scopesMatch[1]!.trim() : '';
   const scopes =
     rawScopes === '' || /^none$/i.test(rawScopes.replace(/^['"]|['"]$/g, '').trim())
@@ -554,10 +559,10 @@ export type CheckMapIgnoredResult =
 
 /**
  * Check whether `mapPath` is ignored by git in `repoRoot` using
- * `git -C <repoRoot> check-ignore -v -- <path>`.
+ * `git -C <repoRoot> check-ignore -v -z --stdin` with one literal input path.
  *
  * - Exit 1 means not ignored (tracked files are never reported by `check-ignore`).
- * - Exit 0 parses `<source>:<line>:<pattern>\t<path>`; a pattern starting with `!`
+ * - Exit 0 reads the NUL-delimited source, line, pattern and path fields. A `!` pattern
  *   is a matching negation rule and counts as not ignored.
  * - Any other exit (for example, outside a git repo) returns `status: 'error'`
  *   with a redacted, 200-character-capped first stderr line.
@@ -568,45 +573,41 @@ export function checkMapIgnored(
   gitRunner: GitRunner = defaultGitRunner,
   env?: NodeJS.ProcessEnv,
 ): CheckMapIgnoredResult {
-  const rel = relative(repoRoot, mapPath);
-  const insideRepo = rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
-  const targetPath = insideRepo ? rel.split(sep).join('/') : mapPath;
-
-  const res = gitRunner(['-C', repoRoot, 'check-ignore', '-v', '--', targetPath], repoRoot, env);
+  const prefix = gitRunner(['-C', repoRoot, 'rev-parse', '--show-prefix'], repoRoot, env);
+  if (!prefix.ok || prefix.stdout.replace(/\r?\n$/, '') !== '') {
+    return {
+      status: 'error',
+      detail: firstRedactedStderrLine(prefix.stderr) ?? 'The supplied directory is not a Git worktree root.',
+    };
+  }
+  const targetPath = repoRelativePath(repoRoot, mapPath) ?? mapPath;
+  const inputPath = targetPath.startsWith(':') ? `./${targetPath}` : targetPath;
+  const res = gitRunner(['-C', repoRoot, 'check-ignore', '-v', '-z', '--stdin'], repoRoot, env, `${inputPath}\0`);
   if (res.exitCode === 1) {
     return { status: 'not_ignored' };
   }
   if (res.ok && res.exitCode === 0) {
-    const firstLine = res.stdout.replace(/\r?\n$/, '').split(/\r?\n/)[0] ?? '';
-    const tabIdx = firstLine.indexOf('\t');
-    const meta = tabIdx === -1 ? firstLine : firstLine.slice(0, tabIdx);
-    const matchedPath = tabIdx === -1 ? targetPath : firstLine.slice(tabIdx + 1);
-    const m = /^(.+?):(\d+):(.*)$/.exec(meta);
-    if (!m) {
+    const [source, lineField, pattern, matchedPath, ...rest] = res.stdout.split('\0');
+    if (!source || !lineField || !/^\d+$/.test(lineField) || !pattern || !matchedPath
+      || rest.length !== 1 || rest[0] !== '') {
       return {
         status: 'error',
         detail: `unexpected git check-ignore output (exit 0)`,
       };
     }
-    const source = m[1]!;
-    const line = Number(m[2]!);
-    const pattern = m[3]!;
     if (pattern.startsWith('!')) {
       return { status: 'not_ignored' };
     }
     return {
       status: 'ignored',
       source,
-      line,
+      line: Number(lineField),
       pattern,
       path: matchedPath,
     };
   }
 
-  const firstErr = redactTokens((res.stderr || res.stdout).trim().split(/\r?\n/)[0] ?? '').slice(
-    0,
-    MAX_STDERR_LINE_CHARS,
-  );
+  const firstErr = firstRedactedStderrLine(res.stderr);
   return {
     status: 'error',
     detail: firstErr || `git check-ignore exited with code ${res.exitCode ?? 'null'}`,
@@ -666,9 +667,19 @@ export function readPlanSource(
   const relPaths: string[] = [];
   for (const p of inputPaths) {
     if (!p || isAbsolute(p)) continue;
-    const rel = relative(repoRoot, resolve(repoRoot, p));
-    if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) continue;
-    relPaths.push(rel.split(sep).join('/'));
+    const absolute = resolve(repoRoot, p);
+    const rel = repoRelativePath(repoRoot, absolute);
+    if (rel === null) continue;
+    relPaths.push(rel);
+    try {
+      const resolved = repoRelativePath(canonicalRoot, realpathSync(absolute));
+      if (resolved === null) return UNKNOWN_PLAN_SOURCE;
+      if (resolved !== rel) relPaths.push(resolved);
+    } catch (error) {
+      // Missing inputs are still checked by status so tracked deletions count as dirty.
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return UNKNOWN_PLAN_SOURCE;
+    }
   }
   if (relPaths.length === 0) {
     return UNKNOWN_PLAN_SOURCE;
@@ -679,6 +690,9 @@ export function readPlanSource(
       '-C',
       repoRoot,
       '--no-optional-locks',
+      '--literal-pathspecs',
+      '-c',
+      'core.fsmonitor=false',
       'status',
       '--porcelain=v1',
       '-z',

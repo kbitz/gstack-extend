@@ -2,9 +2,10 @@
  * doctor.ts — read-only diagnostics for `bin/roadmap-gh doctor`.
  */
 
-import { dirname, isAbsolute, relative, sep } from 'node:path';
-import { planBackendForRepo, readIdMap } from './config.ts';
+import { basename, dirname, isAbsolute, relative, sep } from 'node:path';
+import { DEFAULT_ID_MAP_REL, planBackendForRepo, readIdMap, repoRelativePath } from './config.ts';
 import {
+  boundedDiagnostic,
   checkGhAuth,
   checkGhVersion,
   checkMapIgnored,
@@ -394,13 +395,9 @@ export function runDoctor(options: RunDoctorOptions): DoctorReport {
     }
 
     // 10. trusted-viewer (mirror mode)
-    const mapDisplayPath = (() => {
-      if (!idMapRes.ok) return options.mapPath ?? '.gstack/roadmap-gh-map.json';
-      const rel = relative(options.repoRoot, idMapRes.path);
-      return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
-        ? rel.split(sep).join('/')
-        : idMapRes.path;
-    })();
+    const mapPath = idMapRes.ok ? idMapRes.path : options.mapPath ?? DEFAULT_ID_MAP_REL;
+    const repoRelMap = idMapRes.ok ? repoRelativePath(options.repoRoot, mapPath) : null;
+    const mapDisplayPath = boundedDiagnostic(repoRelMap ?? mapPath);
 
     if (!idMapRes.ok || !viewerLogin) {
       checks.push({
@@ -447,16 +444,21 @@ export function runDoctor(options: RunDoctorOptions): DoctorReport {
     } else {
       const ignoreRes = checkMapIgnored(options.repoRoot, idMapRes.path, gitRunner, env);
       if (ignoreRes.status === 'ignored') {
-        const rel = relative(options.repoRoot, idMapRes.path);
-        const insideRepo = rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
-        const repoRelMap = insideRepo ? rel.split(sep).join('/') : mapDisplayPath;
-        const parentDir = dirname(repoRelMap);
+        const ruleDir = !isAbsolute(ignoreRes.source) && basename(ignoreRes.source) === '.gitignore'
+          ? dirname(ignoreRes.source)
+          : '.';
+        const rulePath = repoRelMap === null ? null : relative(ruleDir, repoRelMap).split(sep).join('/');
+        const source = boundedDiagnostic(ignoreRes.source);
+        const parentDir = dirname(rulePath ?? DEFAULT_ID_MAP_REL);
         const parentExample = parentDir && parentDir !== '.' ? parentDir : '.gstack';
+        const negation = rulePath !== null && boundedDiagnostic(rulePath) === rulePath
+          ? `Add !/${rulePath.replace(/[\\*?\[\] ]/g, '\\$&')} after that rule in ${source}.`
+          : `Add an exception for the map after the matching rule in ${source}.`;
         checks.push({
           name: 'map-tracking',
           status: 'warn',
-          detail: `Sync ID map ${mapDisplayPath} is git-ignored by ${ignoreRes.source}:${ignoreRes.line}:${ignoreRes.pattern}; apply's map must be committed.`,
-          fix: `Add !/${repoRelMap} after that rule in ${ignoreRes.source}. If the rule ignores a parent directory (for example ${parentExample}/), first change it to ignore the directory's contents (for example ${parentExample}/*), because git cannot re-include a file inside an ignored directory.`,
+          detail: `Sync ID map ${mapDisplayPath} is git-ignored by ${source}:${ignoreRes.line}:${boundedDiagnostic(ignoreRes.pattern)}; apply's map must be committed.`,
+          fix: `${negation} If the rule ignores a parent directory (for example ${boundedDiagnostic(parentExample)}/), first change it to ignore the directory's contents (for example ${boundedDiagnostic(parentExample)}/*), because git cannot re-include a file inside an ignored directory.`,
         });
       } else if (ignoreRes.status === 'not_ignored') {
         checks.push({

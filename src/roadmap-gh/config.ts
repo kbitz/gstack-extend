@@ -23,6 +23,13 @@ export const ID_MAP_SCHEMA = 'roadmap-gh-map/v1' as const;
 export const DEFAULT_ID_MAP_REL = '.gstack/roadmap-gh-map.json';
 export const MAX_GRAPHQL_INT32 = 2_147_483_647;
 
+/** Return a Git-style path for a child of the repository, or null outside it. */
+export function repoRelativePath(repoRoot: string, path: string): string | null {
+  const rel = relative(repoRoot, path);
+  if (rel === '' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null;
+  return rel.split(sep).join('/');
+}
+
 export function computeGitBlobId(content: Buffer | string): string {
   const bytes = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
   return createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');

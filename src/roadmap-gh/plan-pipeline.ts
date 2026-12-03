@@ -7,10 +7,10 @@
  * no module-level state.
  */
 
-import { isAbsolute, relative, sep } from 'node:path';
 import {
   planBackendForRepo,
   readIdMap,
+  repoRelativePath,
   type RepoPlanBackendResult,
   type SyncIdMap,
 } from './config.ts';
@@ -114,11 +114,7 @@ export type BuildPlanDiffResult =
   | BuildPlanDiffFailure;
 
 function toRelInputPath(repoRoot: string, absPath: string): string {
-  const rel = relative(repoRoot, absPath);
-  if (rel !== '' && !rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel)) {
-    return rel.split(sep).join('/');
-  }
-  return absPath;
+  return repoRelativePath(repoRoot, absPath) ?? absPath;
 }
 
 export function fetchLiveSnapshot(ctx: PlanPipelineContext): LiveRemoteResult {
