@@ -4054,3 +4054,449 @@ describe('Track 118A-1a: mirror-mode planner, discovery, backend, and redaction'
     }
   });
 });
+
+describe('Track 118A-1c: plan pipeline extraction', () => {
+  type RecordedCall = { runner: 'gh' | 'git'; argv: string[] };
+  type CommandCapture = {
+    exitCode: number;
+    stdout: string;
+    stderr: string;
+    calls: RecordedCall[];
+  };
+
+  function buildExtractionHarness(prefix: string) {
+    const repo = freshDir(`${prefix}-repo`);
+    const staging = freshDir(`${prefix}-staging`);
+    mkdirSync(join(repo, '.git'), { recursive: true });
+    mkdirSync(join(repo, 'docs'), { recursive: true });
+    mkdirSync(join(repo, '.gstack'), { recursive: true });
+    writeFileSync(join(repo, 'CLAUDE.md'), '# Project\n<!-- roadmap:plan_backend=mirror -->\n');
+    writeFileSync(
+      join(repo, 'docs', 'ROADMAP.md'),
+      [
+        '# Roadmap',
+        '',
+        '## Current Plan',
+        '',
+        '### Group 1: Core foundation',
+        '',
+        '#### Track 1A: Core work updated',
+        '_id: wi-a1b2c3_',
+        '',
+        '#### Track 1B: Adoptable work',
+        '_id: wi-d4e5f6_',
+        '_blocked-by: Track 1A_',
+        '',
+        '#### Track 1C: New track to create',
+        '_id: wi-778899_',
+        '',
+        '#### Track 1D: Local only task',
+        '_id: wi-001122_',
+        '',
+      ].join('\n'),
+    );
+    const idMap: SyncIdMap = {
+      schema: ID_MAP_SCHEMA,
+      projectNumber: 1,
+      trustedLogins: ['example-maintainer'],
+      localOnly: ['wi-001122'],
+      items: {
+        'wi-a1b2c3': { issueNumber: 101, kind: 'track' },
+      },
+    };
+    writeFileSync(join(repo, '.gstack', 'roadmap-gh-map.json'), `${JSON.stringify(idMap, null, 2)}\n`);
+
+    const fake = createFakeGitHub({ visibility: 'PRIVATE' });
+    fake.createIssue({
+      number: 101,
+      title: 'Track 1A: Core work',
+      body: formatWorkItemMarker('wi-a1b2c3'),
+      updatedAt: '2026-01-15T12:00:00Z',
+      inProject: true,
+      groupOptionName: 'Group 1: Core foundation',
+      seq: 1,
+    });
+    fake.createIssue({
+      number: 102,
+      title: 'Track 1B: Adoptable work',
+      body: formatWorkItemMarker('wi-d4e5f6'),
+      updatedAt: '2026-01-16T12:00:00Z',
+      inProject: false,
+    });
+    fake.createIssue({
+      number: 500,
+      title: 'Unrelated issue',
+      body: 'No marker here.',
+      updatedAt: '2026-01-17T12:00:00Z',
+      inProject: false,
+    });
+
+    const normalizePaths = (text: string): string => {
+      const realStaging = realpathSync(staging);
+      const realRepo = realpathSync(repo);
+      return text
+        .replaceAll(realStaging, '<STAGING_DIR>')
+        .replaceAll(staging, '<STAGING_DIR>')
+        .replaceAll(realRepo, '<REPO_DIR>')
+        .replaceAll(repo, '<REPO_DIR>');
+    };
+
+    const runRecorded = (argv: string[]): CommandCapture => {
+      const calls: RecordedCall[] = [];
+      const ghRunner: GhRunner = (args, opts) => {
+        calls.push({ runner: 'gh', argv: args.map(normalizePaths) });
+        return fake.ghRunner(args, opts);
+      };
+      const gitRunner: GitRunner = (args, cwd, env) => {
+        calls.push({ runner: 'git', argv: args.map(normalizePaths) });
+        return fake.gitRunner(args, cwd, env);
+      };
+      const res = runCli(argv, { ghRunner, gitRunner });
+      return {
+        exitCode: res.exitCode,
+        stdout: normalizePaths(res.stdout),
+        stderr: normalizePaths(res.stderr),
+        calls,
+      };
+    };
+
+    return { repo, staging, fake, runRecorded };
+  }
+
+  // Recorded from pre-move cli.ts (commit b59e47dd) before extracting plan-pipeline.ts.
+  const PINNED_PLAN_ID = '0734886018b2dd302ab2a5319ca4186613eb235ec1ccf855af9b5b766532467d';
+
+  const EXPECTED_PULL_CALLS: RecordedCall[] = [
+    {
+      runner: 'git',
+      argv: ['-C', '<REPO_DIR>', 'remote', 'get-url', 'origin'],
+    },
+    {
+      runner: 'gh',
+      argv: [
+        'api',
+        'graphql',
+        '--hostname',
+        'github.com',
+        '-f',
+        'query=query RoadmapGhRepoProjectByNumber($owner: String!, $name: String!, $projectNumber: Int!) {\n  viewer { login }\n  repository(owner: $owner, name: $name) {\n    id\n    nameWithOwner\n    visibility\n    projectV2(number: $projectNumber) {\n      \n  id\n  number\n  title\n  url\n  closed\n  fields(first: 50) {\n    pageInfo {\n      hasNextPage\n    }\n    nodes {\n      ... on ProjectV2Field {\n        id\n        name\n        dataType\n      }\n      ... on ProjectV2SingleSelectField {\n        id\n        name\n        dataType\n        options {\n          id\n          name\n        }\n      }\n      ... on ProjectV2IterationField {\n        id\n        name\n        dataType\n      }\n    }\n  }\n\n    }\n  }\n}',
+        '-f',
+        'owner=example-org',
+        '-f',
+        'name=example-repo',
+        '-F',
+        'projectNumber=1',
+      ],
+    },
+    {
+      runner: 'gh',
+      argv: [
+        'api',
+        'graphql',
+        '--hostname',
+        'github.com',
+        '-f',
+        'query=query RoadmapGhProjectItems($projectId: ID!, $cursor: String) {\n  node(id: $projectId) {\n    ... on ProjectV2 {\n      items(first: 100, after: $cursor) {\n        pageInfo {\n          hasNextPage\n          endCursor\n        }\n        nodes {\n          id\n          fieldValues(first: 50) {\n            pageInfo {\n              hasNextPage\n            }\n            nodes {\n              ... on ProjectV2ItemFieldSingleSelectValue {\n                optionId\n                name\n                field { ... on ProjectV2FieldCommon { id name } }\n                creator { login }\n              }\n              ... on ProjectV2ItemFieldNumberValue {\n                number\n                field { ... on ProjectV2FieldCommon { id name } }\n                creator { login }\n              }\n            }\n          }\n          content {\n            ... on Issue {\n              id\n              number\n              title\n              body\n              state\n              url\n              updatedAt\n              repository { id nameWithOwner }\n              author { login }\n              blockedBy(first: 50) {\n                pageInfo {\n                  hasNextPage\n                }\n                nodes {\n                  id\n                  number\n                  state\n                  repository { id nameWithOwner }\n                }\n              }\n            }\n          }\n        }\n      }\n    }\n  }\n}',
+        '-f',
+        'projectId=PVT_kwDOFakeProj01',
+      ],
+    },
+  ];
+
+  const EXPECTED_PLAN_CALLS: RecordedCall[] = [
+    ...EXPECTED_PULL_CALLS,
+    {
+      runner: 'gh',
+      argv: [
+        'api',
+        'graphql',
+        '--hostname',
+        'github.com',
+        '-f',
+        'query=query RoadmapGhDiscoveryIssues($owner: String!, $name: String!, $createdBy: String!, $cursor: String) {\n  repository(owner: $owner, name: $name) {\n    issues(first: 50, after: $cursor, filterBy: { createdBy: $createdBy }, orderBy: { field: CREATED_AT, direction: DESC }) {\n      pageInfo {\n        hasNextPage\n        endCursor\n      }\n      nodes {\n        id\n        number\n        title\n        body\n        state\n        url\n        createdAt\n        updatedAt\n        author { login }\n        repository { id nameWithOwner }\n      }\n    }\n  }\n}',
+        '-f',
+        'owner=example-org',
+        '-f',
+        'name=example-repo',
+        '-f',
+        'createdBy=example-maintainer',
+      ],
+    },
+    {
+      runner: 'gh',
+      argv: [
+        'api',
+        'graphql',
+        '--hostname',
+        'github.com',
+        '-f',
+        'query=query RoadmapGhMappedIssues($owner: String!, $name: String!) {\n  repository(owner: $owner, name: $name) {\n    issue_0: issue(number: 102) {\n      id\n      number\n      title\n      body\n      state\n      url\n      updatedAt\n      repository { id nameWithOwner }\n      author { login }\n      blockedBy(first: 50) {\n        pageInfo {\n          hasNextPage\n        }\n        nodes {\n          id\n          number\n          state\n          repository { id nameWithOwner }\n        }\n      }\n    }\n  }\n}',
+        '-f',
+        'owner=example-org',
+        '-f',
+        'name=example-repo',
+      ],
+    },
+  ];
+
+  const PRE_MOVE_GOLDEN = {
+    pull: {
+      exitCode: 0,
+      stdout:
+        'PULL repo=example-org/example-repo project=#1 members=1\n' +
+        'EXCLUDED: unmapped=0 untrusted_author=0 missing_from_github=0 node_id_mismatch=0\n' +
+        'MARKER_MISMATCHES: 0\n' +
+        'STAGING_SNAPSHOT: <STAGING_DIR>/snapshot.json\n' +
+        'STAGING_ROADMAP: <STAGING_DIR>/ROADMAP.md\n' +
+        'FINGERPRINT: 33e4850328c58ed54ffc539646848142729516ef32cb1fdfe9525b40eda75f3a\n' +
+        'STATUS: ok\n',
+      stderr: '',
+      calls: EXPECTED_PULL_CALLS,
+    },
+    plan: {
+      exitCode: 0,
+      stdout:
+        'PLAN repo=example-org/example-repo project=#1 operations=5\n' +
+        `PLAN_ID: ${PINNED_PLAN_ID}\n` +
+        'COUNTS: executable=10 manual=0 deferred=0 creates_track=1 creates_future=0 adopts=1 updates=1 closes=0 reopens=0 project_adds=1 field_updates=1 blocked_by_adds=1 blocked_by_removes=0\n' +
+        'DISCOVERY: checked=3 pages=1\n' +
+        'DUE_DATE_POLICY: untouched (Due Date)\n' +
+        'EXCLUDED: unmapped=0 untrusted_author=0 missing_from_github=0 node_id_mismatch=0\n' +
+        'INPUT .gstack/roadmap-gh-map.json c65dd448094c9b37de18bf50e3a9e198d282e9bf\n' +
+        'INPUT CLAUDE.md b874a25d67d10651f4683b8dad1d3eea7a502b1e\n' +
+        'INPUT docs/ROADMAP.md 7697d2ec1431da6107b78eacf14dcfd267065225\n' +
+        'ADOPT #102 (wi-d4e5f6) [source=marker]\n' +
+        'LOCAL_ONLY (wi-001122)\n' +
+        'CREATE wi-778899 (1C) [kind=track]: Track 1C: New track to create [group=Group 1: Core foundation, seq=3, blocked_by=none]\n' +
+        'UPDATE #101 (wi-a1b2c3): title -> Track 1A: Core work updated\n' +
+        'PROJECT_ADD #102 (wi-d4e5f6)\n' +
+        'FIELD_UPDATE #102 (wi-d4e5f6): group=none->Group 1: Core foundation, seq=none->2\n' +
+        'BLOCKED_BY_ADD #102 (wi-d4e5f6) <- wi-a1b2c3\n' +
+        'STATUS: changes\n',
+      stderr: '',
+      calls: EXPECTED_PLAN_CALLS,
+    },
+    planJson: {
+      exitCode: 0,
+      stdout: `${JSON.stringify(
+        {
+          schema: 'roadmap-gh-plan/v1',
+          status: 'changes',
+          backend: 'mirror',
+          repo: 'example-org/example-repo',
+          repoVisibility: 'PRIVATE',
+          projectNumber: 1,
+          snapshotFingerprint: 'ffb1f948a3387373ca0be0920e41c6afd0306b6654c98750b99cbbdeeb9df26d',
+          dueDateFieldsUntouched: ['Due Date'],
+          excludedSummary: {
+            unmapped: 0,
+            untrustedAuthor: 0,
+            missingFromGitHub: 0,
+            nodeIdMismatch: 0,
+          },
+          totalOperations: 5,
+          counts: {
+            executable: 10,
+            manual: 0,
+            deferred: 0,
+            createsTrack: 1,
+            createsFuture: 0,
+            adopts: 1,
+            updates: 1,
+            closes: 0,
+            reopens: 0,
+            projectAdds: 1,
+            fieldUpdates: 1,
+            blockedByAdds: 1,
+            blockedByRemoves: 0,
+          },
+          inputs: [
+            {
+              path: '.gstack/roadmap-gh-map.json',
+              blobId: 'c65dd448094c9b37de18bf50e3a9e198d282e9bf',
+            },
+            {
+              path: 'CLAUDE.md',
+              blobId: 'b874a25d67d10651f4683b8dad1d3eea7a502b1e',
+            },
+            {
+              path: 'docs/ROADMAP.md',
+              blobId: '7697d2ec1431da6107b78eacf14dcfd267065225',
+            },
+          ],
+          adopts: [
+            {
+              workItemId: 'wi-d4e5f6',
+              issueNumber: 102,
+              issueNodeId: 'I_kwDOFake_example-org_example-repo_102',
+              kind: 'track',
+              source: 'marker',
+            },
+          ],
+          ignoredMarkers: [],
+          manual: [],
+          deferred: [],
+          localOnly: ['wi-001122'],
+          filedElsewhere: [],
+          blockers: [],
+          executionOperations: [
+            {
+              id: 'adopt:wi-d4e5f6=#102',
+              kind: 'adopt',
+              workItemId: 'wi-d4e5f6',
+              issueNumber: 102,
+              itemKind: 'track',
+            },
+            {
+              id: 'create:wi-778899:5e29b4a4f3e263395dbbdf084d60ec5ed16ec032438a5f62c1736541b1492d08',
+              kind: 'create',
+              workItemId: 'wi-778899',
+              itemKind: 'track',
+              payloadHash: '5e29b4a4f3e263395dbbdf084d60ec5ed16ec032438a5f62c1736541b1492d08',
+            },
+            {
+              id: 'project-add:wi-778899',
+              kind: 'project-add',
+              workItemId: 'wi-778899',
+            },
+            {
+              id: 'field:wi-778899:group=opt_group_1',
+              kind: 'field-group',
+              workItemId: 'wi-778899',
+              target: 'opt_group_1',
+            },
+            {
+              id: 'field:wi-778899:seq=3',
+              kind: 'field-seq',
+              workItemId: 'wi-778899',
+              target: 3,
+            },
+            {
+              id: 'update:wi-a1b2c3:title=029e83d10844fc37c15b56dc931792fba209b497436c8b6543c1493375c91fca',
+              kind: 'update-title',
+              workItemId: 'wi-a1b2c3',
+              issueNumber: 101,
+              target: '029e83d10844fc37c15b56dc931792fba209b497436c8b6543c1493375c91fca',
+            },
+            {
+              id: 'project-add:wi-d4e5f6',
+              kind: 'project-add',
+              workItemId: 'wi-d4e5f6',
+              issueNumber: 102,
+            },
+            {
+              id: 'field:wi-d4e5f6:group=opt_group_1',
+              kind: 'field-group',
+              workItemId: 'wi-d4e5f6',
+              issueNumber: 102,
+              target: 'opt_group_1',
+            },
+            {
+              id: 'field:wi-d4e5f6:seq=2',
+              kind: 'field-seq',
+              workItemId: 'wi-d4e5f6',
+              issueNumber: 102,
+              target: 2,
+            },
+            {
+              id: 'blocked-by-add:wi-d4e5f6:wi-a1b2c3',
+              kind: 'blocked-by-add',
+              workItemId: 'wi-d4e5f6',
+              issueNumber: 102,
+              blockerWorkItemId: 'wi-a1b2c3',
+            },
+          ],
+          operations: {
+            groupFieldOptions: {
+              changed: false,
+              reordered: false,
+              options: [
+                { id: 'opt_group_1', name: 'Group 1: Core foundation', action: 'keep' },
+                { id: 'opt_group_2', name: 'Group 2: Follow-up polish', action: 'keep' },
+              ],
+            },
+            issuesCreate: [
+              {
+                workItemId: 'wi-778899',
+                kind: 'track',
+                trackId: '1C',
+                title: 'Track 1C: New track to create',
+                bodyMarker: '<!-- roadmap-gh:id=wi-778899 -->',
+                group: 'Group 1: Core foundation',
+                seq: 3,
+                blockedBy: [],
+              },
+            ],
+            issuesUpdate: [
+              {
+                workItemId: 'wi-a1b2c3',
+                issueNumber: 101,
+                titleChanged: true,
+                markerFixNeeded: false,
+                currentTitle: 'Track 1A: Core work',
+                desiredTitle: 'Track 1A: Core work updated',
+                desiredMarker: '<!-- roadmap-gh:id=wi-a1b2c3 -->',
+              },
+            ],
+            issuesClose: [],
+            issuesReopen: [],
+            projectItemsAdd: [{ workItemId: 'wi-d4e5f6', issueNumber: 102 }],
+            fieldUpdates: [
+              {
+                workItemId: 'wi-d4e5f6',
+                issueNumber: 102,
+                group: {
+                  from: null,
+                  to: 'Group 1: Core foundation',
+                  optionId: 'opt_group_1',
+                },
+                seq: {
+                  from: null,
+                  to: 2,
+                },
+              },
+            ],
+            blockedByAdd: [
+              {
+                workItemId: 'wi-d4e5f6',
+                issueNumber: 102,
+                blockerWorkItemId: 'wi-a1b2c3',
+              },
+            ],
+            blockedByRemove: [],
+          },
+          planId: PINNED_PLAN_ID,
+          discovery: {
+            checked: 3,
+            pagesFetched: 1,
+          },
+        },
+        null,
+        2,
+      )}\n`,
+      stderr: '',
+      calls: EXPECTED_PLAN_CALLS,
+    },
+  };
+
+  test('pre-move byte-identity golden for pull, plan, and plan --json is deterministic and matches pinned digest', () => {
+    const h1 = buildExtractionHarness('golden-1');
+    const h2 = buildExtractionHarness('golden-2');
+
+    const run1 = {
+      pull: h1.runRecorded(['pull', '--staging-dir', h1.staging, h1.repo]),
+      plan: h1.runRecorded(['plan', h1.repo]),
+      planJson: h1.runRecorded(['plan', '--json', h1.repo]),
+    };
+    const run2 = {
+      pull: h2.runRecorded(['pull', '--staging-dir', h2.staging, h2.repo]),
+      plan: h2.runRecorded(['plan', h2.repo]),
+      planJson: h2.runRecorded(['plan', '--json', h2.repo]),
+    };
+
+    expect(run1).toEqual(run2);
+    expect(run1).toEqual(PRE_MOVE_GOLDEN);
+    const parsed = JSON.parse(run1.planJson.stdout) as PlanDiff;
+    expect(parsed.planId).toBe(PINNED_PLAN_ID);
+  });
+});
