@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.145.0] - 2026-12-03
+
+### Fixed
+
+- Adopted issues stay in the plan state the planner returns.
+
 ## [0.144.0] - 2026-12-02
 
 ### Added
