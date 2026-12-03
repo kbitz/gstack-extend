@@ -295,9 +295,20 @@ function formatAgentRefusal(
 function formatPlanText(diff: PlanDiff): string {
   const lines: string[] = [
     `PLAN repo=${diff.repo}${diff.projectNumber !== null ? ` project=#${diff.projectNumber}` : ''} operations=${diff.totalOperations}`,
+  ];
+  if (diff.backend === 'mirror') {
+    lines.push(`VISIBILITY: ${diff.repoVisibility ?? 'unknown'}`);
+    lines.push(`SOURCE: ${diff.source?.head ?? 'none'} plan_files=${diff.source?.planFiles ?? 'unknown'}`);
+  }
+  lines.push(
     `PLAN_ID: ${diff.planId}`,
     `COUNTS: executable=${diff.counts.executable} manual=${diff.counts.manual} deferred=${diff.counts.deferred} creates_track=${diff.counts.createsTrack} creates_future=${diff.counts.createsFuture} adopts=${diff.counts.adopts} updates=${diff.counts.updates} closes=${diff.counts.closes} reopens=${diff.counts.reopens} project_adds=${diff.counts.projectAdds} field_updates=${diff.counts.fieldUpdates} blocked_by_adds=${diff.counts.blockedByAdds} blocked_by_removes=${diff.counts.blockedByRemoves}`,
-  ];
+  );
+  if (diff.backend === 'mirror' && diff.pacing) {
+    lines.push(
+      `PACING: mutations=${diff.pacing.mutations} min_documents=${diff.pacing.minDocuments} min_seconds=${diff.pacing.minSeconds} runs=${diff.pacing.runs}`,
+    );
+  }
   if (diff.discovery) {
     lines.push(`DISCOVERY: checked=${diff.discovery.checked} pages=${diff.discovery.pagesFetched}`);
   }
@@ -426,6 +437,7 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
     const report = runDoctor({
       repoRoot: args.repoRoot,
       cwd,
+      env,
       repoSlug: args.repoSlug,
       projectNumber: args.projectNumber,
       mapPath: args.mapPath,

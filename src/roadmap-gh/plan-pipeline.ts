@@ -7,19 +7,23 @@
  * no module-level state.
  */
 
-import { isAbsolute, relative, sep } from 'node:path';
 import {
   planBackendForRepo,
   readIdMap,
+  repoRelativePath,
   type RepoPlanBackendResult,
   type SyncIdMap,
 } from './config.ts';
 import {
+  checkGhAuth,
   detectRepoFromGit,
   discoverTrustedIssues,
   fetchMappedIssuesByNumber,
   fetchRemotePlanState,
+  missingWriteScopes,
   parseRepoSlug,
+  readPlanSource,
+  scopeFix,
   verifyFiledPointers,
   type GhRunner,
   type GitRunner,
@@ -110,11 +114,7 @@ export type BuildPlanDiffResult =
   | BuildPlanDiffFailure;
 
 function toRelInputPath(repoRoot: string, absPath: string): string {
-  const rel = relative(repoRoot, absPath);
-  if (rel !== '' && !rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel)) {
-    return rel.split(sep).join('/');
-  }
-  return absPath;
+  return repoRelativePath(repoRoot, absPath) ?? absPath;
 }
 
 export function fetchLiveSnapshot(ctx: PlanPipelineContext): LiveRemoteResult {
@@ -577,6 +577,19 @@ export function buildPlanDiff(ctx: PlanPipelineContext): BuildPlanDiffResult {
     }
   }
 
+  let writeScope: { listed: string[]; missing: Array<'project' | 'repo'>; fix: string } | undefined;
+  if (backendRes.backend === 'mirror') {
+    const authRes = checkGhAuth(ctx.ghRunner, { env: ctx.env });
+    if (authRes.ok) {
+      const missing = missingWriteScopes(authRes.scopes);
+      writeScope = {
+        listed: authRes.scopes,
+        missing,
+        fix: scopeFix(missing, ctx.env),
+      };
+    }
+  }
+
   const diff = computePlanDiff(filesPlanRes.plan, effectiveSnapshot, {
     backend: backendRes.backend,
     localOnly: snapRes.idMap.localOnly,
@@ -588,11 +601,25 @@ export function buildPlanDiff(ctx: PlanPipelineContext): BuildPlanDiffResult {
     inputs,
     discovery: discoveryCounts,
     context: blockerContext,
+    writeScope,
   });
+
+  const finalDiff: PlanDiff =
+    backendRes.backend === 'mirror'
+      ? {
+          ...diff,
+          source: readPlanSource(
+            ctx.repoRoot,
+            diff.inputs.map((i) => i.path),
+            ctx.gitRunner,
+            ctx.env,
+          ),
+        }
+      : diff;
 
   return {
     ok: true,
-    diff,
+    diff: finalDiff,
     snapshot: effectiveSnapshot,
     remoteState: effectiveRemoteState,
     repoRef: snapRes.repoRef,

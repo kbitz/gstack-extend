@@ -2,29 +2,50 @@
  * doctor.ts — read-only diagnostics for `bin/roadmap-gh doctor`.
  */
 
-import { planBackendForRepo, readIdMap } from './config.ts';
+import { basename, dirname, isAbsolute, relative, sep } from 'node:path';
+import { DEFAULT_ID_MAP_REL, planBackendForRepo, readIdMap, repoRelativePath } from './config.ts';
 import {
+  boundedDiagnostic,
   checkGhAuth,
   checkGhVersion,
+  checkMapIgnored,
   defaultGhRunner,
   defaultGitRunner,
   detectRepoFromGit,
   fetchRemotePlanState,
+  missingWriteScopes,
   parseRepoSlug,
+  readPathScopeFix,
+  scopeFix,
+  tokenEnvVarName,
+  type GhAuthResult,
   type GhRunner,
   type GitRunner,
   type RepoRef,
 } from './gh.ts';
+import { resolveTrustedLogins } from './model.ts';
 
 export const DOCTOR_SCHEMA = 'roadmap-gh-doctor/v1' as const;
 
 export type DoctorCheckStatus = 'ok' | 'warn' | 'fail';
 
 export type DoctorCheck = {
-  name: 'backend' | 'gh-cli' | 'gh-auth' | 'repo' | 'id-map' | 'project' | 'project-fields' | 'trusted-logins';
+  name:
+    | 'backend'
+    | 'gh-cli'
+    | 'gh-auth'
+    | 'repo'
+    | 'id-map'
+    | 'project'
+    | 'project-fields'
+    | 'trusted-logins'
+    | 'write-scope'
+    | 'trusted-viewer'
+    | 'map-tracking';
   status: DoctorCheckStatus;
   detail: string;
   fix?: string;
+  recovery?: 'ask_human';
 };
 
 export type DoctorReport = {
@@ -39,6 +60,7 @@ export type DoctorReport = {
 export type RunDoctorOptions = {
   repoRoot: string;
   cwd?: string;
+  env?: NodeJS.ProcessEnv;
   repoSlug?: string;
   projectNumber?: number;
   mapPath?: string;
@@ -48,6 +70,7 @@ export type RunDoctorOptions = {
 };
 
 export function runDoctor(options: RunDoctorOptions): DoctorReport {
+  const env = options.env ?? process.env;
   const ghRunner = options.ghRunner ?? defaultGhRunner;
   const gitRunner = options.gitRunner ?? defaultGitRunner;
   const checks: DoctorCheck[] = [];
@@ -91,27 +114,28 @@ export function runDoctor(options: RunDoctorOptions): DoctorReport {
 
   // 3. gh-auth
   let ghAuthOk = false;
+  let ghAuthRes: GhAuthResult | null = null;
   if (ghVer.ok) {
-    const authRes = checkGhAuth(ghRunner);
-    if (authRes.ok) {
+    ghAuthRes = checkGhAuth(ghRunner, { env });
+    if (ghAuthRes.ok) {
       ghAuthOk = true;
       const hasProjectScope =
-        authRes.scopes.length === 0 ||
-        authRes.scopes.some((s) => s === 'read:project' || s === 'project');
+        ghAuthRes.scopes.length === 0 ||
+        ghAuthRes.scopes.some((s) => s === 'read:project' || s === 'project');
       checks.push({
         name: 'gh-auth',
         status: hasProjectScope ? 'ok' : 'warn',
-        detail: `authenticated${authRes.account ? ` as ${authRes.account}` : ''}${authRes.scopes.length > 0 ? ` (scopes: ${authRes.scopes.join(', ')})` : ''}`,
+        detail: `authenticated${ghAuthRes.account ? ` as ${ghAuthRes.account}` : ''}${ghAuthRes.scopes.length > 0 ? ` (scopes: ${ghAuthRes.scopes.join(', ')})` : ''}`,
         ...(!hasProjectScope
-          ? { fix: 'Grant project read scope via `gh auth refresh -s read:project` if Project queries fail.' }
+          ? { fix: readPathScopeFix(env), recovery: 'ask_human' as const }
           : {}),
       });
     } else {
       checks.push({
         name: 'gh-auth',
         status: 'fail',
-        detail: authRes.detail,
-        fix: authRes.fix,
+        detail: ghAuthRes.detail,
+        fix: ghAuthRes.fix,
       });
     }
   } else {
@@ -330,6 +354,128 @@ export function runDoctor(options: RunDoctorOptions): DoctorReport {
       detail: 'No trusted GitHub logins could be resolved (empty allowlist or viewer login unavailable).',
       fix: 'Pass --trusted-login <login>, configure non-empty trustedLogins in .gstack/roadmap-gh-map.json, or authenticate with `gh auth login`.',
     });
+  }
+
+  // 9. mirror-mode checks
+  if (backendRes.ok && backendRes.backend === 'mirror') {
+    if (!ghAuthRes || !ghAuthRes.ok) {
+      checks.push({
+        name: 'write-scope',
+        status: 'fail',
+        detail: 'skipped because gh auth failed',
+        fix: 'Fix the gh-auth check first.',
+      });
+    } else if (ghAuthRes.scopes.length === 0) {
+      const tokenVar = tokenEnvVarName(env);
+      checks.push({
+        name: 'write-scope',
+        status: 'warn',
+        detail: 'Token scopes are not listed by gh auth status; write access cannot be confirmed before an apply.',
+        ...(tokenVar !== null
+          ? { fix: scopeFix(['project', 'repo'], env), recovery: 'ask_human' as const }
+          : {}),
+      });
+    } else {
+      const missing = missingWriteScopes(ghAuthRes.scopes);
+      if (missing.length > 0) {
+        checks.push({
+          name: 'write-scope',
+          status: 'fail',
+          detail: `Token scopes (${ghAuthRes.scopes.join(', ')}) are missing required write scope(s): ${missing.join(', ')}`,
+          fix: scopeFix(missing, env),
+          recovery: 'ask_human',
+        });
+      } else {
+        checks.push({
+          name: 'write-scope',
+          status: 'ok',
+          detail: `write scopes present (${ghAuthRes.scopes.join(', ')})`,
+        });
+      }
+    }
+
+    // 10. trusted-viewer (mirror mode)
+    const mapPath = idMapRes.ok ? idMapRes.path : options.mapPath ?? DEFAULT_ID_MAP_REL;
+    const repoRelMap = idMapRes.ok ? repoRelativePath(options.repoRoot, mapPath) : null;
+    const mapDisplayPath = boundedDiagnostic(repoRelMap ?? mapPath);
+
+    if (!idMapRes.ok || !viewerLogin) {
+      checks.push({
+        name: 'trusted-viewer',
+        status: 'fail',
+        detail: !idMapRes.ok
+          ? 'skipped because id-map check failed'
+          : 'skipped because viewer login is unavailable',
+        fix: 'Fix the id-map, gh-auth, and project checks first.',
+      });
+    } else {
+      const resolved = resolveTrustedLogins(options.trustedLogins, idMapRes.map, viewerLogin);
+      if (resolved.logins.length === 0) {
+        checks.push({
+          name: 'trusted-viewer',
+          status: 'fail',
+          detail: 'No trusted GitHub logins could be resolved (empty allowlist).',
+          fix: `Add "${viewerLogin}" to trustedLogins in ${mapDisplayPath}, or pass --trusted-login ${viewerLogin}.`,
+        });
+      } else if (resolved.logins.includes(viewerLogin.trim().toLowerCase())) {
+        checks.push({
+          name: 'trusted-viewer',
+          status: 'ok',
+          detail: `viewer "${viewerLogin}" is in trustedLogins (${resolved.source})`,
+        });
+      } else {
+        checks.push({
+          name: 'trusted-viewer',
+          status: 'fail',
+          detail: `Authenticated viewer "${viewerLogin}" is not in trustedLogins (${resolved.logins.join(', ')}) (${resolved.source})`,
+          fix: `Add "${viewerLogin}" to trustedLogins in ${mapDisplayPath}, or pass --trusted-login ${viewerLogin}.`,
+        });
+      }
+    }
+
+    // 11. map-tracking (mirror mode)
+    if (!idMapRes.ok) {
+      checks.push({
+        name: 'map-tracking',
+        status: 'fail',
+        detail: 'skipped because id-map check failed',
+        fix: 'Fix the id-map check first.',
+      });
+    } else {
+      const ignoreRes = checkMapIgnored(options.repoRoot, idMapRes.path, gitRunner, env);
+      if (ignoreRes.status === 'ignored') {
+        const sourceDir = dirname(ignoreRes.source).split(sep).join('/');
+        const perDirectoryRule = !isAbsolute(ignoreRes.source)
+          && basename(ignoreRes.source) === '.gitignore'
+          && repoRelMap?.startsWith(`${sourceDir}/`);
+        const ruleDir = perDirectoryRule ? sourceDir : '.';
+        const rulePath = repoRelMap === null ? null : relative(ruleDir, repoRelMap).split(sep).join('/');
+        const source = boundedDiagnostic(ignoreRes.source);
+        const parentDir = dirname(rulePath ?? DEFAULT_ID_MAP_REL);
+        const parentExample = parentDir && parentDir !== '.' ? parentDir : '.gstack';
+        const negation = rulePath !== null && boundedDiagnostic(rulePath) === rulePath
+          ? `Add !/${rulePath.replace(/[\\*?\[\] ]/g, '\\$&')} after that rule in ${source}.`
+          : `Add an exception for the map after the matching rule in ${source}.`;
+        checks.push({
+          name: 'map-tracking',
+          status: 'warn',
+          detail: `Sync ID map ${mapDisplayPath} is git-ignored by ${source}:${ignoreRes.line}:${boundedDiagnostic(ignoreRes.pattern)}; apply's map must be committed.`,
+          fix: `${negation} If the rule ignores a parent directory (for example ${boundedDiagnostic(parentExample)}/), first change it to ignore the directory's contents (for example ${boundedDiagnostic(parentExample)}/*), because git cannot re-include a file inside an ignored directory.`,
+        });
+      } else if (ignoreRes.status === 'not_ignored') {
+        checks.push({
+          name: 'map-tracking',
+          status: 'ok',
+          detail: `Sync ID map ${mapDisplayPath} is not git-ignored.`,
+        });
+      } else {
+        checks.push({
+          name: 'map-tracking',
+          status: 'warn',
+          detail: `Could not check git ignore status for ${mapDisplayPath}: ${ignoreRes.detail}`,
+        });
+      }
+    }
   }
 
   const hasFail = checks.some((c) => c.status === 'fail');
