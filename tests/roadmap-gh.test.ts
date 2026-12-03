@@ -9,6 +9,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -18,15 +19,21 @@ import { isIP } from 'node:net';
 import { join, relative, resolve } from 'node:path';
 import { parseRoadmap } from '../src/audit/parsers/roadmap.ts';
 import {
+  applyLockKey,
   DEFAULT_PLAN_BACKEND,
   ID_MAP_SCHEMA,
   isValidRepoSlug,
   PLAN_BACKENDS,
   planBackendForRepo,
+  prepareIdMapWrite,
   readIdMap,
   readPlanBackend,
+  resolveApplyLockPaths,
+  resolveApplyStateRoot,
   resolveRepoRoot,
   resolveStagingDir,
+  serializeIdMap,
+  writeIdMap,
   type SyncIdMap,
 } from '../src/roadmap-gh/config.ts';
 import { BACKEND_SCHEMA, helpText, READ_ONLY_SUBCOMMANDS, runCli } from '../src/roadmap-gh/cli.ts';
@@ -4576,5 +4583,642 @@ describe('Track 118A-1c: plan pipeline extraction', () => {
       const ok = spec.startsWith('node:') || allowedLocal.has(spec);
       expect(ok, `Disallowed import specifier in plan-pipeline.ts: ${spec}`).toBe(true);
     }
+  });
+});
+
+describe('Track 118A-1e: map writer, trust pinning and lock path', () => {
+  test('serializeIdMap produces exact canonical bytes from shuffled, 4-space, no-trailing-newline input', () => {
+    const repo = freshDir('1e-canon');
+    mkdirSync(join(repo, '.gstack'), { recursive: true });
+    const mapPath = join(repo, '.gstack', 'roadmap-gh-map.json');
+    const handWritten = [
+      '{',
+      '    "items": {',
+      '        "wi-b2c3d4": {',
+      '            "kind": "future",',
+      '            "projectItemId": "PVTI_2",',
+      '            "issueNodeId": "I_2",',
+      '            "issueNumber": 20',
+      '        },',
+      '        "wi-a1b2c3": {',
+      '            "issueNumber": 10,',
+      '            "kind": "track"',
+      '        }',
+      '    },',
+      '    "localOnly": ["wi-ffff", "wi-aaaa", "wi-ffff"],',
+      '    "trustedLogins": ["Zed", "alice"],',
+      '    "projectNumber": 7,',
+      '    "repo": "acme/widget",',
+      '    "schema": "roadmap-gh-map/v1"',
+      '}',
+    ].join('\n');
+    writeFileSync(mapPath, handWritten, 'utf8');
+
+    const read = readIdMap(repo);
+    expect(read.ok).toBe(true);
+    if (!read.ok) throw new Error(read.detail);
+
+    const expected =
+      '{\n' +
+      '  "schema": "roadmap-gh-map/v1",\n' +
+      '  "repo": "acme/widget",\n' +
+      '  "projectNumber": 7,\n' +
+      '  "trustedLogins": [\n' +
+      '    "Zed",\n' +
+      '    "alice"\n' +
+      '  ],\n' +
+      '  "localOnly": [\n' +
+      '    "wi-aaaa",\n' +
+      '    "wi-ffff"\n' +
+      '  ],\n' +
+      '  "items": {\n' +
+      '    "wi-a1b2c3": {\n' +
+      '      "issueNumber": 10,\n' +
+      '      "kind": "track"\n' +
+      '    },\n' +
+      '    "wi-b2c3d4": {\n' +
+      '      "issueNumber": 20,\n' +
+      '      "issueNodeId": "I_2",\n' +
+      '      "projectItemId": "PVTI_2",\n' +
+      '      "kind": "future"\n' +
+      '    }\n' +
+      '  }\n' +
+      '}\n';
+
+    expect(serializeIdMap(read.map)).toBe(expected);
+  });
+
+  test('two branches that adopt the same issues in different orders produce identical bytes', () => {
+    const repoA = freshDir('1e-branch-a');
+    const repoB = freshDir('1e-branch-b');
+    mkdirSync(join(repoA, '.gstack'), { recursive: true });
+    mkdirSync(join(repoB, '.gstack'), { recursive: true });
+
+    // Differently formatted starting maps
+    writeFileSync(
+      join(repoA, '.gstack', 'roadmap-gh-map.json'),
+      JSON.stringify({ schema: ID_MAP_SCHEMA, repo: 'acme/app', projectNumber: 3, trustedLogins: ['alice'], items: {} }, null, 4),
+      'utf8',
+    );
+    writeFileSync(
+      join(repoB, '.gstack', 'roadmap-gh-map.json'),
+      '{"items":{},"trustedLogins":["alice"],"projectNumber":3,"repo":"acme/app","schema":"roadmap-gh-map/v1"}',
+      'utf8',
+    );
+
+    const prepA = prepareIdMapWrite(repoA);
+    const prepB = prepareIdMapWrite(repoB);
+    expect(prepA.ok).toBe(true);
+    expect(prepB.ok).toBe(true);
+    if (!prepA.ok || !prepB.ok) throw new Error('prepare failed');
+
+    const item1 = { issueNumber: 101, issueNodeId: 'I_101', projectItemId: 'PVTI_101', kind: 'track' as const };
+    const item2 = { issueNumber: 102, issueNodeId: 'I_102', kind: 'future' as const };
+
+    const wA1 = writeIdMap(prepA.session, { items: { 'wi-a1a1': item1 }, trustedLogins: ['alice'], repo: 'acme/app', projectNumber: 3 });
+    expect(wA1.ok).toBe(true);
+    if (!wA1.ok) throw new Error(wA1.detail);
+    const wA2 = writeIdMap(wA1.session, { items: { 'wi-b2b2': item2 }, trustedLogins: ['alice'], repo: 'acme/app', projectNumber: 3 });
+    expect(wA2.ok).toBe(true);
+    if (!wA2.ok) throw new Error(wA2.detail);
+
+    const wB1 = writeIdMap(prepB.session, { items: { 'wi-b2b2': item2 }, trustedLogins: ['alice'], repo: 'acme/app', projectNumber: 3 });
+    expect(wB1.ok).toBe(true);
+    if (!wB1.ok) throw new Error(wB1.detail);
+    const wB2 = writeIdMap(wB1.session, { items: { 'wi-a1a1': item1 }, trustedLogins: ['alice'], repo: 'acme/app', projectNumber: 3 });
+    expect(wB2.ok).toBe(true);
+    if (!wB2.ok) throw new Error(wB2.detail);
+
+    const bytesA = readFileSync(join(repoA, '.gstack', 'roadmap-gh-map.json'));
+    const bytesB = readFileSync(join(repoB, '.gstack', 'roadmap-gh-map.json'));
+    expect(bytesA.equals(bytesB)).toBe(true);
+  });
+
+  test('prepareIdMapWrite refuses unknown top-level and item keys with invalid_map and leaves bytes unchanged', () => {
+    const repoTop = freshDir('1e-unk-top');
+    mkdirSync(join(repoTop, '.gstack'), { recursive: true });
+    const topPath = join(repoTop, '.gstack', 'roadmap-gh-map.json');
+    const topRaw = JSON.stringify({ schema: ID_MAP_SCHEMA, extraTopField: true, items: {} }, null, 2);
+    writeFileSync(topPath, topRaw, 'utf8');
+
+    const resTop = prepareIdMapWrite(repoTop);
+    expect(resTop.ok).toBe(false);
+    if (!resTop.ok) {
+      expect(resTop.code).toBe('invalid_map');
+      expect(resTop.detail).toContain('extraTopField');
+    }
+    expect(readFileSync(topPath, 'utf8')).toBe(topRaw);
+
+    const repoItem = freshDir('1e-unk-item');
+    mkdirSync(join(repoItem, '.gstack'), { recursive: true });
+    const itemPath = join(repoItem, '.gstack', 'roadmap-gh-map.json');
+    const itemRaw = JSON.stringify({
+      schema: ID_MAP_SCHEMA,
+      items: { 'wi-1234': { issueNumber: 5, customNote: 'keep me' } },
+    });
+    writeFileSync(itemPath, itemRaw, 'utf8');
+
+    const resItem = prepareIdMapWrite(repoItem);
+    expect(resItem.ok).toBe(false);
+    if (!resItem.ok) {
+      expect(resItem.code).toBe('invalid_map');
+      expect(resItem.detail).toContain('items["wi-1234"].customNote');
+    }
+    expect(readFileSync(itemPath, 'utf8')).toBe(itemRaw);
+  });
+
+  test('prepareIdMapWrite refuses symlinked .gstack (outside or inside repo) without creating files', () => {
+    const outside = freshDir('1e-outside');
+    const repoOut = freshDir('1e-sym-out');
+    symlinkSync(outside, join(repoOut, '.gstack'));
+    const resOut = prepareIdMapWrite(repoOut);
+    expect(resOut.ok).toBe(false);
+    if (!resOut.ok) expect(resOut.code).toBe('invalid_map');
+    expect(readdirSync(outside)).toEqual([]);
+
+    const repoIn = freshDir('1e-sym-in');
+    const internalTarget = join(repoIn, 'real-gstack');
+    mkdirSync(internalTarget, { recursive: true });
+    symlinkSync(internalTarget, join(repoIn, '.gstack'));
+    const resIn = prepareIdMapWrite(repoIn);
+    expect(resIn.ok).toBe(false);
+    if (!resIn.ok) expect(resIn.code).toBe('invalid_map');
+    expect(readdirSync(internalTarget)).toEqual([]);
+  });
+
+  test('prepareIdMapWrite refuses symlinked or missing explicit --map and prepares absent default without creating .gstack', () => {
+    const repo = freshDir('1e-explicit');
+    const targetFile = join(repo, 'real-map.json');
+    writeFileSync(targetFile, JSON.stringify({ schema: ID_MAP_SCHEMA, items: {} }), 'utf8');
+    const linkFile = join(repo, 'link-map.json');
+    symlinkSync(targetFile, linkFile);
+
+    const resLink = prepareIdMapWrite(repo, linkFile);
+    expect(resLink.ok).toBe(false);
+    if (!resLink.ok) expect(resLink.code).toBe('invalid_map');
+
+    const resMissing = prepareIdMapWrite(repo, join(repo, 'does-not-exist.json'));
+    expect(resMissing.ok).toBe(false);
+    if (!resMissing.ok) expect(resMissing.code).toBe('invalid_map');
+
+    const resAbsent = prepareIdMapWrite(repo);
+    expect(resAbsent.ok).toBe(true);
+    if (resAbsent.ok) {
+      expect(resAbsent.session.exists).toBe(false);
+      expect(resAbsent.session.bytes).toBeNull();
+      expect(resAbsent.session.repoRoot).toBe(realpathSync(repo));
+      expect(resAbsent.session.parentRealPath).toBe(join(realpathSync(repo), '.gstack'));
+    }
+    expect(existsSync(join(repo, '.gstack'))).toBe(false);
+  });
+
+  test('missing map is created by exclusive create, round-trips through readIdMap, and leaves no tmp files', () => {
+    const repo = freshDir('1e-create');
+    const prep = prepareIdMapWrite(repo);
+    expect(prep.ok).toBe(true);
+    if (!prep.ok) throw new Error(prep.detail);
+
+    const res = writeIdMap(prep.session, {
+      items: { 'wi-a1b2': { issueNumber: 42, issueNodeId: 'I_42', kind: 'track' } },
+      trustedLogins: ['Alice'],
+      repo: 'acme/repo',
+      projectNumber: 9,
+    });
+    expect(res.ok).toBe(true);
+    if (!res.ok) throw new Error(res.detail);
+    expect(res.created).toBe(true);
+    expect(res.changed).toBe(true);
+    expect(res.pinnedTrustedLogins).toEqual(['alice']);
+    expect(existsSync(join(repo, '.gstack'))).toBe(true);
+
+    const gstackEntries = readdirSync(join(repo, '.gstack'));
+    expect(gstackEntries.some((name) => name.endsWith('.tmp'))).toBe(false);
+    expect(gstackEntries).toContain('roadmap-gh-map.json');
+
+    const roundTrip = readIdMap(repo);
+    expect(roundTrip.ok).toBe(true);
+    if (!roundTrip.ok) throw new Error(roundTrip.detail);
+    expect(roundTrip.exists).toBe(true);
+    expect(roundTrip.map).toEqual({
+      schema: ID_MAP_SCHEMA,
+      repo: 'acme/repo',
+      projectNumber: 9,
+      trustedLogins: ['alice'],
+      items: { 'wi-a1b2': { issueNumber: 42, issueNodeId: 'I_42', kind: 'track' } },
+    });
+  });
+
+  test('map appearing between read and create is reported as map_changed without overwriting (post-prepare and beforeCommit)', () => {
+    // Case 1: file appears after prepareIdMapWrite
+    const repo1 = freshDir('1e-appear-1');
+    const prep1 = prepareIdMapWrite(repo1);
+    expect(prep1.ok).toBe(true);
+    if (!prep1.ok) throw new Error(prep1.detail);
+
+    mkdirSync(join(repo1, '.gstack'), { recursive: true });
+    const appearedBytes1 = '{"schema":"roadmap-gh-map/v1","items":{"wi-9999":{"issueNumber":99}}}\n';
+    const mapPath1 = join(repo1, '.gstack', 'roadmap-gh-map.json');
+    writeFileSync(mapPath1, appearedBytes1, 'utf8');
+
+    const res1 = writeIdMap(prep1.session, {
+      items: { 'wi-1111': { issueNumber: 11 } },
+      trustedLogins: ['alice'],
+      repo: 'acme/repo',
+      projectNumber: 1,
+    });
+    expect(res1.ok).toBe(false);
+    if (!res1.ok) expect(res1.code).toBe('map_changed');
+    expect(readFileSync(mapPath1, 'utf8')).toBe(appearedBytes1);
+    expect(readdirSync(join(repo1, '.gstack')).some((f) => f.endsWith('.tmp'))).toBe(false);
+
+    // Case 2: file appears inside beforeCommit (exercises linkSync EEXIST)
+    const repo2 = freshDir('1e-appear-2');
+    const prep2 = prepareIdMapWrite(repo2);
+    expect(prep2.ok).toBe(true);
+    if (!prep2.ok) throw new Error(prep2.detail);
+
+    const appearedBytes2 = '{"schema":"roadmap-gh-map/v1","items":{"wi-8888":{"issueNumber":88}}}\n';
+    const mapPath2 = join(repo2, '.gstack', 'roadmap-gh-map.json');
+
+    const res2 = writeIdMap(
+      prep2.session,
+      {
+        items: { 'wi-2222': { issueNumber: 22 } },
+        trustedLogins: ['alice'],
+        repo: 'acme/repo',
+        projectNumber: 1,
+      },
+      {
+        beforeCommit: () => {
+          writeFileSync(mapPath2, appearedBytes2, 'utf8');
+        },
+      },
+    );
+    expect(res2.ok).toBe(false);
+    if (!res2.ok) expect(res2.code).toBe('map_changed');
+    expect(readFileSync(mapPath2, 'utf8')).toBe(appearedBytes2);
+    expect(readdirSync(join(repo2, '.gstack')).some((f) => f.endsWith('.tmp'))).toBe(false);
+  });
+
+  test('existing map edited after prepare or between chained writes returns map_changed and preserves edits; chained write succeeds otherwise', () => {
+    const repo = freshDir('1e-chain');
+    const prep = prepareIdMapWrite(repo);
+    expect(prep.ok).toBe(true);
+    if (!prep.ok) throw new Error(prep.detail);
+
+    const w1 = writeIdMap(prep.session, {
+      items: { 'wi-1111': { issueNumber: 1 } },
+      trustedLogins: ['alice'],
+      repo: 'acme/repo',
+      projectNumber: 2,
+    });
+    expect(w1.ok).toBe(true);
+    if (!w1.ok) throw new Error(w1.detail);
+
+    // Chained second write succeeds against w1's bytes
+    const w2 = writeIdMap(w1.session, {
+      items: { 'wi-2222': { issueNumber: 2 } },
+      trustedLogins: ['alice'],
+      repo: 'acme/repo',
+      projectNumber: 2,
+    });
+    expect(w2.ok).toBe(true);
+    if (!w2.ok) throw new Error(w2.detail);
+    expect(w2.created).toBe(false);
+    expect(w2.changed).toBe(true);
+
+    // Edit between chained writes -> map_changed and edited bytes survive
+    const mapPath = join(repo, '.gstack', 'roadmap-gh-map.json');
+    const concurrentEdit = `${readFileSync(mapPath, 'utf8')}\n`;
+    writeFileSync(mapPath, concurrentEdit, 'utf8');
+
+    const w3 = writeIdMap(w2.session, {
+      items: { 'wi-3333': { issueNumber: 3 } },
+      trustedLogins: ['alice'],
+      repo: 'acme/repo',
+      projectNumber: 2,
+    });
+    expect(w3.ok).toBe(false);
+    if (!w3.ok) expect(w3.code).toBe('map_changed');
+    expect(readFileSync(mapPath, 'utf8')).toBe(concurrentEdit);
+
+    // Existing map edited right after prepare
+    const prep2 = prepareIdMapWrite(repo);
+    expect(prep2.ok).toBe(true);
+    if (!prep2.ok) throw new Error(prep2.detail);
+    const editAfterPrep = `${concurrentEdit}\n`;
+    writeFileSync(mapPath, editAfterPrep, 'utf8');
+
+    const w4 = writeIdMap(prep2.session, {
+      items: { 'wi-4444': { issueNumber: 4 } },
+      trustedLogins: ['alice'],
+      repo: 'acme/repo',
+      projectNumber: 2,
+    });
+    expect(w4.ok).toBe(false);
+    if (!w4.ok) expect(w4.code).toBe('map_changed');
+    expect(readFileSync(mapPath, 'utf8')).toBe(editAfterPrep);
+  });
+
+  test('replacing .gstack with a symlink after prepare returns map_changed and writes nothing at either location', () => {
+    const repo = freshDir('1e-swap-parent');
+    const gstackDir = join(repo, '.gstack');
+    mkdirSync(gstackDir, { recursive: true });
+    const initial = serializeIdMap({ schema: ID_MAP_SCHEMA, trustedLogins: ['alice'], items: {} });
+    writeFileSync(join(gstackDir, 'roadmap-gh-map.json'), initial, 'utf8');
+
+    const prep = prepareIdMapWrite(repo);
+    expect(prep.ok).toBe(true);
+    if (!prep.ok) throw new Error(prep.detail);
+
+    const movedDir = join(repo, 'moved-gstack');
+    renameSync(gstackDir, movedDir);
+    symlinkSync(movedDir, gstackDir);
+
+    const res = writeIdMap(prep.session, {
+      items: { 'wi-1234': { issueNumber: 12 } },
+      trustedLogins: ['alice'],
+      repo: 'acme/repo',
+      projectNumber: 1,
+    });
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.code).toBe('map_changed');
+    expect(readFileSync(join(movedDir, 'roadmap-gh-map.json'), 'utf8')).toBe(initial);
+    expect(readdirSync(movedDir)).toEqual(['roadmap-gh-map.json']);
+  });
+
+  test('trust pinning normalizes multiple logins, keeps existing lists untouched, and refuses empty list', () => {
+    // Pins ['Bob', 'alice', 'bob'] -> ['alice', 'bob']
+    const repo1 = freshDir('1e-pin-1');
+    const prep1 = prepareIdMapWrite(repo1);
+    expect(prep1.ok).toBe(true);
+    if (!prep1.ok) throw new Error(prep1.detail);
+
+    const w1 = writeIdMap(prep1.session, {
+      items: { 'wi-1111': { issueNumber: 1 } },
+      trustedLogins: ['Bob', 'alice', 'bob'],
+      repo: 'acme/repo',
+      projectNumber: 1,
+    });
+    expect(w1.ok).toBe(true);
+    if (!w1.ok) throw new Error(w1.detail);
+    expect(w1.pinnedTrustedLogins).toEqual(['alice', 'bob']);
+    expect(w1.session.map.trustedLogins).toEqual(['alice', 'bob']);
+
+    // Existing list ['Zed', 'alice'] stays untouched and pinnedTrustedLogins is null
+    const repo2 = freshDir('1e-pin-2');
+    mkdirSync(join(repo2, '.gstack'), { recursive: true });
+    writeFileSync(
+      join(repo2, '.gstack', 'roadmap-gh-map.json'),
+      serializeIdMap({ schema: ID_MAP_SCHEMA, trustedLogins: ['Zed', 'alice'], items: {} }),
+      'utf8',
+    );
+    const prep2 = prepareIdMapWrite(repo2);
+    expect(prep2.ok).toBe(true);
+    if (!prep2.ok) throw new Error(prep2.detail);
+
+    const w2 = writeIdMap(prep2.session, {
+      items: { 'wi-2222': { issueNumber: 2 } },
+      trustedLogins: ['bob'],
+      repo: 'acme/repo',
+      projectNumber: 1,
+    });
+    expect(w2.ok).toBe(true);
+    if (!w2.ok) throw new Error(w2.detail);
+    expect(w2.pinnedTrustedLogins).toBeNull();
+    expect(w2.session.map.trustedLogins).toEqual(['Zed', 'alice']);
+
+    // Empty normalized list returns invalid_update and writes nothing
+    const repo3 = freshDir('1e-pin-empty');
+    const prep3 = prepareIdMapWrite(repo3);
+    expect(prep3.ok).toBe(true);
+    if (!prep3.ok) throw new Error(prep3.detail);
+
+    const w3 = writeIdMap(prep3.session, {
+      items: { 'wi-3333': { issueNumber: 3 } },
+      trustedLogins: ['  ', ''],
+      repo: 'acme/repo',
+      projectNumber: 1,
+    });
+    expect(w3.ok).toBe(false);
+    if (!w3.ok) expect(w3.code).toBe('invalid_update');
+    expect(existsSync(join(repo3, '.gstack'))).toBe(false);
+  });
+
+  test('invalid_update rejects duplicate issueNumber and invalid work-item ID without changing file', () => {
+    const repo = freshDir('1e-invalid-upd');
+    mkdirSync(join(repo, '.gstack'), { recursive: true });
+    const mapPath = join(repo, '.gstack', 'roadmap-gh-map.json');
+    const initial = serializeIdMap({
+      schema: ID_MAP_SCHEMA,
+      trustedLogins: ['alice'],
+      items: { 'wi-1111': { issueNumber: 77 } },
+    });
+    writeFileSync(mapPath, initial, 'utf8');
+
+    const prep = prepareIdMapWrite(repo);
+    expect(prep.ok).toBe(true);
+    if (!prep.ok) throw new Error(prep.detail);
+
+    const dupRes = writeIdMap(prep.session, {
+      items: { 'wi-2222': { issueNumber: 77 } },
+      trustedLogins: ['alice'],
+      repo: 'acme/repo',
+      projectNumber: 1,
+    });
+    expect(dupRes.ok).toBe(false);
+    if (!dupRes.ok) expect(dupRes.code).toBe('invalid_update');
+    expect(readFileSync(mapPath, 'utf8')).toBe(initial);
+
+    const badIdRes = writeIdMap(prep.session, {
+      items: { 'not-a-wi': { issueNumber: 78 } },
+      trustedLogins: ['alice'],
+      repo: 'acme/repo',
+      projectNumber: 1,
+    });
+    expect(badIdRes.ok).toBe(false);
+    if (!badIdRes.ok) expect(badIdRes.code).toBe('invalid_update');
+    expect(readFileSync(mapPath, 'utf8')).toBe(initial);
+  });
+
+  test('no-op canonical write returns changed: false and leaves bytes and mtime unchanged; hand-written map reformats and collapses duplicate localOnly', () => {
+    const repo = freshDir('1e-noop-reformat');
+    mkdirSync(join(repo, '.gstack'), { recursive: true });
+    const mapPath = join(repo, '.gstack', 'roadmap-gh-map.json');
+    const handWritten = '{"items":{"wi-1111":{"issueNumber":5}},"localOnly":["wi-bbbb","wi-aaaa","wi-bbbb"],"trustedLogins":["alice"],"schema":"roadmap-gh-map/v1"}';
+    writeFileSync(mapPath, handWritten, 'utf8');
+
+    const prep1 = prepareIdMapWrite(repo);
+    expect(prep1.ok).toBe(true);
+    if (!prep1.ok) throw new Error(prep1.detail);
+
+    const w1 = writeIdMap(prep1.session, {
+      items: {},
+      trustedLogins: ['alice'],
+      repo: 'acme/repo',
+      projectNumber: 1,
+    });
+    expect(w1.ok).toBe(true);
+    if (!w1.ok) throw new Error(w1.detail);
+    expect(w1.changed).toBe(true);
+    const formatted = readFileSync(mapPath, 'utf8');
+    expect(formatted).toBe(serializeIdMap({
+      schema: ID_MAP_SCHEMA,
+      trustedLogins: ['alice'],
+      localOnly: ['wi-aaaa', 'wi-bbbb'],
+      items: { 'wi-1111': { issueNumber: 5 } },
+    }));
+
+    const mtimeBefore = statSync(mapPath).mtimeMs;
+    const w2 = writeIdMap(w1.session, {
+      items: { 'wi-1111': { issueNumber: 5 } },
+      trustedLogins: ['alice'],
+      repo: 'acme/repo',
+      projectNumber: 1,
+    });
+    expect(w2.ok).toBe(true);
+    if (!w2.ok) throw new Error(w2.detail);
+    expect(w2.changed).toBe(false);
+    expect(w2.created).toBe(false);
+    expect(readFileSync(mapPath, 'utf8')).toBe(formatted);
+    expect(statSync(mapPath).mtimeMs).toBe(mtimeBefore);
+  });
+
+  test('resolveApplyStateRoot enforces precedence and skips relative values', () => {
+    const gstackHome = freshDir('1e-gstack-home');
+    const stateRoot = freshDir('1e-state-root');
+    const fakeHome = freshDir('1e-fake-home');
+
+    // Relative GSTACK_STATE_ROOT with absolute GSTACK_HOME uses GSTACK_HOME
+    const relState = resolveApplyStateRoot({
+      GSTACK_STATE_ROOT: 'relative/state',
+      GSTACK_HOME: gstackHome,
+      HOME: fakeHome,
+    });
+    expect(relState).toEqual({
+      ok: true,
+      root: gstackHome,
+      source: 'GSTACK_HOME',
+      skippedRelative: ['GSTACK_STATE_ROOT'],
+    });
+
+    // Absolute GSTACK_STATE_ROOT wins
+    const absState = resolveApplyStateRoot({
+      GSTACK_STATE_ROOT: `  ${stateRoot}  `,
+      GSTACK_HOME: gstackHome,
+      HOME: fakeHome,
+    });
+    expect(absState).toEqual({
+      ok: true,
+      root: stateRoot,
+      source: 'GSTACK_STATE_ROOT',
+      skippedRelative: [],
+    });
+
+    // Empty or whitespace values fall through to HOME -> $HOME/.gstack
+    const fallthrough = resolveApplyStateRoot({
+      GSTACK_STATE_ROOT: '   ',
+      GSTACK_HOME: '',
+      HOME: fakeHome,
+    });
+    expect(fallthrough).toEqual({
+      ok: true,
+      root: join(fakeHome, '.gstack'),
+      source: 'HOME',
+      skippedRelative: [],
+    });
+  });
+
+  test('applyLockKey hashes node ID deterministically and throws TypeError on empty input', () => {
+    const id1 = 'R_kgDOExample1';
+    const id2 = 'R_kgDOExample2';
+    const expected1 = createHash('sha256').update(id1, 'utf8').digest('hex');
+    const key1 = applyLockKey(id1);
+    const key2 = applyLockKey(id2);
+
+    expect(key1).toBe(expected1);
+    expect(key1).toMatch(/^[0-9a-f]{64}$/);
+    expect(applyLockKey(id1)).toBe(key1);
+    expect(key2).not.toBe(key1);
+
+    expect(() => applyLockKey('')).toThrow(TypeError);
+    expect(() => applyLockKey('   ')).toThrow(TypeError);
+  });
+
+  test('resolveApplyLockPaths returns canonical paths without creating them and refuses work-tree lock paths', () => {
+    const repo = freshDir('1e-lock-repo');
+    mkdirSync(join(repo, '.git'), { recursive: true });
+    const subDir = join(repo, 'packages', 'sub');
+    mkdirSync(subDir, { recursive: true });
+    const externalState = freshDir('1e-lock-ext');
+    const nodeId = 'R_kgDOLockTest';
+
+    // Valid external state root: returns canonical paths and creates nothing
+    const okRes = resolveApplyLockPaths(repo, nodeId, { env: { GSTACK_STATE_ROOT: externalState } });
+    expect(okRes.ok).toBe(true);
+    if (!okRes.ok) throw new Error(okRes.detail);
+    const expectedDir = join(realpathSync(externalState), 'roadmap-gh', 'locks');
+    expect(okRes.dir).toBe(expectedDir);
+    expect(okRes.lock).toBe(join(expectedDir, `${okRes.key}.lock`));
+    expect(okRes.pacing).toBe(join(expectedDir, `${okRes.key}.pacing.jsonl`));
+    expect(okRes.creates).toBe(join(expectedDir, `${okRes.key}.creates.jsonl`));
+    expect(existsSync(join(externalState, 'roadmap-gh'))).toBe(false);
+
+    // 1. GSTACK_STATE_ROOT inside .git repo
+    const insideState = join(repo, 'state-inside');
+    const r1 = resolveApplyLockPaths(repo, nodeId, { env: { GSTACK_STATE_ROOT: insideState } });
+    expect(r1.ok).toBe(false);
+    if (!r1.ok) {
+      expect(r1.code).toBe('invalid_lock_path');
+      expect(r1.source).toBe('GSTACK_STATE_ROOT');
+    }
+    expect(existsSync(insideState)).toBe(false);
+
+    // 2. Subdirectory repoRoot with state root elsewhere in the same worktree
+    const elsewhereInWorktree = join(repo, 'other-dir');
+    const r2 = resolveApplyLockPaths(subDir, nodeId, { env: { GSTACK_STATE_ROOT: elsewhereInWorktree } });
+    expect(r2.ok).toBe(false);
+    if (!r2.ok) {
+      expect(r2.code).toBe('invalid_lock_path');
+      expect(r2.source).toBe('GSTACK_STATE_ROOT');
+    }
+    expect(existsSync(elsewhereInWorktree)).toBe(false);
+
+    // 3. State-root symlink pointing into the repository
+    const linkParent = freshDir('1e-lock-sym');
+    const symState = join(linkParent, 'sym-state');
+    symlinkSync(repo, symState);
+    const r3 = resolveApplyLockPaths(repo, nodeId, { env: { GSTACK_STATE_ROOT: symState } });
+    expect(r3.ok).toBe(false);
+    if (!r3.ok) {
+      expect(r3.code).toBe('invalid_lock_path');
+      expect(r3.source).toBe('GSTACK_STATE_ROOT');
+    }
+    expect(existsSync(join(repo, 'roadmap-gh'))).toBe(false);
+
+    // 4. HOME set to the repository root
+    const r4 = resolveApplyLockPaths(repo, nodeId, { env: { HOME: repo } });
+    expect(r4.ok).toBe(false);
+    if (!r4.ok) {
+      expect(r4.code).toBe('invalid_lock_path');
+      expect(r4.source).toBe('HOME');
+    }
+    expect(existsSync(join(repo, '.gstack'))).toBe(false);
+
+    // 5. Symlink loop (ELOOP) refuses with invalid_lock_path naming ELOOP
+    const loopDir = freshDir('1e-lock-loop');
+    const loopA = join(loopDir, 'a');
+    const loopB = join(loopDir, 'b');
+    symlinkSync(loopB, loopA);
+    symlinkSync(loopA, loopB);
+    const rLoop = resolveApplyLockPaths(repo, nodeId, { env: { GSTACK_STATE_ROOT: loopA } });
+    expect(rLoop.ok).toBe(false);
+    if (!rLoop.ok) {
+      expect(rLoop.code).toBe('invalid_lock_path');
+      expect(rLoop.detail).toContain('ELOOP');
+    }
+
+    // 6. Empty node ID throws
+    expect(() => resolveApplyLockPaths(repo, '', { env: { GSTACK_STATE_ROOT: externalState } })).toThrow(TypeError);
   });
 });
