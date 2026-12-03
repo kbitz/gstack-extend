@@ -878,7 +878,7 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
       }
     }
 
-    const adoptedIssueNumbers = new Set<number>();
+    const adoptedByIssue = new Map<number, string>();
     for (const [workItemId, list] of trustedByWorkItem) {
       const mappedNumber = snapRes.idMap.items[workItemId]?.issueNumber;
       // Preserve an existing mapping. Otherwise prefer open claims, falling back
@@ -901,7 +901,7 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
         ambiguousMarkers.push({ workItemId, issueNumber: issue.number, marker, mappedTo });
         continue;
       }
-      adoptedIssueNumbers.add(issue.number);
+      adoptedByIssue.set(issue.number, workItemId);
       adopts.push({
         workItemId,
         issueNumber: issue.number,
@@ -952,14 +952,14 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
           if (!hasMatchingDedup) continue;
 
           if (verified.repoSlug.toLowerCase() === mirrorRepoSlugLower) {
-            if (mappedByIssue.has(verified.number) || adoptedIssueNumbers.has(verified.number)) continue;
+            const mappedTo = mappedByIssue.get(verified.number) ?? adoptedByIssue.get(verified.number);
             const marker = extractWorkItemMarker(verified.body);
-            if (marker.duplicate || marker.malformed.length > 0 ||
+            if (mappedTo !== undefined || marker.duplicate || marker.malformed.length > 0 ||
                 marker.validIds.some((id) => id !== item.workItemId)) {
-              unresolvedClaim ??= { workItemId: item.workItemId, issueNumber: verified.number, marker };
+              unresolvedClaim ??= { workItemId: item.workItemId, issueNumber: verified.number, marker, mappedTo };
               continue;
             }
-            adoptedIssueNumbers.add(verified.number);
+            adoptedByIssue.set(verified.number, item.workItemId);
             adopts.push({
               workItemId: item.workItemId,
               issueNumber: verified.number,

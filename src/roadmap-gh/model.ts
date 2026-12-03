@@ -2102,7 +2102,7 @@ export function computePlanDiff(
     if (conflictingIds.length > 0 || mappedTo !== undefined) {
       const foundLabel = validIds.join(', ');
       const conflict = mappedTo !== undefined
-        ? 'is already mapped to ' + mappedTo + ' and carries marker(s) [' + foundLabel + ']'
+        ? `is already claimed by ${mappedTo}${foundLabel ? ` (markers: ${foundLabel})` : ''}`
         : 'carries conflicting marker(s) [' + foundLabel + ']';
       manual.push({
         kind: 'marker_conflict',
@@ -2117,7 +2117,9 @@ export function computePlanDiff(
           context: blockerContext,
           sideEffects: 'none',
           anchor: 'docs/plan-backends.md#marker_conflict',
-          fix: `Edit issue #${remote.issueNumber} to keep only <!-- roadmap-gh:id=${workItemId} -->, or fix the sync ID map entry.`,
+          fix: mappedTo !== undefined
+            ? `Correct the filed issue reference or sync ID map so ${workItemId} and ${mappedTo} identify distinct issues.`
+            : `Edit issue #${remote.issueNumber} to keep only <!-- roadmap-gh:id=${workItemId} -->, or fix the sync ID map entry.`,
         });
       }
       return { markerFixNeeded: false };

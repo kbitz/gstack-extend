@@ -3702,6 +3702,29 @@ describe('Track 118A-1a: mirror-mode planner, discovery, backend, and redaction'
     expect(plan.blockers.map((blocker) => blocker.code)).toContain('marker_conflict');
   });
 
+  test('review: two Future items cannot claim the same verified filed issue', () => {
+    const fake = createFakeGitHub();
+    const issue = fake.createIssue({
+      title: 'Previously filed',
+      body: '<!-- roadmap-dedup:example-org/example-repo:aabbccddeeff -->',
+    });
+    const repo = setupRepo({
+      name: 'shared-filed-pointer',
+      backend: 'mirror',
+      roadmap: [
+        '# Roadmap', '', '## Future', '',
+        '- **Previously filed** — **ID:** wi-aaaaaa — ' + issue.url,
+        '- **Competing claim** — **ID:** wi-bbbbbb — ' + issue.url, '',
+      ].join('\n'),
+    });
+    const result = runCli(['plan', '--json', repo], { ghRunner: fake.ghRunner, gitRunner: fake.gitRunner });
+    expect(result.exitCode, result.stderr).toBe(0);
+    const plan: PlanDiff = JSON.parse(result.stdout);
+    expect(plan.adopts.map((adopt) => adopt.issueNumber)).toEqual([issue.number]);
+    expect(plan.operations.issuesCreate).toEqual([]);
+    expect(plan.blockers.map((blocker) => blocker.code)).toContain('marker_conflict');
+  });
+
   test('review: an unavailable incidental repository leaves the plan usable', () => {
     const fake = createFakeGitHub();
     const repo = setupRepo({
