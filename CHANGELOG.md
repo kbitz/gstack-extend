@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.146.0] - 2026-12-03
+
+### Added
+
+- In mirror mode, `roadmap-gh plan` shows the repository visibility, the source commit, and a pacing estimate (`VISIBILITY`, `SOURCE` and `PACING` lines, with JSON `source` and `pacing`) plus a `missing_write_scope` blocker when the signed-in token cannot write, and `roadmap-gh doctor` adds `write-scope`, `trusted-viewer` and `map-tracking` checks.
+- `roadmap-gh plan` shows repository visibility, input status, and pacing in mirror mode and flags listed scopes that block writes.
+- `roadmap-gh doctor` checks write scopes, the trusted viewer, and whether Git ignores the sync ID map in mirror mode.
+
+### Changed
+
+- Scope recovery messages in `roadmap-gh` give a host-specific command for a person to run or name the token variable that needs replacement.
+
+### Upgrade notes
+
+- In mirror mode, a token whose listed scopes lack `project` now gives a `missing_write_scope` blocker in `roadmap-gh plan` and makes `roadmap-gh doctor` exit 1 until a person runs `gh auth refresh -h github.com -s project`.
+
 ## [0.145.1] - 2026-12-03
 
 ### Added
