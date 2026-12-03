@@ -12,7 +12,6 @@ import {
   closeSync,
   constants,
   existsSync,
-  fchmodSync,
   fsyncSync,
   fstatSync,
   linkSync,
@@ -751,11 +750,12 @@ export function readIdMap(
   return readIdMapForUse(repoRoot, mapPath, options);
 }
 
-function readMapBytesForWrite(path: string): Buffer | null {
+function readMapFileForWrite(path: string): { bytes: Buffer; mode: number } | null {
   // Check the opened file too, since the path can change after lstat.
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    return fstatSync(fd).isFile() ? readFileSync(fd) : null;
+    const st = fstatSync(fd);
+    return st.isFile() ? { bytes: readFileSync(fd), mode: st.mode & 0o777 } : null;
   } finally {
     closeSync(fd);
   }
@@ -812,7 +812,7 @@ function readIdMapForUse(
   }
 
   let bytes: Buffer | null;
-  try { bytes = usage === 'write' ? readMapBytesForWrite(resolvedPath) : readFileSync(resolvedPath); } catch (error) {
+  try { bytes = usage === 'write' ? (readMapFileForWrite(resolvedPath)?.bytes ?? null) : readFileSync(resolvedPath); } catch (error) {
     return failMap(`Unable to read ID map at ${resolvedPath}: ${errMsg(error)}`, FIX_READ);
   }
   if (bytes === null) {
@@ -873,15 +873,18 @@ export function prepareIdMapWrite(
 ): PrepareIdMapWriteResult {
   const explicit = mapPath !== undefined;
   let readRoot = repoRoot;
-  if (!explicit) {
+  if (mapPath === undefined || (options?.cwd === undefined && !isAbsolute(mapPath))) {
     try {
-      // Read and write the same physical default map, even when repoRoot is an alias.
-      readRoot = canonicalizePath(repoRoot, true);
+      // The public reader keeps its legacy resolution, so require an unambiguous root.
+      readRoot = canonicalizePath(repoRoot, 'existing');
+      if (readRoot !== realpathSync(resolve(repoRoot))) {
+        throw new Error(`Path resolves differently when symlink and parent segments are followed: "${readRoot}".`);
+      }
     } catch (error) {
       return {
         ok: false,
         code: 'invalid_map',
-        path: join(repoRoot, DEFAULT_ID_MAP_REL),
+        path: mapPath === undefined ? join(repoRoot, DEFAULT_ID_MAP_REL) : resolve(repoRoot, mapPath),
         detail: `Unable to resolve repository root "${repoRoot}": ${errMsg(error)}`,
         fix: 'Verify repository path symlinks and permissions.',
       };
@@ -920,7 +923,7 @@ export function prepareIdMapWrite(
 
   let canonicalRepoRoot: string;
   try {
-    canonicalRepoRoot = realpathSync(readRoot);
+    canonicalRepoRoot = canonicalizePath(readRoot, 'existing');
   } catch (error) {
     return failMap(
       `Unable to resolve repository root "${repoRoot}": ${errMsg(error)}`,
@@ -1021,7 +1024,9 @@ function removeMapTempFile(path: string): void {
  * exclusive first create (`linkSync` + `unlinkSync`), and trust pinning.
  *
  * Refusals return `{ ok: false, code: 'map_changed' | 'invalid_update', path, detail, fix }`.
- * Unexpected filesystem errors throw after removing any temporary file.
+ * Unexpected filesystem errors throw. Failed writes attempt cleanup in the
+ * verified parent directory. Moving that directory during a write can leave
+ * its temporary file at the new location.
  * Callers (Track 118A-1b) map thrown errors and `invalid_update` to `internal_error`,
  * and `map_changed` to `STATUS: partial`.
  */
@@ -1112,8 +1117,11 @@ export function writeIdMap(
       if (!st.isFile()) return failChanged(`ID map target "${targetPath}" became a symlink or non-regular file.`);
       existingMode = st.mode & 0o777;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw error;
-      return failChanged(`ID map "${targetPath}" disappeared between read and write.`);
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP') {
+        return failChanged(`ID map "${targetPath}" is no longer reachable at the prepared path.`);
+      }
+      throw error;
     }
   }
   const tempPath = join(
@@ -1122,7 +1130,8 @@ export function writeIdMap(
   );
   let fd: number;
   try {
-    fd = openSync(tempPath, 'wx', existingMode ?? 0o666);
+    // Let the umask narrow the existing map's read and write permissions.
+    fd = openSync(tempPath, 'wx', (existingMode ?? 0o666) & 0o666);
   } catch (error) {
     if (!verifyParentForWrite(session)) {
       return failChanged(`ID map parent "${session.parentRealPath}" changed before opening the temporary file.`);
@@ -1132,8 +1141,6 @@ export function writeIdMap(
   let closed = false;
   let tempPresent = true;
   try {
-    // Carry forward existing permission bits before the temp file contains data.
-    if (existingMode !== null) fchmodSync(fd, existingMode);
     writeFileSync(fd, nextBytes);
     fsyncSync(fd);
     closeSync(fd);
@@ -1150,14 +1157,17 @@ export function writeIdMap(
       if (!st.isFile()) {
         return failChanged(`ID map target "${targetPath}" became a symlink or non-regular file.`);
       }
-      if (existingMode !== null && (st.mode & 0o777) !== existingMode) {
+      const current = readMapFileForWrite(targetPath);
+      if (current === null) return failChanged(`ID map target "${targetPath}" became a non-regular file.`);
+      if (existingMode !== null && current.mode !== existingMode) {
         return failChanged(`ID map "${targetPath}" permissions changed during the write.`);
       }
-      diskBytes = readMapBytesForWrite(targetPath);
-      if (diskBytes === null) return failChanged(`ID map target "${targetPath}" became a non-regular file.`);
+      diskBytes = current.bytes;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | null)?.code;
-      if (code === 'ELOOP') return failChanged(`ID map target "${targetPath}" became a symlink.`);
+      if (code === 'ENOTDIR' || code === 'ELOOP' || code === 'ENXIO' || code === 'EOPNOTSUPP') {
+        return failChanged(`ID map target "${targetPath}" is no longer a regular file at the prepared path.`);
+      }
       if (code !== 'ENOENT') throw error;
     }
 
@@ -1173,6 +1183,8 @@ export function writeIdMap(
     }
 
     if (session.bytes !== null && nextBytes.equals(session.bytes)) {
+      removeMapTempFile(tempPath);
+      tempPresent = false;
       return {
         ok: true,
         session: { ...session, exists: true, bytes: nextBytes, map: validated.map },
@@ -1228,22 +1240,28 @@ export function writeIdMap(
     if (!closed) {
       try { closeSync(fd); } catch { /* ignore */ }
     }
-    if (tempPresent) removeMapTempFile(tempPath);
+    if (tempPresent) {
+      try {
+        if (verifyParentForWrite(session)) removeMapTempFile(tempPath);
+      } catch {
+        // Keep the original refusal or error if the temporary file cannot be removed.
+      }
+    }
   }
 }
 
 const MAX_SYMLINK_HOPS = 40;
 
 /** Canonicalize a path physically, expanding symlinks left-to-right before `..` even on dangling targets. */
-function canonicalizePath(targetPath: string, preserveParentSegments = false): string {
+function canonicalizePath(targetPath: string, mode: 'legacy' | 'physical' | 'existing' = 'legacy'): string {
   const splitRe = process.platform === 'win32' ? /[\\/]+/ : /\/+/;
   // Bun's realpathSync normalizes '..' before resolving symlinks in its input.
-  if (!preserveParentSegments || !targetPath.split(splitRe).includes('..')) {
+  if (mode === 'legacy' || !targetPath.split(splitRe).includes('..')) {
     try {
       return realpathSync(targetPath);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | null)?.code;
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
+      if (mode === 'existing' || (code !== 'ENOENT' && code !== 'ENOTDIR')) throw error;
     }
   }
   let cur = isAbsolute(targetPath) ? parse(targetPath).root : realpathSync(process.cwd());
@@ -1254,7 +1272,13 @@ function canonicalizePath(targetPath: string, preserveParentSegments = false): s
   while (queue.length > 0) {
     const seg = queue.shift()!;
     if (seg === '' || seg === '.') continue;
-    if (seg === '..') { cur = dirname(cur); continue; }
+    if (seg === '..') {
+      if (mode === 'existing' && !lstatSync(cur).isDirectory()) {
+        throw new Error(`Cannot resolve a parent segment from non-directory "${cur}".`);
+      }
+      cur = dirname(cur);
+      continue;
+    }
     const next = join(cur, seg);
     try {
       const st = lstatSync(next);
@@ -1276,7 +1300,7 @@ function canonicalizePath(targetPath: string, preserveParentSegments = false): s
       cur = realpathSync(next);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | null)?.code;
-      if (code === 'ENOENT' || code === 'ENOTDIR') { cur = next; continue; }
+      if (mode !== 'existing' && (code === 'ENOENT' || code === 'ENOTDIR')) { cur = next; continue; }
       throw error;
     }
   }
@@ -1549,9 +1573,9 @@ function appendUnresolvedPath(parent: string, child: string): string {
 
 /**
  * Resolve the raw external state root for `roadmap-gh apply` locks and ledgers.
- * Precedence: first non-empty absolute trimmed `GSTACK_STATE_ROOT`, then `GSTACK_HOME`,
- * then `join(resolveAbsoluteHome(env), '.gstack')`. Relative values are skipped and
- * reported in `skippedRelative` rather than resolved against the working directory.
+ * Use the first non-empty absolute trimmed `GSTACK_STATE_ROOT` or `GSTACK_HOME`.
+ * Otherwise append `.gstack` to the resolved home, preserving its path segments
+ * for physical resolution. Report skipped relative values in `skippedRelative`.
  */
 export function resolveApplyStateRoot(env: NodeJS.ProcessEnv = process.env): ResolveApplyStateRootResult {
   const skippedRelative: ApplyStateRootSource[] = [];
@@ -1598,8 +1622,9 @@ export function applyLockKey(repoNodeId: string): string {
 
 /**
  * Resolve canonical lock, pacing, and creates ledger paths for `roadmap-gh apply`.
- * Refuses any locks directory resolving inside the canonical repository or its
- * enclosing Git worktree root. Creates nothing on disk.
+ * Refuses paths when the resolved locks directory, its roadmap-gh parent, the state
+ * root or the selected HOME lies inside the repository or its enclosing Git
+ * worktree. Creates nothing on disk.
  */
 export function resolveApplyLockPaths(
   repoRoot: string,
@@ -1622,7 +1647,7 @@ export function resolveApplyLockPaths(
 
   let canonicalRepo: string;
   try {
-    canonicalRepo = canonicalizePath(repoRoot, true);
+    canonicalRepo = canonicalizePath(repoRoot, 'physical');
   } catch (error) {
     const errCode = (error as NodeJS.ErrnoException | null)?.code;
     const codeNote = errCode ? ` (${errCode})` : '';
@@ -1636,12 +1661,12 @@ export function resolveApplyLockPaths(
   let canonicalLocksDir: string;
   let stateDirectories: string[];
   try {
-    const canonicalStateRoot = canonicalizePath(stateRootRes.root, true);
-    const canonicalLockParent = canonicalizePath(join(canonicalStateRoot, 'roadmap-gh'), true);
-    canonicalLocksDir = canonicalizePath(join(canonicalLockParent, 'locks'), true);
+    const canonicalStateRoot = canonicalizePath(stateRootRes.root, 'physical');
+    const canonicalLockParent = canonicalizePath(join(canonicalStateRoot, 'roadmap-gh'), 'physical');
+    canonicalLocksDir = canonicalizePath(join(canonicalLockParent, 'locks'), 'physical');
     stateDirectories = [canonicalLocksDir, canonicalLockParent, canonicalStateRoot];
     if (stateRootRes.source === 'HOME') {
-      stateDirectories.push(canonicalizePath(dirname(stateRootRes.root), true));
+      stateDirectories.push(canonicalizePath(dirname(stateRootRes.root), 'physical'));
     }
   } catch (error) {
     const errCode = (error as NodeJS.ErrnoException | null)?.code;

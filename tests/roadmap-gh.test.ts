@@ -4736,6 +4736,14 @@ describe('Track 118A-1e: map writer, trust pinning and lock path', () => {
     expect(resIn.ok).toBe(false);
     if (!resIn.ok) expect(resIn.code).toBe('invalid_map');
     expect(readdirSync(internalTarget)).toEqual([]);
+
+    const mapPath = join(internalTarget, 'roadmap-gh-map.json');
+    const bytes = serializeIdMap({ schema: ID_MAP_SCHEMA, items: {} });
+    writeFileSync(mapPath, bytes);
+    expect(readIdMap(repoIn)).toMatchObject({ ok: true, exists: true });
+    expect(prepareIdMapWrite(repoIn)).toMatchObject({ ok: false, code: 'invalid_map' });
+    expect(readFileSync(mapPath, 'utf8')).toBe(bytes);
+    expect(readdirSync(internalTarget)).toEqual(['roadmap-gh-map.json']);
   });
 
   test('prepareIdMapWrite refuses symlinked or missing explicit --map and prepares absent default without creating .gstack', () => {
@@ -4744,6 +4752,7 @@ describe('Track 118A-1e: map writer, trust pinning and lock path', () => {
     writeFileSync(targetFile, JSON.stringify({ schema: ID_MAP_SCHEMA, items: {} }), 'utf8');
     const linkFile = join(repo, 'link-map.json');
     symlinkSync(targetFile, linkFile);
+    expect(readIdMap(repo, linkFile)).toMatchObject({ ok: true, exists: true });
 
     const resLink = prepareIdMapWrite(repo, linkFile);
     expect(resLink.ok).toBe(false);
@@ -4776,7 +4785,7 @@ describe('Track 118A-1e: map writer, trust pinning and lock path', () => {
     expect(readdirSync(directoryPath)).toEqual([]);
   });
 
-  test('an aliased repository uses the physical default map for preparation', () => {
+  test('map preparation refuses ambiguous roots and accepts the canonical repository path', () => {
     const repo = freshDir('1e-physical-repo');
     const nested = join(repo, 'nested');
     mkdirSync(nested);
@@ -4788,7 +4797,9 @@ describe('Track 118A-1e: map writer, trust pinning and lock path', () => {
     const bytes = serializeIdMap({ schema: ID_MAP_SCHEMA, items: { 'wi-1111': { issueNumber: 1 } } });
     writeFileSync(mapPath, bytes);
 
-    const prepared = prepareIdMapWrite(`${alias}/..`);
+    expect(prepareIdMapWrite(`${alias}/..`)).toMatchObject({ ok: false, code: 'invalid_map' });
+    expect(prepareIdMapWrite(`${repo}/missing/..`)).toMatchObject({ ok: false, code: 'invalid_map' });
+    const prepared = prepareIdMapWrite(repo);
     if (!prepared.ok) throw new Error(prepared.detail);
     expect(prepared.session.repoRoot).toBe(realpathSync(repo));
     expect(prepared.session.path).toBe(realpathSync(mapPath));
@@ -4994,7 +5005,7 @@ describe('Track 118A-1e: map writer, trust pinning and lock path', () => {
     const repo = freshDir('1e-explicit-private');
     const mapPath = join(repo, 'map.json');
     writeFileSync(mapPath, serializeIdMap({ schema: ID_MAP_SCHEMA, items: {} }));
-    chmodSync(mapPath, 0o600);
+    chmodSync(mapPath, 0o400);
     const originalMode = statSync(mapPath).mode & 0o777;
     const prepared = prepareIdMapWrite(repo, mapPath);
     if (!prepared.ok) throw new Error(prepared.detail);
@@ -5016,6 +5027,49 @@ describe('Track 118A-1e: map writer, trust pinning and lock path', () => {
     expect(reread.map.repo).toBeUndefined();
     expect(reread.map.projectNumber).toBeUndefined();
     expect(statSync(mapPath).mode & 0o777).toBe(originalMode);
+    expect(readdirSync(repo)).toEqual(['map.json']);
+  });
+
+  test('explicit map replacement also respects a restrictive umask', () => {
+    const repo = freshDir('1e-map-umask');
+    const mapPath = join(repo, 'map.json');
+    writeFileSync(mapPath, serializeIdMap({ schema: ID_MAP_SCHEMA, items: {} }));
+    chmodSync(mapPath, 0o644);
+    const prepared = prepareIdMapWrite(repo, mapPath);
+    if (!prepared.ok) throw new Error(prepared.detail);
+
+    const previousUmask = process.umask(0o077);
+    try {
+      const result = writeIdMap(prepared.session, {
+        items: { 'wi-1111': { issueNumber: 1 } },
+        trustedLogins: ['alice'],
+        repo: 'acme/repo',
+        projectNumber: 1,
+      });
+      expect(result).toMatchObject({ ok: true, changed: true });
+    } finally {
+      process.umask(previousUmask);
+    }
+    expect(statSync(mapPath).mode & 0o777).toBe(0o600);
+  });
+
+  test('a failed commit callback leaves the existing map bytes and removes the temp file', () => {
+    const repo = freshDir('1e-callback-error');
+    const mapPath = join(repo, 'map.json');
+    const bytes = serializeIdMap({ schema: ID_MAP_SCHEMA, items: {} });
+    writeFileSync(mapPath, bytes);
+    const prepared = prepareIdMapWrite(repo, mapPath);
+    if (!prepared.ok) throw new Error(prepared.detail);
+
+    expect(() => writeIdMap(prepared.session, {
+      items: { 'wi-1111': { issueNumber: 1 } },
+      trustedLogins: ['alice'],
+      repo: 'acme/repo',
+      projectNumber: 1,
+    }, {
+      beforeCommit: () => { throw new Error('commit callback failed'); },
+    })).toThrow('commit callback failed');
+    expect(readFileSync(mapPath, 'utf8')).toBe(bytes);
     expect(readdirSync(repo)).toEqual(['map.json']);
   });
 
