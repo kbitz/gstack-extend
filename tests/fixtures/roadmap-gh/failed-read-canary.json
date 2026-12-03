@@ -1,0 +1,22 @@
+{
+  "data": {
+    "repository": {
+      "issue_0": {
+        "id": "I_kwDOExampleSecret",
+        "number": 999,
+        "title": "CANARY_SECRET_TITLE_DO_NOT_LEAK",
+        "body": "CANARY_SECRET_BODY_9f8e7d6c5b4a"
+      }
+    }
+  },
+  "errors": [
+    {
+      "type": "FORBIDDEN",
+      "path": ["repository", "issue_0"],
+      "message": "Resource not accessible by integration"
+    }
+  ],
+  "extensions": {
+    "requestId": "REQ-EXAMPLE-0001"
+  }
+}

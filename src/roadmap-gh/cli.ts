@@ -7,7 +7,7 @@
  *   2 — usage, config, auth, or GitHub API refusal (`ERROR <code>:` + `FIX:` on stderr)
  */
 
-import { isAbsolute, resolve, sep } from 'node:path';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import {
   DEFAULT_ID_MAP_REL,
   ID_MAP_SCHEMA,
@@ -18,34 +18,49 @@ import {
   resolveDefaultStagingRawPath,
   resolveRepoRoot,
   resolveStagingDir,
+  type SyncIdMap,
 } from './config.ts';
 import { DOCTOR_SCHEMA, formatDoctorText, runDoctor } from './doctor.ts';
 import {
+  DEFAULT_DISCOVERY_MAX_PAGES,
   defaultGhRunner,
   defaultGitRunner,
   detectRepoFromGit,
+  discoverTrustedIssues,
+  fetchMappedIssuesByNumber,
   fetchRemotePlanState,
   parseRepoSlug,
+  verifyFiledPointers,
   type GhRunner,
   type GitRunner,
+  type RemotePlanState,
+  type RepoRef,
 } from './gh.ts';
 import {
   assertSafeStagingPath,
   computePlanDiff,
+  extractRoadmapDedupMarkers,
+  extractWorkItemMarker,
   filterPlanMembers,
   loadFilesPlan,
   PLAN_SCHEMA,
   SNAPSHOT_SCHEMA,
   UnsafeStagingDirError,
   writeStagingFiles,
+  type PlanAdopt,
+  type PlanBlockerContext,
   type PlanDiff,
+  type PlanFiledElsewhere,
+  type PlanIgnoredMarker,
+  type PlanInputBlob,
   type RemotePlanSnapshot,
 } from './model.ts';
 
-export const READ_ONLY_SUBCOMMANDS = ['pull', 'plan', 'doctor'] as const;
+export const BACKEND_SCHEMA = 'roadmap-gh-backend/v1' as const;
+export const READ_ONLY_SUBCOMMANDS = ['pull', 'plan', 'doctor', 'backend'] as const;
 
 export function helpText(): string {
-  return `Usage: roadmap-gh <pull|plan|doctor> [options] [repo-path]
+  return `Usage: roadmap-gh <pull|plan|doctor|backend> [options] [repo-path]
 
 Read-only GitHub Issues + Project v2 inspection for gstack-extend roadmaps.
 Never mutates GitHub Issues/Projects, never dirties the repository work tree,
@@ -58,6 +73,8 @@ Subcommands:
             remote GitHub snapshot (leaves GitHub due-date fields untouched).
   doctor    Verify plan_backend config, gh CLI/auth, repo, single Project v2,
             required Group/Seq fields, ID map, and trusted logins.
+  backend   Print the configured plan backend (files|mirror|github) locally
+            without calling \`gh\` or the network.
 
 Options:
   --repo <owner/repo>         GitHub repository slug (must match ID map repo if set; default: ID map or git origin)
@@ -65,6 +82,7 @@ Options:
   --map <path>                Path to sync ID map (default: ${DEFAULT_ID_MAP_REL})
   --trusted-login <login>     Trusted GitHub author login (repeatable; default: ID map or gh viewer)
   --staging-dir <path>        External staging directory for \`pull\` (refuses paths inside repo)
+  --discovery-pages <n>       Max pages (50 issues/page) per trusted login in mirror-mode \`plan\` (default: ${DEFAULT_DISCOVERY_MAX_PAGES})
   --json                      Emit machine-readable JSON output
   -h, --help                  Print this help text and exit 0
 
@@ -73,6 +91,7 @@ Schemas:
   Snapshot:  ${SNAPSHOT_SCHEMA}
   Plan diff: ${PLAN_SCHEMA}
   Doctor:    ${DOCTOR_SCHEMA}
+  Backend:   ${BACKEND_SCHEMA}
 
 Exit codes:
   0  Success (including valid \`plan\` output with STATUS: in-sync | changes, or healthy \`doctor\`)
@@ -89,6 +108,7 @@ type ParsedArgs = {
   mapPath?: string;
   trustedLogins: string[];
   stagingDir?: string;
+  discoveryPages?: number;
   json: boolean;
   repoRoot: string;
 };
@@ -105,6 +125,7 @@ function parseCliArgs(argv: string[], cwd: string): ParseArgsResult {
   let mapPath: string | undefined;
   const trustedLogins: string[] = [];
   let stagingDir: string | undefined;
+  let discoveryPages: number | undefined;
   let json = false;
   const positionals: string[] = [];
 
@@ -123,7 +144,8 @@ function parseCliArgs(argv: string[], cwd: string): ParseArgsResult {
       arg === '--project' ||
       arg === '--map' ||
       arg === '--trusted-login' ||
-      arg === '--staging-dir'
+      arg === '--staging-dir' ||
+      arg === '--discovery-pages'
     ) {
       const value = argv[i + 1];
       if (value === undefined || value.trim() === '' || value.startsWith('-')) {
@@ -147,6 +169,17 @@ function parseCliArgs(argv: string[], cwd: string): ParseArgsResult {
           };
         }
         projectNumber = n;
+      } else if (arg === '--discovery-pages') {
+        const n = Number(value);
+        if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(n) || n > MAX_GRAPHQL_INT32) {
+          return {
+            ok: false,
+            code: 'invalid_usage',
+            detail: `--discovery-pages must be a positive 32-bit integer, got "${value}".`,
+            fix: 'Pass a positive integer page bound (e.g. --discovery-pages 40).',
+          };
+        }
+        discoveryPages = n;
       } else if (arg === '--map') mapPath = value;
       else if (arg === '--trusted-login') {
         if (!isValidGitHubLogin(value)) {
@@ -193,7 +226,7 @@ function parseCliArgs(argv: string[], cwd: string): ParseArgsResult {
     return {
       ok: false,
       code: 'invalid_usage',
-      detail: 'Missing subcommand (expected pull, plan, or doctor).',
+      detail: 'Missing subcommand (expected pull, plan, doctor, or backend).',
       fix: 'Run `roadmap-gh --help` for usage.',
     };
   }
@@ -203,7 +236,7 @@ function parseCliArgs(argv: string[], cwd: string): ParseArgsResult {
       ok: false,
       code: 'unsupported_subcommand',
       detail: `Unsupported subcommand "${subcommand}".`,
-      fix: 'bin/roadmap-gh is read-only and supports only `pull`, `plan`, and `doctor` (write commands such as `apply` and `migrate` are not supported here).',
+      fix: 'bin/roadmap-gh is read-only and supports only `pull`, `plan`, `doctor`, and `backend` (write commands such as `apply` and `migrate` are not supported here).',
     };
   }
 
@@ -225,6 +258,15 @@ function parseCliArgs(argv: string[], cwd: string): ParseArgsResult {
     };
   }
 
+  if (discoveryPages !== undefined && subcommand !== 'plan') {
+    return {
+      ok: false,
+      code: 'invalid_usage',
+      detail: `Flag --discovery-pages is only valid with the \`plan\` subcommand (not \`${subcommand}\`).`,
+      fix: 'Remove --discovery-pages or use `roadmap-gh plan --discovery-pages <n>`.',
+    };
+  }
+
   return {
     ok: true,
     args: {
@@ -235,6 +277,7 @@ function parseCliArgs(argv: string[], cwd: string): ParseArgsResult {
       mapPath,
       trustedLogins,
       stagingDir,
+      discoveryPages,
       json,
       repoRoot: resolveRepoRoot(positionals[0] ? resolve(cwd, positionals[0]!) : cwd),
     },
@@ -245,21 +288,71 @@ function formatError(code: string, detail: string, fix: string): string {
   return `ERROR ${code}: ${detail}\nFIX: ${fix}\n`;
 }
 
+function formatContextInline(ctx: PlanBlockerContext): string {
+  const proj = ctx.projectNumber !== null ? `#${ctx.projectNumber}` : 'none';
+  const viewer = ctx.viewer ?? 'unknown';
+  const trusted = ctx.trustedLogins.length > 0 ? ctx.trustedLogins.join(',') : 'none';
+  return `repo=${ctx.repo} project=${proj} map=${ctx.mapPath} viewer=${viewer} trusted=${trusted} (${ctx.trustedLoginsSource})`;
+}
+
+function formatAgentRefusal(
+  code: string,
+  detail: string,
+  context: PlanBlockerContext,
+  anchor: string,
+  fix: string,
+): string {
+  return [
+    `ERROR ${code}: ${detail}`,
+    `CONTEXT: ${formatContextInline(context)}`,
+    `SIDE_EFFECTS: none`,
+    `ANCHOR: ${anchor}`,
+    `FIX: ${fix}`,
+  ].join('\n') + '\n';
+}
+
 function formatPlanText(diff: PlanDiff): string {
   const lines: string[] = [
     `PLAN repo=${diff.repo}${diff.projectNumber !== null ? ` project=#${diff.projectNumber}` : ''} operations=${diff.totalOperations}`,
+    `PLAN_ID: ${diff.planId}`,
+    `COUNTS: executable=${diff.counts.executable} manual=${diff.counts.manual} deferred=${diff.counts.deferred} creates_track=${diff.counts.createsTrack} creates_future=${diff.counts.createsFuture} adopts=${diff.counts.adopts} updates=${diff.counts.updates} closes=${diff.counts.closes} reopens=${diff.counts.reopens} project_adds=${diff.counts.projectAdds} field_updates=${diff.counts.fieldUpdates} blocked_by_adds=${diff.counts.blockedByAdds} blocked_by_removes=${diff.counts.blockedByRemoves}`,
+  ];
+  if (diff.discovery) {
+    lines.push(`DISCOVERY: checked=${diff.discovery.checked} pages=${diff.discovery.pagesFetched}`);
+  }
+  lines.push(
     `DUE_DATE_POLICY: untouched${diff.dueDateFieldsUntouched.length > 0 ? ` (${diff.dueDateFieldsUntouched.join(', ')})` : ''}`,
     `EXCLUDED: unmapped=${diff.excludedSummary.unmapped} untrusted_author=${diff.excludedSummary.untrustedAuthor} missing_from_github=${diff.excludedSummary.missingFromGitHub} node_id_mismatch=${diff.excludedSummary.nodeIdMismatch}`,
-  ];
+  );
 
-  if (diff.operations.groupFieldOptions.changed) {
-    const summary = diff.operations.groupFieldOptions.options
-      .map((o) => `${o.action}:${o.name}`)
-      .join(', ');
-    lines.push(`GROUP_OPTIONS: ${diff.operations.groupFieldOptions.reordered ? 'reorder/update' : 'update'} [${summary}]`);
+  for (const inp of diff.inputs) {
+    lines.push(`INPUT ${inp.path} ${inp.blobId}`);
+  }
+  for (const adopt of diff.adopts) {
+    lines.push(`ADOPT #${adopt.issueNumber} (${adopt.workItemId}) [source=${adopt.source}]`);
+  }
+  for (const ig of diff.ignoredMarkers) {
+    lines.push(`IGNORED_MARKER #${ig.issueNumber} (${ig.workItemId}) author=${ig.authorLogin}`);
+  }
+  for (const id of diff.localOnly) {
+    lines.push(`LOCAL_ONLY (${id})`);
+  }
+  for (const fe of diff.filedElsewhere) {
+    lines.push(`FILED_ELSEWHERE (${fe.workItemId}) ${fe.url}`);
+  }
+  for (const m of diff.manual) {
+    const orderSuffix = m.finalOrder ? ` [order: ${m.finalOrder.join(' | ')}]` : '';
+    lines.push(`MANUAL ${m.kind}: ${m.detail}${orderSuffix}`);
+  }
+  for (const d of diff.deferred) {
+    const issueTag = d.issueNumber !== null ? ` #${d.issueNumber}` : '';
+    lines.push(`DEFERRED${issueTag} (${d.workItemId}): ${d.field}=${d.desiredValue} (${d.reason})`);
   }
   for (const op of diff.operations.issuesCreate) {
-    lines.push(`CREATE ${op.workItemId} (${op.trackId}): ${op.title} [group=${op.group ?? 'none'}, seq=${op.seq ?? 'none'}]`);
+    const blockersStr = op.blockedBy.length > 0 ? op.blockedBy.join(',') : 'none';
+    lines.push(
+      `CREATE ${op.workItemId} (${op.trackId}) [kind=${op.kind}]: ${op.title} [group=${op.group ?? 'none'}, seq=${op.seq ?? 'none'}, blocked_by=${blockersStr}]`,
+    );
   }
   for (const op of diff.operations.issuesUpdate) {
     const reasons = [
@@ -288,6 +381,12 @@ function formatPlanText(diff: PlanDiff): string {
   }
   for (const op of diff.operations.blockedByRemove) {
     lines.push(`BLOCKED_BY_REMOVE #${op.issueNumber} (${op.workItemId}) -/-> ${op.blockerWorkItemId}`);
+  }
+  for (const b of diff.blockers) {
+    lines.push(
+      `BLOCKER ${b.code}: ${b.message} | context: ${formatContextInline(b.context)} | side_effects=${b.sideEffects} | anchor=${b.anchor}`,
+    );
+    lines.push(`  FIX: ${b.fix}`);
   }
 
   lines.push(`STATUS: ${diff.status}`);
@@ -323,6 +422,25 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
     return { exitCode: 0, stdout: helpText(), stderr: '' };
   }
 
+  if (args.subcommand === 'backend') {
+    const backendRes = planBackendForRepo(args.repoRoot);
+    if (!backendRes.ok) {
+      return { exitCode: 2, stdout: '', stderr: formatError(backendRes.code, backendRes.detail, backendRes.fix) };
+    }
+    if (args.json) {
+      return {
+        exitCode: 0,
+        stdout: `${JSON.stringify({ schema: BACKEND_SCHEMA, backend: backendRes.backend }, null, 2)}\n`,
+        stderr: '',
+      };
+    }
+    return {
+      exitCode: 0,
+      stdout: `PLAN_BACKEND: ${backendRes.backend}\n`,
+      stderr: '',
+    };
+  }
+
   if (args.subcommand === 'doctor') {
     const report = runDoctor({
       repoRoot: args.repoRoot,
@@ -344,7 +462,20 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
     return { exitCode: 2, stdout: '', stderr: formatError(backendRes.code, backendRes.detail, backendRes.fix) };
   }
 
-  const fetchSnapshotLive = (): { ok: true; snapshot: RemotePlanSnapshot } | { ok: false; code: string; detail: string; fix: string } => {
+  type LiveRemoteResult =
+    | {
+        ok: true;
+        snapshot: RemotePlanSnapshot;
+        remoteState: RemotePlanState;
+        repoRef: RepoRef;
+        idMap: SyncIdMap;
+        idMapPath: string;
+        idMapBlobId: string | null;
+        trustedLoginsSource: '--trusted-login' | 'id-map' | 'viewer-default';
+      }
+    | { ok: false; code: string; detail: string; fix: string };
+
+  const fetchSnapshotLive = (): LiveRemoteResult => {
     const idMapRes = readIdMap(args.repoRoot, args.mapPath, { cwd });
     if (!idMapRes.ok) {
       return { ok: false, code: idMapRes.code, detail: idMapRes.detail, fix: idMapRes.fix };
@@ -456,11 +587,27 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
       };
     }
 
+    const trustedLoginsSource: '--trusted-login' | 'id-map' | 'viewer-default' =
+      args.trustedLogins.length > 0
+        ? '--trusted-login'
+        : idMapRes.map.trustedLogins !== undefined
+          ? 'id-map'
+          : 'viewer-default';
+
     const filtered = filterPlanMembers(remoteRes.state, idMapRes.map, args.trustedLogins);
     if (!filtered.ok) {
       return { ok: false, code: filtered.code, detail: filtered.detail, fix: filtered.fix };
     }
-    return { ok: true, snapshot: filtered.snapshot };
+    return {
+      ok: true,
+      snapshot: filtered.snapshot,
+      remoteState: remoteRes.state,
+      repoRef,
+      idMap: idMapRes.map,
+      idMapPath: idMapRes.path,
+      idMapBlobId: idMapRes.blobId,
+      trustedLoginsSource,
+    };
   };
 
   if (args.subcommand === 'pull') {
@@ -606,7 +753,339 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
     return { exitCode: 2, stdout: '', stderr: formatError(snapRes.code, snapRes.detail, snapRes.fix) };
   }
 
-  const diff = computePlanDiff(filesPlanRes.plan, snapRes.snapshot);
+  const toRelInputPath = (absPath: string): string => {
+    const rel = relative(args.repoRoot, absPath);
+    if (rel !== '' && !rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel)) {
+      return rel.split(sep).join('/');
+    }
+    return absPath;
+  };
+
+  const inputs: PlanInputBlob[] = [...(filesPlanRes.plan.inputs ?? [])];
+  if (snapRes.idMapBlobId !== null) {
+    inputs.push({ path: toRelInputPath(snapRes.idMapPath), blobId: snapRes.idMapBlobId });
+  }
+  if (backendRes.path !== null && backendRes.blobId !== null) {
+    inputs.push({ path: toRelInputPath(backendRes.path), blobId: backendRes.blobId });
+  }
+
+  const blockerContext: PlanBlockerContext = {
+    repo: snapRes.snapshot.repo,
+    projectNumber: snapRes.snapshot.project?.number ?? null,
+    mapPath: toRelInputPath(snapRes.idMapPath),
+    viewer: snapRes.remoteState.viewerLogin,
+    trustedLogins: snapRes.snapshot.trustedLogins,
+    trustedLoginsSource: snapRes.trustedLoginsSource,
+  };
+
+  let effectiveSnapshot = snapRes.snapshot;
+  const adopts: PlanAdopt[] = [];
+  const ignoredMarkers: PlanIgnoredMarker[] = [];
+  const filedElsewhere: PlanFiledElsewhere[] = [];
+  const duplicateMarkers: Array<{ workItemId: string; issueNumbers: number[]; canCloseExtra: boolean }> = [];
+  const ambiguousMarkers: Array<{
+    workItemId: string;
+    issueNumber: number;
+    marker: ReturnType<typeof extractWorkItemMarker>;
+    mappedTo?: string;
+  }> = [];
+  let discoveryCounts: { checked: number; pagesFetched: number } | undefined;
+
+  if (backendRes.backend === 'mirror') {
+    const mirrorRepoSlug = snapRes.remoteState.canonicalRepoSlug ?? snapRes.repoRef.slug;
+    const [mirrorOwner, mirrorName] = mirrorRepoSlug.split('/') as [string, string];
+    const trustedSet = new Set(snapRes.snapshot.trustedLogins.map((l) => l.toLowerCase()));
+    const mappedByIssue = new Map(Object.entries(snapRes.idMap.items).map(([id, item]) => [item.issueNumber, id]));
+    const mappedWorkItemIds = new Set(Object.keys(snapRes.idMap.items));
+    const localOnlySet = new Set(snapRes.idMap.localOnly ?? []);
+    const filesItemById = new Map(filesPlanRes.plan.items.map((i) => [i.workItemId, i]));
+
+    const discRes = discoverTrustedIssues(ghRunner, {
+      owner: mirrorOwner,
+      name: mirrorName,
+      repoNodeId: snapRes.remoteState.repoNodeId,
+      trustedLogins: snapRes.snapshot.trustedLogins,
+      maxPages: args.discoveryPages,
+    });
+    if (!discRes.ok) {
+      if (discRes.code === 'discovery_incomplete') {
+        const anchor = 'docs/plan-backends.md#discovery_incomplete';
+        const stderr = formatAgentRefusal(discRes.code, discRes.detail, blockerContext, anchor, discRes.fix);
+        const stdout = args.json
+          ? `${JSON.stringify(
+              {
+                code: discRes.code,
+                detail: discRes.detail,
+                checkedCount: discRes.checkedCount,
+                oldestCreatedAt: discRes.oldestCreatedAt,
+                maxPages: discRes.maxPages,
+                context: blockerContext,
+                sideEffects: 'none',
+                anchor,
+                fix: discRes.fix,
+              },
+              null,
+              2,
+            )}\n`
+          : '';
+        return { exitCode: 2, stdout, stderr };
+      }
+      return { exitCode: 2, stdout: '', stderr: formatError(discRes.code, discRes.detail, discRes.fix) };
+    }
+
+    discoveryCounts = { checked: discRes.checkedCount, pagesFetched: discRes.pagesFetched };
+
+    // Collect candidate marker issues from both discovery and unmapped Project items.
+    type MarkerCandidate = {
+      id: string;
+      number: number;
+      body: string;
+      authorLogin: string | null;
+      state: string;
+    };
+    const seenCandidateNumbers = new Set<number>();
+    const allCandidates: MarkerCandidate[] = [];
+    for (const d of discRes.issues) {
+      seenCandidateNumbers.add(d.number);
+      allCandidates.push(d);
+    }
+    for (const issue of snapRes.remoteState.issues) {
+      if (!seenCandidateNumbers.has(issue.number)) {
+        seenCandidateNumbers.add(issue.number);
+        allCandidates.push(issue);
+      }
+    }
+
+    const trustedByWorkItem = new Map<string, Array<{
+      issue: MarkerCandidate;
+      marker: ReturnType<typeof extractWorkItemMarker>;
+    }>>();
+    for (const issue of allCandidates) {
+      const marker = extractWorkItemMarker(issue.body);
+      const isTrusted = issue.authorLogin !== null && trustedSet.has(issue.authorLogin.toLowerCase());
+      for (const id of marker.validIds) {
+        if (!filesItemById.has(id) || localOnlySet.has(id)) continue;
+        if (!isTrusted) {
+          if (!mappedByIssue.has(issue.number)) {
+            ignoredMarkers.push({ workItemId: id, issueNumber: issue.number, authorLogin: issue.authorLogin ?? 'unknown' });
+          }
+          continue;
+        }
+        const claims = trustedByWorkItem.get(id);
+        const claim = { issue, marker };
+        if (claims) claims.push(claim);
+        else trustedByWorkItem.set(id, [claim]);
+      }
+    }
+
+    const adoptedByIssue = new Map<number, string>();
+    for (const [workItemId, list] of trustedByWorkItem) {
+      const mappedNumber = snapRes.idMap.items[workItemId]?.issueNumber;
+      // Preserve an existing mapping. Otherwise prefer open claims, falling back
+      // to closed claims only when no open issue can be adopted.
+      const active = list.filter(({ issue }) => issue.state === 'OPEN' || issue.number === mappedNumber);
+      const claims = active.length > 0 || mappedNumber !== undefined ? active : list;
+      const issueNumbers = [...new Set([
+        ...(mappedNumber !== undefined ? [mappedNumber] : []),
+        ...claims.map(({ issue }) => issue.number),
+      ])].sort((a, b) => a - b);
+      if (issueNumbers.length > 1) {
+        duplicateMarkers.push({ workItemId, issueNumbers, canCloseExtra: active.length > 0 });
+        continue;
+      }
+      const [claim] = claims;
+      if (!claim || mappedNumber !== undefined) continue;
+      const { issue, marker } = claim;
+      const mappedTo = mappedByIssue.get(issue.number);
+      if (mappedTo !== undefined || marker.id !== workItemId || marker.duplicate || marker.malformed.length > 0) {
+        ambiguousMarkers.push({ workItemId, issueNumber: issue.number, marker, mappedTo });
+        continue;
+      }
+      adoptedByIssue.set(issue.number, workItemId);
+      adopts.push({
+        workItemId,
+        issueNumber: issue.number,
+        issueNodeId: issue.id,
+        kind: filesItemById.get(workItemId)!.kind ?? 'track',
+        source: 'marker',
+      });
+    }
+
+    // Filed backlog pointers verification for Future items not already mapped/adopted/localOnly/duplicate.
+    const pointerTargets: Array<{ owner: string; name: string; number: number }> = [];
+    const pointerFutureItems = filesPlanRes.plan.items.filter(
+      (item) =>
+        item.kind === 'future' &&
+        item.state === 'OPEN' &&
+        item.issueUrls &&
+        item.issueUrls.length > 0 &&
+        !mappedWorkItemIds.has(item.workItemId) &&
+        !localOnlySet.has(item.workItemId) &&
+        !trustedByWorkItem.has(item.workItemId),
+    );
+    for (const item of pointerFutureItems) {
+      for (const u of item.issueUrls ?? []) {
+        pointerTargets.push({ owner: u.owner, name: u.name, number: u.number });
+      }
+    }
+
+    const sourceRepo = pointerTargets.length > 0 ? detectRepoFromGit(args.repoRoot, gitRunner) : null;
+    const sourceRepoSlug = sourceRepo?.ok ? sourceRepo.repo.slug.toLowerCase() : null;
+    if (sourceRepoSlug !== null) {
+      const verifiedRes = verifyFiledPointers(ghRunner, pointerTargets, { mirrorRepoSlug });
+      if (!verifiedRes.ok) {
+        return { exitCode: 2, stdout: '', stderr: formatError(verifiedRes.code, verifiedRes.detail, verifiedRes.fix) };
+      }
+      const mirrorRepoSlugLower = mirrorRepoSlug.toLowerCase();
+
+      for (const item of pointerFutureItems) {
+        let unresolvedClaim: (typeof ambiguousMarkers)[number] | undefined;
+        for (const u of item.issueUrls ?? []) {
+          const key = `${u.slug.toLowerCase()}#${u.number}`;
+          const verified = verifiedRes.issues.get(key);
+          if (!verified) continue;
+          const isTrusted = verified.authorLogin !== null && trustedSet.has(verified.authorLogin.toLowerCase());
+          if (!isTrusted) continue;
+          const hasMatchingDedup = extractRoadmapDedupMarkers(verified.body).some(
+            (m) => m.repoSlug.toLowerCase() === sourceRepoSlug,
+          );
+          if (!hasMatchingDedup) continue;
+
+          if (verified.repoSlug.toLowerCase() === mirrorRepoSlugLower) {
+            const mappedTo = mappedByIssue.get(verified.number) ?? adoptedByIssue.get(verified.number);
+            const marker = extractWorkItemMarker(verified.body);
+            if (mappedTo !== undefined || marker.duplicate || marker.malformed.length > 0 ||
+                marker.validIds.some((id) => id !== item.workItemId)) {
+              unresolvedClaim ??= { workItemId: item.workItemId, issueNumber: verified.number, marker, mappedTo };
+              continue;
+            }
+            adoptedByIssue.set(verified.number, item.workItemId);
+            adopts.push({
+              workItemId: item.workItemId,
+              issueNumber: verified.number,
+              issueNodeId: verified.id,
+              kind: 'future',
+              source: 'filed_pointer',
+            });
+          } else {
+            filedElsewhere.push({
+              workItemId: item.workItemId,
+              url: u.url,
+              repo: verified.repoSlug,
+              issueNumber: verified.number,
+            });
+          }
+          unresolvedClaim = undefined;
+          break;
+        }
+        if (unresolvedClaim) ambiguousMarkers.push(unresolvedClaim);
+      }
+    }
+
+    // Fetch live state (with blockedBy) for any adopted issues not already in remoteState.issues,
+    // and re-filter snapshot members so the adopted issues' other operations compute against live state.
+    if (adopts.length > 0) {
+      const incompleteIssues = new Set(snapRes.remoteState.incompleteProjectIssueNumbers);
+      const incompleteAdopt = adopts.find((adopt) => incompleteIssues.has(adopt.issueNumber));
+      if (incompleteAdopt) {
+        return {
+          exitCode: 2, stdout: '',
+          stderr: formatError('incomplete_project_read',
+            `Project data for adopted issue #${incompleteAdopt.issueNumber} has incomplete fields or dependencies.`,
+            'Reduce Project field values or issue dependencies so the complete data fits, then rerun plan.'),
+        };
+      }
+      const existingIssueNumbers = new Set(snapRes.remoteState.issues.map((i) => i.number));
+      const missingAdoptedNumbers = adopts
+        .map((a) => a.issueNumber)
+        .filter((n) => !existingIssueNumbers.has(n));
+
+      let mergedIssues = snapRes.remoteState.issues;
+      if (missingAdoptedNumbers.length > 0) {
+        const adoptedLiveRes = fetchMappedIssuesByNumber(ghRunner, {
+          owner: mirrorOwner,
+          name: mirrorName,
+          issueNumbers: missingAdoptedNumbers,
+          canonicalRepoId: snapRes.remoteState.repoNodeId,
+          canonicalRepoSlug: mirrorRepoSlug,
+        });
+        if (!adoptedLiveRes.ok) {
+          return {
+            exitCode: 2,
+            stdout: '',
+            stderr: formatError(adoptedLiveRes.code, adoptedLiveRes.detail, adoptedLiveRes.fix),
+          };
+        }
+        if (adoptedLiveRes.truncatedBlockedBy) {
+          return {
+            exitCode: 2, stdout: '',
+            stderr: formatError('incomplete_project_read', 'An adopted issue has more than 50 blockedBy dependencies.',
+              'Reduce the issue dependency count so the complete list fits, then rerun plan.'),
+          };
+        }
+        const byNum = new Map(snapRes.remoteState.issues.map((i) => [i.number, i]));
+        for (const issue of adoptedLiveRes.issues) {
+          if (!byNum.has(issue.number)) {
+            byNum.set(issue.number, issue);
+          }
+        }
+        mergedIssues = [...byNum.values()].sort((a, b) => a.number - b.number);
+      }
+
+      const augmentedMap: SyncIdMap = {
+        ...snapRes.idMap,
+        items: { ...snapRes.idMap.items },
+      };
+      for (const a of adopts) {
+        augmentedMap.items[a.workItemId] = {
+          issueNumber: a.issueNumber,
+          issueNodeId: a.issueNodeId,
+          kind: a.kind,
+        };
+      }
+      const refiltered = filterPlanMembers(
+        { ...snapRes.remoteState, issues: mergedIssues },
+        augmentedMap,
+        args.trustedLogins,
+      );
+      if (!refiltered.ok) {
+        return { exitCode: 2, stdout: '', stderr: formatError(refiltered.code, refiltered.detail, refiltered.fix) };
+      }
+      const admittedIds = new Set(refiltered.snapshot.members.map((member) => member.workItemId));
+      const liveByNumber = new Map(mergedIssues.map((issue) => [issue.number, issue]));
+      for (const adopt of adopts) {
+        const live = liveByNumber.get(adopt.issueNumber);
+        const marker = live && extractWorkItemMarker(live.body);
+        const carriesClaim = live && marker && !marker.duplicate && marker.malformed.length === 0 &&
+          (adopt.source === 'marker'
+            ? marker.id === adopt.workItemId
+            : marker.validIds.every((id) => id === adopt.workItemId) &&
+              extractRoadmapDedupMarkers(live.body).some((m) => m.repoSlug.toLowerCase() === sourceRepoSlug));
+        if (!admittedIds.has(adopt.workItemId) || !carriesClaim) {
+          return {
+            exitCode: 2, stdout: '',
+            stderr: formatError('incomplete_project_read', 'Could not confirm adoption of #' + adopt.issueNumber + ' for ' + adopt.workItemId + ' on re-read.',
+              'Check the issue repository, author and markers, then rerun plan.'),
+          };
+        }
+      }
+      effectiveSnapshot = refiltered.snapshot;
+    }
+  }
+
+
+  const diff = computePlanDiff(filesPlanRes.plan, effectiveSnapshot, {
+    backend: backendRes.backend,
+    localOnly: snapRes.idMap.localOnly,
+    adopts,
+    ignoredMarkers,
+    filedElsewhere,
+    duplicateMarkers,
+    ambiguousMarkers,
+    inputs,
+    discovery: discoveryCounts,
+    context: blockerContext,
+  });
   const stdout = args.json ? `${JSON.stringify(diff, null, 2)}\n` : formatPlanText(diff);
   return { exitCode: 0, stdout, stderr: '' };
 }

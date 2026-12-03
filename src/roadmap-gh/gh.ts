@@ -7,7 +7,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { isValidRepoSlug } from './config.ts';
+import { isValidRepoSlug, MAX_GRAPHQL_INT32 } from './config.ts';
 
 export type GhRunOptions = {
   cwd?: string;
@@ -102,6 +102,9 @@ export type RemoteIssue = {
 
 export type RemotePlanState = {
   repo: RepoRef;
+  repoNodeId?: string | null;
+  canonicalRepoSlug?: string;
+  repoVisibility: string | null;
   viewerLogin: string | null;
   projects: RemoteProjectSummary[];
   selectedProject: RemoteProjectSummary | null;
@@ -112,7 +115,71 @@ export type RemotePlanState = {
   truncatedProjects?: boolean;
   truncatedFields?: boolean;
   truncatedBlockedBy?: boolean;
+  incompleteProjectIssueNumbers?: number[];
 };
+
+export type DiscoveredIssue = {
+  id: string;
+  number: number;
+  title: string;
+  body: string;
+  state: 'OPEN' | 'CLOSED' | string;
+  url: string;
+  createdAt: string;
+  updatedAt: string;
+  authorLogin: string | null;
+  repoId: string | null;
+  repoNameWithOwner: string | null;
+};
+
+export type DiscoverTrustedIssuesResult =
+  | {
+      ok: true;
+      issues: DiscoveredIssue[];
+      checkedCount: number;
+      pagesFetched: number;
+      oldestCreatedAt: string | null;
+    }
+  | {
+      ok: false;
+      code:
+        | 'discovery_incomplete'
+        | 'mutation_refused'
+        | 'gh_missing'
+        | 'gh_failed'
+        | 'invalid_graphql_response'
+        | 'graphql_error';
+      detail: string;
+      fix: string;
+      checkedCount?: number;
+      pagesFetched?: number;
+      oldestCreatedAt?: string | null;
+      maxPages?: number;
+      login?: string;
+    };
+
+export type VerifiedPointerIssue = {
+  repoSlug: string;
+  number: number;
+  id: string;
+  title: string;
+  body: string;
+  state: 'OPEN' | 'CLOSED' | string;
+  url: string;
+  updatedAt: string;
+  authorLogin: string | null;
+  repoId: string | null;
+  repoNameWithOwner: string | null;
+};
+
+export type VerifyFiledPointersResult =
+  | { ok: true; issues: Map<string, VerifiedPointerIssue> }
+  | {
+      ok: false;
+      code: 'mutation_refused' | 'gh_missing' | 'gh_failed' | 'invalid_graphql_response' | 'graphql_error';
+      detail: string;
+      fix: string;
+    };
 
 export type FetchRemotePlanStateResult =
   | { ok: true; state: RemotePlanState }
@@ -125,6 +192,127 @@ export type FetchRemotePlanStateResult =
 
 const MAX_PROJECT_PAGES = 50;
 const ISSUE_ALIAS_CHUNK_SIZE = 50;
+export const DEFAULT_DISCOVERY_MAX_PAGES = 20;
+export const DISCOVERY_PAGE_SIZE = 50;
+const MAX_GRAPHQL_ERR_MSG_CHARS = 300;
+const MAX_STDERR_LINE_CHARS = 200;
+const MAX_GRAPHQL_ERRORS_IN_DIAGNOSTIC = 10;
+const MAX_REQUEST_ID_CHARS = 80;
+
+/** Redact common GitHub token prefixes, bearer tokens, and URL credentials from diagnostic strings. */
+export function redactTokens(text: string): string {
+  return text
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)\b/g, '<redacted>')
+    .replace(/\b(Bearer|token)\s+[A-Za-z0-9_.+/=-]{8,}/gi, '$1 <redacted>')
+    .replace(/\b(Basic)\s+[A-Za-z0-9+/]+={0,2}/gi, '$1 <redacted>')
+    .replace(/(https?:\/\/)[^@\s/]+@/gi, '$1<redacted>@');
+}
+
+/** Extract the first GraphQL operation name from a document, or `anonymous`. */
+export function extractGraphQLOperationName(doc: string): string {
+  let i = 0;
+  const n = doc.length;
+  while (i < n) {
+    const ch = doc[i]!;
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === ',' || ch === '\ufeff') {
+      i++;
+      continue;
+    }
+    if (ch === '#') {
+      while (i < n && doc[i] !== '\n' && doc[i] !== '\r') i++;
+      continue;
+    }
+    break;
+  }
+  const m = /^(?:query|mutation|subscription)\s+([A-Za-z_][A-Za-z0-9_]*)/.exec(doc.slice(i));
+  return m ? m[1]! : 'anonymous';
+}
+
+function boundedDiagnostic(value: string, max: number): string {
+  const safe = redactTokens(value).replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ').trim();
+  return safe.length > max ? `${safe.slice(0, max - 1)}…` : safe;
+}
+
+function firstRedactedStderrLine(stderr: string | undefined): string | null {
+  if (!stderr) return null;
+  for (const rawLine of stderr.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (trimmed !== '') {
+      return boundedDiagnostic(trimmed, MAX_STDERR_LINE_CHARS);
+    }
+  }
+  return null;
+}
+
+export type RedactedGraphQLErrorInput = {
+  operationName: string;
+  exitCode: number | null;
+  stderr?: string;
+  envelope?: {
+    errors?: Array<{ type?: unknown; message?: unknown; path?: unknown }>;
+    requestId?: unknown;
+    extensions?: { requestId?: unknown } | null;
+  };
+  parseError?: boolean;
+};
+
+/**
+ * Build a redacted diagnostic string for a `gh api graphql` failure using strictly
+ * allowlisted fields: operation name, exit code, GraphQL error `type`, `path`, `message`
+ * (capped at 300 chars), alias, and request ID. Never includes response `data` or raw stdout.
+ */
+export function formatRedactedGraphQLError(input: RedactedGraphQLErrorInput): string {
+  const headerParts: string[] = [`op=${input.operationName}`];
+  if (input.exitCode !== null) {
+    headerParts.push(`exit=${input.exitCode}`);
+  }
+  const rawReqId =
+    typeof input.envelope?.requestId === 'string'
+      ? input.envelope.requestId
+      : typeof input.envelope?.extensions?.requestId === 'string'
+        ? input.envelope.extensions.requestId
+        : null;
+  if (rawReqId && rawReqId.trim() !== '') {
+    const cleanReqId = boundedDiagnostic(rawReqId, MAX_REQUEST_ID_CHARS);
+    headerParts.push(`request_id=${cleanReqId}`);
+  }
+
+  if (input.parseError) {
+    const stderrLine = firstRedactedStderrLine(input.stderr);
+    return `Invalid JSON from gh api graphql (${headerParts.join(', ')})${stderrLine ? `: ${stderrLine}` : ': response could not be parsed as JSON'}`;
+  }
+
+  const errors = Array.isArray(input.envelope?.errors) ? input.envelope!.errors : [];
+  if (errors.length > 0) {
+    const formatted = errors.slice(0, MAX_GRAPHQL_ERRORS_IN_DIAGNOSTIC).map((err) => {
+      const fields: string[] = [];
+      if (typeof err?.type === 'string' && err.type.trim() !== '') {
+        fields.push(`type=${boundedDiagnostic(err.type, MAX_GRAPHQL_ERR_MSG_CHARS)}`);
+      }
+      if (Array.isArray(err?.path)) {
+        const cleanPath = err.path.filter(
+          (seg): seg is string | number => typeof seg === 'string' || typeof seg === 'number',
+        );
+        if (cleanPath.length > 0) {
+          fields.push(`path=${boundedDiagnostic(cleanPath.join('.'), MAX_GRAPHQL_ERR_MSG_CHARS)}`);
+          if (cleanPath.length >= 2 && typeof cleanPath[1] === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(cleanPath[1])) {
+            fields.push(`alias=${boundedDiagnostic(cleanPath[1], MAX_GRAPHQL_ERR_MSG_CHARS)}`);
+          }
+        }
+      }
+      if (typeof err?.message === 'string' && err.message.trim() !== '') {
+        fields.push(`message=${JSON.stringify(boundedDiagnostic(err.message, MAX_GRAPHQL_ERR_MSG_CHARS))}`);
+      }
+      return fields.length > 0 ? fields.join(' ') : 'message="unknown GraphQL error"';
+    });
+    const overflow = errors.length - MAX_GRAPHQL_ERRORS_IN_DIAGNOSTIC;
+    const suffix = overflow > 0 ? ` (+${overflow} more)` : '';
+    return `GitHub GraphQL error (${headerParts.join(', ')}): ${formatted.join('; ')}${suffix}`;
+  }
+
+  const stderrLine = input.envelope === undefined ? firstRedactedStderrLine(input.stderr) : null;
+  return `gh api graphql failed (${headerParts.join(', ')}): ${stderrLine ?? 'unknown error'}`;
+}
 
 const ISOLATED_GIT_ENV_VARS = [
   'GIT_DIR',
@@ -496,6 +684,7 @@ export function assertReadOnlyGraphQL(query: string): { ok: true } | { ok: false
 
 export type GraphQLReadOptions = GhRunOptions & {
   allowNotFoundErrors?: boolean;
+  allowUnavailableRepository?: boolean;
 };
 
 /**
@@ -536,21 +725,27 @@ export function runGraphQLRead<T>(
     }
   }
 
-  const isOnlyIssueNotFound = (envelope: {
+  const isAllowedMissingTarget = (envelope: {
     data?: unknown;
     errors?: Array<{ type?: string; message?: string; path?: unknown[] }>;
   }): boolean => {
-    if (options?.allowNotFoundErrors !== true) return false;
     if (envelope.data === undefined || envelope.data === null || typeof envelope.data !== 'object' || Array.isArray(envelope.data)) {
       return false;
     }
     const dataObj = envelope.data as Record<string, unknown>;
     const repoField = dataObj.repository;
+    if (!Array.isArray(envelope.errors) || envelope.errors.length === 0) return false;
+    if (repoField === null && options?.allowUnavailableRepository) {
+      return envelope.errors.every((error) =>
+        (error?.type === 'NOT_FOUND' || error?.type === 'FORBIDDEN') &&
+        Array.isArray(error.path) && error.path.length === 1 && error.path[0] === 'repository',
+      );
+    }
+    if (options?.allowNotFoundErrors !== true) return false;
     if (repoField === null || repoField === undefined || typeof repoField !== 'object' || Array.isArray(repoField)) {
       return false;
     }
     const repoMap = repoField as Record<string, unknown>;
-    if (!Array.isArray(envelope.errors) || envelope.errors.length === 0) return false;
     return envelope.errors.every((e) => {
       const isNotFound =
         e?.type === 'NOT_FOUND' ||
@@ -564,6 +759,7 @@ export function runGraphQLRead<T>(
     });
   };
 
+  const opName = extractGraphQLOperationName(query);
   const res = runner(args, options);
   if (!res.ok) {
     if (looksLikeMissingBinary(res)) {
@@ -574,25 +770,38 @@ export function runGraphQLRead<T>(
         fix: 'Install the GitHub CLI and authenticate with `gh auth login`.',
       };
     }
-    // Real `gh api graphql` exits 1 whenever `errors` is non-empty, even on partial
-    // HTTP 200 responses where only individual aliased issues returned NOT_FOUND.
-    if (options?.allowNotFoundErrors === true && res.stdout.trim().startsWith('{')) {
+    // Parse JSON stdout only to check allowNotFoundErrors or extract allowlisted error fields.
+    // Never include raw stdout or response `data` in diagnostics.
+    let parsedEnvelope: {
+      data?: T;
+      errors?: Array<{ type?: string; message?: string; path?: unknown[] }>;
+      requestId?: unknown;
+      extensions?: { requestId?: unknown } | null;
+    } | null = null;
+    if (res.stdout.trim().startsWith('{')) {
       try {
-        const partial = JSON.parse(res.stdout) as {
-          data?: T;
-          errors?: Array<{ type?: string; message?: string; path?: unknown[] }>;
-        };
-        if (partial && typeof partial === 'object' && !Array.isArray(partial) && isOnlyIssueNotFound(partial)) {
-          return { ok: true, data: partial.data as T };
+        const candidate = JSON.parse(res.stdout) as unknown;
+        if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+          parsedEnvelope = candidate as typeof parsedEnvelope;
         }
       } catch {
-        // Fall through to gh_failed below.
+        // Ignore parse failure here; formatRedactedGraphQLError uses stderr only.
       }
+    }
+    // Real `gh api graphql` exits 1 whenever `errors` is non-empty, even on partial
+    // HTTP 200 responses where only individual aliased issues returned NOT_FOUND.
+    if (parsedEnvelope && isAllowedMissingTarget(parsedEnvelope)) {
+      return { ok: true, data: parsedEnvelope.data as T };
     }
     return {
       ok: false,
       code: 'gh_failed',
-      detail: `gh api graphql failed (exit ${res.exitCode}): ${res.stderr.trim() || res.stdout.trim() || 'unknown error'}`,
+      detail: formatRedactedGraphQLError({
+        operationName: opName,
+        exitCode: res.exitCode,
+        stderr: res.stderr,
+        envelope: parsedEnvelope ?? undefined,
+      }),
       fix: 'Check `gh auth status` and ensure your account has access to the repository and Project (with `read:project` scope).',
     };
   }
@@ -600,12 +809,16 @@ export function runGraphQLRead<T>(
   let parsed: unknown;
   try {
     parsed = JSON.parse(res.stdout);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+  } catch {
     return {
       ok: false,
       code: 'invalid_graphql_response',
-      detail: `Invalid JSON from gh api graphql: ${message}`,
+      detail: formatRedactedGraphQLError({
+        operationName: opName,
+        exitCode: res.exitCode,
+        stderr: res.stderr,
+        parseError: true,
+      }),
       fix: 'Verify `gh api graphql` returns valid JSON output.',
     };
   }
@@ -614,7 +827,7 @@ export function runGraphQLRead<T>(
     return {
       ok: false,
       code: 'invalid_graphql_response',
-      detail: 'GraphQL response root was not a JSON object.',
+      detail: `GraphQL response root was not a JSON object (op=${opName}).`,
       fix: 'Verify `gh api graphql` returns a standard GraphQL response object.',
     };
   }
@@ -622,16 +835,20 @@ export function runGraphQLRead<T>(
   const envelope = parsed as {
     data?: T;
     errors?: Array<{ type?: string; message?: string; path?: unknown[] }>;
+    requestId?: unknown;
+    extensions?: { requestId?: unknown } | null;
   };
   if (Array.isArray(envelope.errors) && envelope.errors.length > 0) {
-    if (!isOnlyIssueNotFound(envelope)) {
-      const messages = envelope.errors
-        .map((e) => (typeof e?.message === 'string' ? e.message : JSON.stringify(e)))
-        .join('; ');
+    if (!isAllowedMissingTarget(envelope)) {
       return {
         ok: false,
         code: 'graphql_error',
-        detail: `GitHub GraphQL returned errors: ${messages}`,
+        detail: formatRedactedGraphQLError({
+          operationName: opName,
+          exitCode: res.exitCode,
+          stderr: res.stderr,
+          envelope,
+        }),
         fix: 'Check repository/project permissions (`read:project` scope) and verify the repository and project number.',
       };
     }
@@ -688,6 +905,7 @@ const QUERY_REPO_PROJECTS = `query RoadmapGhRepoProjects($owner: String!, $name:
   repository(owner: $owner, name: $name) {
     id
     nameWithOwner
+    visibility
     projectsV2(first: 20) {
       pageInfo {
         hasNextPage
@@ -704,8 +922,32 @@ const QUERY_REPO_PROJECT_BY_NUMBER = `query RoadmapGhRepoProjectByNumber($owner:
   repository(owner: $owner, name: $name) {
     id
     nameWithOwner
+    visibility
     projectV2(number: $projectNumber) {
       ${PROJECT_METADATA_FIELDS}
+    }
+  }
+}`;
+
+export const QUERY_DISCOVERY_ISSUES = `query RoadmapGhDiscoveryIssues($owner: String!, $name: String!, $createdBy: String!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
+    issues(first: ${DISCOVERY_PAGE_SIZE}, after: $cursor, filterBy: { createdBy: $createdBy }, orderBy: { field: CREATED_AT, direction: DESC }) {
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
+      nodes {
+        id
+        number
+        title
+        body
+        state
+        url
+        createdAt
+        updatedAt
+        author { login }
+        repository { id nameWithOwner }
+      }
     }
   }
 }`;
@@ -976,12 +1218,18 @@ export function fetchRemotePlanState(
   let truncatedProjects = false;
   let canonicalRepoId: string | null = null;
   let canonicalRepoSlug: string = repo.slug;
+  let repoVisibility: string | null = null;
   const truncatedFieldsByProjectId = new Set<string>();
 
   if (params.projectNumber !== undefined) {
     type ProjectByNumData = {
       viewer?: { login?: string | null } | null;
-      repository?: { id?: string | null; nameWithOwner?: string | null; projectV2?: RawProjectNode | null } | null;
+      repository?: {
+        id?: string | null;
+        nameWithOwner?: string | null;
+        visibility?: string | null;
+        projectV2?: RawProjectNode | null;
+      } | null;
     };
     const metaRes = runGraphQLRead<ProjectByNumData>(
       runner,
@@ -996,6 +1244,9 @@ export function fetchRemotePlanState(
     }
     if (typeof metaRes.data.repository?.nameWithOwner === 'string' && metaRes.data.repository.nameWithOwner.trim() !== '') {
       canonicalRepoSlug = metaRes.data.repository.nameWithOwner;
+    }
+    if (typeof metaRes.data.repository?.visibility === 'string' && metaRes.data.repository.visibility.trim() !== '') {
+      repoVisibility = metaRes.data.repository.visibility.trim().toUpperCase();
     }
     const rawProject = metaRes.data.repository?.projectV2;
     if (!rawProject) {
@@ -1016,6 +1267,7 @@ export function fetchRemotePlanState(
       repository?: {
         id?: string | null;
         nameWithOwner?: string | null;
+        visibility?: string | null;
         projectsV2?: {
           pageInfo?: { hasNextPage?: boolean };
           nodes?: Array<RawProjectNode | null>;
@@ -1035,6 +1287,9 @@ export function fetchRemotePlanState(
     }
     if (typeof metaRes.data.repository?.nameWithOwner === 'string' && metaRes.data.repository.nameWithOwner.trim() !== '') {
       canonicalRepoSlug = metaRes.data.repository.nameWithOwner;
+    }
+    if (typeof metaRes.data.repository?.visibility === 'string' && metaRes.data.repository.visibility.trim() !== '') {
+      repoVisibility = metaRes.data.repository.visibility.trim().toUpperCase();
     }
     truncatedProjects = metaRes.data.repository?.projectsV2?.pageInfo?.hasNextPage === true;
     const rawNodes = metaRes.data.repository?.projectsV2?.nodes ?? [];
@@ -1068,6 +1323,7 @@ export function fetchRemotePlanState(
   let truncatedPagination = false;
   let truncatedFieldValues = false;
   let truncatedBlockedBy = false;
+  const incompleteProjectIssueNumbers = new Set<number>();
   const includeItems = params.includeItems !== false;
   const canonicalRepoSlugLower = canonicalRepoSlug.toLowerCase();
   const mappedSet = new Set(params.mappedIssueNumbers ?? []);
@@ -1145,11 +1401,15 @@ export function fetchRemotePlanState(
           }
         }
 
+        const incompleteFields = itemNode.fieldValues?.pageInfo?.hasNextPage === true && (groupOptionId === null || seq === null);
+        const incompleteBlockers = issueRaw.blockedBy?.pageInfo?.hasNextPage === true;
+        if (incompleteFields || incompleteBlockers) incompleteProjectIssueNumbers.add(issueRaw.number);
+
         const isRelevantItem = mappedSet.has(issueRaw.number);
-        if (isRelevantItem && itemNode.fieldValues?.pageInfo?.hasNextPage === true && (groupOptionId === null || seq === null)) {
+        if (isRelevantItem && incompleteFields) {
           truncatedFieldValues = true;
         }
-        if (isRelevantItem && issueRaw.blockedBy?.pageInfo?.hasNextPage === true) {
+        if (isRelevantItem && incompleteBlockers) {
           truncatedBlockedBy = true;
         }
 
@@ -1183,8 +1443,87 @@ export function fetchRemotePlanState(
           .sort((a, b) => a - b)
       : [];
 
-  for (let offset = 0; offset < missingNumbers.length; offset += ISSUE_ALIAS_CHUNK_SIZE) {
-    const chunk = missingNumbers.slice(offset, offset + ISSUE_ALIAS_CHUNK_SIZE);
+  if (missingNumbers.length > 0) {
+    const mappedRes = fetchMappedIssuesByNumber(
+      runner,
+      {
+        owner: params.owner,
+        name: params.name,
+        issueNumbers: missingNumbers,
+        canonicalRepoId,
+        canonicalRepoSlug,
+      },
+      options,
+    );
+    if (!mappedRes.ok) return mappedRes;
+    if (mappedRes.truncatedBlockedBy) truncatedBlockedBy = true;
+    for (const issue of mappedRes.issues) {
+      if (!issuesByNumber.has(issue.number)) {
+        issuesByNumber.set(issue.number, issue);
+      }
+    }
+  }
+
+  const issues = [...issuesByNumber.values()].sort((a, b) => a.number - b.number);
+
+  return {
+    ok: true,
+    state: {
+      repo,
+      repoNodeId: canonicalRepoId,
+      canonicalRepoSlug,
+      repoVisibility,
+      viewerLogin,
+      projects,
+      selectedProject,
+      issues,
+      pagesFetched,
+      truncatedPagination,
+      truncatedFieldValues,
+      truncatedProjects,
+      truncatedFields,
+      truncatedBlockedBy,
+      incompleteProjectIssueNumbers: [...incompleteProjectIssueNumbers],
+    },
+  };
+}
+
+export type FetchMappedIssuesResult =
+  | { ok: true; issues: RemoteIssue[]; truncatedBlockedBy: boolean }
+  | {
+      ok: false;
+      code: 'mutation_refused' | 'gh_missing' | 'gh_failed' | 'invalid_graphql_response' | 'graphql_error';
+      detail: string;
+      fix: string;
+    };
+
+/**
+ * Fetch specific repository issues by number in 50-alias chunks using the read-only
+ * `RoadmapGhMappedIssues` query (including `blockedBy` dependencies).
+ */
+export function fetchMappedIssuesByNumber(
+  runner: GhRunner,
+  params: {
+    owner: string;
+    name: string;
+    issueNumbers: number[];
+    canonicalRepoId?: string | null;
+    canonicalRepoSlug?: string;
+  },
+  options?: GhRunOptions,
+): FetchMappedIssuesResult {
+  const uniqueNumbers = [...new Set(params.issueNumbers)]
+    .filter((n) => Number.isInteger(n) && n > 0)
+    .sort((a, b) => a - b);
+  const canonicalRepoId = params.canonicalRepoId ?? null;
+  const canonicalRepoSlugLower = (params.canonicalRepoSlug ?? `${params.owner}/${params.name}`).toLowerCase();
+  const repoSlug = `${params.owner}/${params.name}`;
+
+  const issuesByNumber = new Map<number, RemoteIssue>();
+  let truncatedBlockedBy = false;
+
+  for (let offset = 0; offset < uniqueNumbers.length; offset += ISSUE_ALIAS_CHUNK_SIZE) {
+    const chunk = uniqueNumbers.slice(offset, offset + ISSUE_ALIAS_CHUNK_SIZE);
     const query = buildMappedIssuesQuery(chunk);
     type ChunkData = {
       repository?: Record<string, RawIssueNode | null> | null;
@@ -1202,7 +1541,7 @@ export function fetchRemotePlanState(
       return {
         ok: false,
         code: 'invalid_graphql_response',
-        detail: `Mapped-issues GraphQL response omitted repository object for ${repo.slug}.`,
+        detail: `Mapped-issues GraphQL response omitted repository object for ${repoSlug}.`,
         fix: 'Verify repository access and rerun.',
       };
     }
@@ -1219,7 +1558,6 @@ export function fetchRemotePlanState(
       }
       const rawIssue = repoObj[alias];
       if (!rawIssue || typeof rawIssue.number !== 'number') continue;
-      // Reject cross-repo transferred issues or number mismatches.
       if (rawIssue.number !== queriedNumber) continue;
       if (!matchesTargetRepository(rawIssue.repository, canonicalRepoId, canonicalRepoSlugLower)) {
         continue;
@@ -1233,22 +1571,267 @@ export function fetchRemotePlanState(
     }
   }
 
-  const issues = [...issuesByNumber.values()].sort((a, b) => a.number - b.number);
+  return {
+    ok: true,
+    issues: [...issuesByNumber.values()].sort((a, b) => a.number - b.number),
+    truncatedBlockedBy,
+  };
+}
+
+type RawDiscoveredIssueNode = {
+  id?: string;
+  number?: number;
+  title?: string;
+  body?: string | null;
+  state?: string;
+  url?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  author?: { login?: string | null } | null;
+  repository?: { id?: string | null; nameWithOwner?: string | null } | null;
+};
+
+/**
+ * Mirror-mode complete discovery: read every issue created by each trusted login
+ * in the target repository (newest first, 50 per page, bounded by `maxPages` per login).
+ */
+export function discoverTrustedIssues(
+  runner: GhRunner,
+  params: {
+    owner: string;
+    name: string;
+    repoNodeId?: string | null;
+    trustedLogins: string[];
+    maxPages?: number;
+  },
+  options?: GhRunOptions,
+): DiscoverTrustedIssuesResult {
+  const maxPages = params.maxPages ?? DEFAULT_DISCOVERY_MAX_PAGES;
+  const logins = [...new Set(params.trustedLogins.map((login) => login.trim().toLowerCase()).filter(Boolean))].sort();
+  const byNumber = new Map<number, DiscoveredIssue>();
+  let checkedCount = 0;
+  let totalPages = 0;
+  let oldestCreatedAt: string | null = null;
+  const repoSlug = `${params.owner}/${params.name}`;
+  if (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > MAX_GRAPHQL_INT32) {
+    return {
+      ok: false, code: 'invalid_graphql_response',
+      detail: 'Issue discovery requires a positive 32-bit page bound.',
+      fix: 'Pass a positive integer to --discovery-pages.',
+    };
+  }
+
+  for (const login of logins) {
+    let cursor: string | null = null;
+    let pagesForLogin = 0;
+    let oldestForLogin: string | null = null;
+    const seenCursors = new Set<string>();
+
+    while (pagesForLogin < maxPages) {
+      type DiscoveryPageData = {
+        repository?: {
+          issues?: {
+            pageInfo?: { hasNextPage?: boolean; endCursor?: string | null };
+            nodes?: Array<RawDiscoveredIssueNode | null>;
+          } | null;
+        } | null;
+      };
+
+      const pageRes = runGraphQLRead<DiscoveryPageData>(
+        runner,
+        QUERY_DISCOVERY_ISSUES,
+        cursor !== null
+          ? { owner: params.owner, name: params.name, createdBy: login, cursor }
+          : { owner: params.owner, name: params.name, createdBy: login },
+        options,
+      );
+      if (!pageRes.ok) return pageRes;
+      pagesForLogin++;
+      totalPages++;
+
+      const conn = pageRes.data.repository?.issues;
+      if (!conn || !Array.isArray(conn.nodes) || typeof conn.pageInfo?.hasNextPage !== 'boolean') {
+        return {
+          ok: false,
+          code: 'invalid_graphql_response',
+          detail: `Discovery query returned an incomplete issues connection for ${repoSlug} (createdBy=${login}).`,
+          fix: 'Verify repository access and rerun.',
+        };
+      }
+
+      for (const node of conn.nodes) {
+        if (!node || typeof node.number !== 'number' || !Number.isInteger(node.number) ||
+            node.number <= 0 || node.number > MAX_GRAPHQL_INT32 || typeof node.id !== 'string' || node.id === '' ||
+            (node.state !== 'OPEN' && node.state !== 'CLOSED') ||
+            !matchesTargetRepository(node.repository, params.repoNodeId ?? null, repoSlug.toLowerCase())) {
+          return {
+            ok: false, code: 'invalid_graphql_response',
+            detail: `Discovery query returned an invalid issue for ${repoSlug} (createdBy=${login}).`,
+            fix: 'Verify GitHub returned complete issues from the target repository, then rerun plan.',
+          };
+        }
+        const number = node.number;
+        checkedCount++;
+        const createdAt = typeof node.createdAt === 'string' ? node.createdAt : '';
+        if (createdAt !== '' && (oldestCreatedAt === null || createdAt < oldestCreatedAt)) {
+          oldestCreatedAt = createdAt;
+        }
+        if (createdAt !== '' && (oldestForLogin === null || createdAt < oldestForLogin)) oldestForLogin = createdAt;
+        if (!byNumber.has(number)) {
+          byNumber.set(number, {
+            id: node.id,
+            number,
+            title: typeof node.title === 'string' ? node.title : '',
+            body: typeof node.body === 'string' ? node.body : '',
+            state: node.state,
+            url: typeof node.url === 'string' ? node.url : '',
+            createdAt,
+            updatedAt: typeof node.updatedAt === 'string' ? node.updatedAt : '',
+            authorLogin: typeof node.author?.login === 'string' ? node.author.login : null,
+            repoId: typeof node.repository?.id === 'string' ? node.repository.id : null,
+            repoNameWithOwner:
+              typeof node.repository?.nameWithOwner === 'string' ? node.repository.nameWithOwner : null,
+          });
+        }
+      }
+
+      if (!conn.pageInfo.hasNextPage) break;
+      const nextCursor = conn.pageInfo.endCursor;
+      if (typeof nextCursor !== 'string' || nextCursor === '' || seenCursors.has(nextCursor)) {
+        return {
+          ok: false, code: 'invalid_graphql_response',
+          detail: `Discovery query returned a missing or repeated cursor for ${repoSlug} (createdBy=${login}).`,
+          fix: 'Rerun plan when GitHub returns complete pagination data.',
+        };
+      }
+      if (pagesForLogin >= maxPages) {
+        const oldestLabel = oldestForLogin ?? 'unknown';
+        return {
+          ok: false,
+          code: 'discovery_incomplete',
+          checkedCount,
+          pagesFetched: totalPages,
+          oldestCreatedAt: oldestForLogin,
+          maxPages,
+          login,
+          detail: `Discovery reached the page bound (${maxPages} pages for creator "${login}") on ${repoSlug} after checking ${checkedCount} issue(s); oldest createdAt reached: ${oldestLabel}.`,
+          fix: `Rerun with --discovery-pages <n> (greater than ${maxPages}), or reconcile manually by adding the work item's issueNumber, issueNodeId, and kind to the sync ID map.`,
+        };
+      }
+      cursor = nextCursor;
+      seenCursors.add(nextCursor);
+    }
+  }
 
   return {
     ok: true,
-    state: {
-      repo,
-      viewerLogin,
-      projects,
-      selectedProject,
-      issues,
-      pagesFetched,
-      truncatedPagination,
-      truncatedFieldValues,
-      truncatedProjects,
-      truncatedFields,
-      truncatedBlockedBy,
-    },
+    issues: [...byNumber.values()].sort((a, b) => a.number - b.number),
+    checkedCount,
+    pagesFetched: totalPages,
+    oldestCreatedAt,
   };
+}
+
+export function buildVerifyPointersQuery(issueNumbers: number[]): string {
+  const aliases = issueNumbers.map(
+    (num, idx) => `    issue_${idx}: issue(number: ${num}) {
+      id
+      number
+      title
+      body
+      state
+      url
+      updatedAt
+      author { login }
+      repository { id nameWithOwner }
+    }`,
+  );
+  return `query RoadmapGhVerifyPointers($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    id
+    nameWithOwner
+${aliases.join('\n')}
+  }
+}`;
+}
+
+/**
+ * Batch-verify candidate filed backlog issue URLs via read-only aliased GraphQL queries.
+ * Missing issues (NOT_FOUND) are omitted rather than failing the batch.
+ */
+export function verifyFiledPointers(
+  runner: GhRunner,
+  targets: Array<{ owner: string; name: string; number: number }>,
+  options?: GhRunOptions & { mirrorRepoSlug?: string },
+): VerifyFiledPointersResult {
+  const byRepo = new Map<string, { owner: string; name: string; numbers: Set<number> }>();
+  for (const t of targets) {
+    if (!Number.isInteger(t.number) || t.number <= 0 || t.number > MAX_GRAPHQL_INT32) continue;
+    const key = `${t.owner}/${t.name}`.toLowerCase();
+    let entry = byRepo.get(key);
+    if (!entry) {
+      entry = { owner: t.owner, name: t.name, numbers: new Set() };
+      byRepo.set(key, entry);
+    }
+    entry.numbers.add(t.number);
+  }
+
+  const verified = new Map<string, VerifiedPointerIssue>();
+  const sortedRepos = [...byRepo.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+
+  for (const [repoKey, { owner, name, numbers }] of sortedRepos) {
+    const sortedNumbers = [...numbers].sort((a, b) => a - b);
+    const repoSlug = `${owner}/${name}`;
+    for (let offset = 0; offset < sortedNumbers.length; offset += ISSUE_ALIAS_CHUNK_SIZE) {
+      const chunk = sortedNumbers.slice(offset, offset + ISSUE_ALIAS_CHUNK_SIZE);
+      const query = buildVerifyPointersQuery(chunk);
+      type VerifyData = {
+        repository?: (Record<string, unknown> & { id?: string; nameWithOwner?: string }) | null;
+      };
+      const res = runGraphQLRead<VerifyData>(
+        runner,
+        query,
+        { owner, name },
+        {
+          ...options,
+          allowNotFoundErrors: true,
+          allowUnavailableRepository: options?.mirrorRepoSlug !== undefined &&
+            options.mirrorRepoSlug.toLowerCase() !== repoKey,
+        },
+      );
+      if (!res.ok) return res;
+
+      const repoObj = res.data.repository;
+      if (!repoObj || typeof repoObj !== 'object' || Array.isArray(repoObj)) {
+        continue;
+      }
+      const canonicalSlug = typeof repoObj.nameWithOwner === 'string' && isValidRepoSlug(repoObj.nameWithOwner)
+        ? repoObj.nameWithOwner
+        : repoSlug;
+      const canonicalId = typeof repoObj.id === 'string' && repoObj.id !== '' ? repoObj.id : null;
+      for (let idx = 0; idx < chunk.length; idx++) {
+        const queriedNumber = chunk[idx]!;
+        const rawIssue = repoObj[`issue_${idx}`] as RawDiscoveredIssueNode | null | undefined;
+        if (!rawIssue || typeof rawIssue.number !== 'number' || typeof rawIssue.id !== 'string') continue;
+        if (rawIssue.number !== queriedNumber ||
+            !matchesTargetRepository(rawIssue.repository, canonicalId, canonicalSlug.toLowerCase())) continue;
+        verified.set(`${repoKey}#${rawIssue.number}`, {
+          repoSlug: canonicalSlug,
+          number: rawIssue.number,
+          id: rawIssue.id,
+          title: typeof rawIssue.title === 'string' ? rawIssue.title : '',
+          body: typeof rawIssue.body === 'string' ? rawIssue.body : '',
+          state: typeof rawIssue.state === 'string' ? rawIssue.state : 'OPEN',
+          url: typeof rawIssue.url === 'string' ? rawIssue.url : '',
+          updatedAt: typeof rawIssue.updatedAt === 'string' ? rawIssue.updatedAt : '',
+          authorLogin: typeof rawIssue.author?.login === 'string' ? rawIssue.author.login : null,
+          repoId: typeof rawIssue.repository?.id === 'string' ? rawIssue.repository.id : null,
+          repoNameWithOwner:
+            typeof rawIssue.repository?.nameWithOwner === 'string' ? rawIssue.repository.nameWithOwner : null,
+        });
+      }
+    }
+  }
+
+  return { ok: true, issues: verified };
 }

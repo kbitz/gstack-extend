@@ -1,0 +1,54 @@
+{
+  "page1": {
+    "data": {
+      "repository": {
+        "issues": {
+          "pageInfo": {
+            "hasNextPage": true,
+            "endCursor": "disc-cursor-1"
+          },
+          "nodes": [
+            {
+              "id": "I_kwDOExampleDisc01",
+              "number": 210,
+              "title": "Track 3A: Adopted track issue",
+              "body": "Created during an interrupted run.\n\n<!-- roadmap-gh:id=wi-3a3a3a -->",
+              "state": "OPEN",
+              "url": "https://github.com/example-org/example-repo/issues/210",
+              "createdAt": "2026-01-16T10:00:00Z",
+              "updatedAt": "2026-01-16T10:05:00Z",
+              "author": { "login": "example-maintainer" },
+              "repository": { "id": "R_kgDOExampleRepo", "nameWithOwner": "example-org/example-repo" }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "page2": {
+    "data": {
+      "repository": {
+        "issues": {
+          "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": null
+          },
+          "nodes": [
+            {
+              "id": "I_kwDOExampleDisc02",
+              "number": 12,
+              "title": "Abandoned older future item",
+              "body": "Older than every mapped issue.\n\n<!-- roadmap-gh:id=wi-old123 -->",
+              "state": "OPEN",
+              "url": "https://github.com/example-org/example-repo/issues/12",
+              "createdAt": "2025-06-01T08:00:00Z",
+              "updatedAt": "2025-06-01T08:05:00Z",
+              "author": { "login": "example-maintainer" },
+              "repository": { "id": "R_kgDOExampleRepo", "nameWithOwner": "example-org/example-repo" }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

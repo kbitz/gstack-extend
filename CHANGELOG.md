@@ -2,6 +2,27 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.144.0] - 2026-12-02
+
+### Added
+
+- Use `bin/roadmap-gh backend` to see the configured planning backend without calling GitHub.
+- Mirror plans identify trusted issue adoptions and actionable blockers and bind the proposed operations to a `PLAN_ID`.
+- Use `--discovery-pages` to adjust the read bound for mirror planning.
+- The `localOnly` map list keeps designated work items out of mirror operations.
+
+### Changed
+
+- Plan text shows Group option work as `MANUAL` and defers Group field updates until the required options exist.
+
+### Security
+
+- The planner redacts GitHub read diagnostics before displaying them.
+
+### Upgrade notes
+
+- Incomplete and conflicting adoption plans are refused, and competing filed pointer claims are blocked.
+
 ## [0.143.0] - 2026-12-02
 
 ### Changed
