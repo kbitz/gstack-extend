@@ -1107,7 +1107,6 @@ export function writeIdMap(
     return failChanged(`ID map parent "${session.parentRealPath}" changed or failed realpath verification before write.`);
   }
 
-  // 4. Write the temp file exclusively, fsync, and close.
   const mapBase = basename(session.path);
   const targetPath = join(session.parentRealPath, mapBase);
   let existingMode: number | null = null;
@@ -1124,35 +1123,7 @@ export function writeIdMap(
       throw error;
     }
   }
-  const tempPath = join(
-    session.parentRealPath,
-    `.${mapBase}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`,
-  );
-  let fd: number;
-  try {
-    // Let the umask narrow the existing map's read and write permissions.
-    fd = openSync(tempPath, 'wx', (existingMode ?? 0o666) & 0o666);
-  } catch (error) {
-    if (!verifyParentForWrite(session)) {
-      return failChanged(`ID map parent "${session.parentRealPath}" changed before opening the temporary file.`);
-    }
-    throw error;
-  }
-  let closed = false;
-  let tempPresent = true;
-  let tempIdentity: { dev: number; ino: number } | null = null;
-  try {
-    const opened = fstatSync(fd);
-    tempIdentity = { dev: opened.dev, ino: opened.ino };
-    if ((opened.mode & 0o400) === 0) {
-      throw new Error(`Temporary ID map "${tempPath}" lacks owner read permission. Check the umask.`);
-    }
-    writeFileSync(fd, nextBytes);
-    fsyncSync(fd);
-    closeSync(fd);
-    closed = true;
-
-    // 5. Compare before commit: parent check and bytes check.
+  const compareTarget = (): WriteIdMapResult | undefined => {
     if (!verifyParentForWrite(session)) {
       return failChanged(`ID map parent "${session.parentRealPath}" changed or failed realpath verification before commit.`);
     }
@@ -1193,21 +1164,56 @@ export function writeIdMap(
     if (diskBytes !== null && session.bytes !== null && !diskBytes.equals(session.bytes)) {
       return failChanged(`ID map "${targetPath}" changed on disk since it was last read or written.`);
     }
+  };
 
-    if (session.bytes !== null && nextBytes.equals(session.bytes)) {
-      if (!verifyParentForWrite(session)) {
-        return failChanged(`ID map parent "${session.parentRealPath}" changed before completing the write.`);
-      }
-      removeMapTempFile(tempPath);
-      tempPresent = false;
-      return {
-        ok: true,
-        session: { ...session, exists: true, bytes: nextBytes, map: validated.map },
-        changed: false,
-        created: false,
-        pinnedTrustedLogins,
-      };
+  // An unchanged map only needs the compare checks.
+  if (session.bytes !== null && nextBytes.equals(session.bytes)) {
+    const refusal = compareTarget();
+    if (refusal !== undefined) return refusal;
+    if (!verifyParentForWrite(session)) {
+      return failChanged(`ID map parent "${session.parentRealPath}" changed before completing the write.`);
     }
+    return {
+      ok: true,
+      session: { ...session, exists: true, bytes: nextBytes, map: validated.map },
+      changed: false,
+      created: false,
+      pinnedTrustedLogins,
+    };
+  }
+
+  // 4. Write the temp file exclusively, fsync, and close.
+  const tempPath = join(
+    session.parentRealPath,
+    `.${mapBase}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`,
+  );
+  let fd: number;
+  try {
+    // Let the umask narrow the existing map's read and write permissions.
+    fd = openSync(tempPath, 'wx', (existingMode ?? 0o666) & 0o666);
+  } catch (error) {
+    if (!verifyParentForWrite(session)) {
+      return failChanged(`ID map parent "${session.parentRealPath}" changed before opening the temporary file.`);
+    }
+    throw error;
+  }
+  let closed = false;
+  let tempPresent = true;
+  let tempIdentity: { dev: number; ino: number } | null = null;
+  try {
+    const opened = fstatSync(fd);
+    tempIdentity = { dev: opened.dev, ino: opened.ino };
+    if ((opened.mode & 0o400) === 0) {
+      throw new Error(`Temporary ID map "${tempPath}" lacks owner read permission. Check the umask.`);
+    }
+    writeFileSync(fd, nextBytes);
+    fsyncSync(fd);
+    closeSync(fd);
+    closed = true;
+
+    // 5. Compare before commit: parent check and bytes check.
+    const refusal = compareTarget();
+    if (refusal !== undefined) return refusal;
 
     // 6. Test seam after compare and before commit.
     options?.beforeCommit?.();
@@ -1273,16 +1279,27 @@ export function writeIdMap(
 
 const MAX_SYMLINK_HOPS = 40;
 
+function requireDirectory(path: string, stat: ReturnType<typeof lstatSync>): void {
+  if (!stat.isDirectory()) {
+    throw Object.assign(new Error(`Path component "${path}" is not a directory.`), { code: 'ENOTDIR' });
+  }
+}
+
 /** Canonicalize a path physically, expanding symlinks left-to-right before `..` even on dangling targets. */
 function canonicalizePath(targetPath: string, mode: 'legacy' | 'physical' | 'existing' = 'legacy'): string {
   const splitRe = process.platform === 'win32' ? /[\\/]+/ : /\/+/;
+  const canBeMissing = (error: unknown): boolean => {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    return (mode !== 'existing' && code === 'ENOENT') || (mode === 'legacy' && code === 'ENOTDIR');
+  };
   // Bun's realpathSync normalizes '..' before resolving symlinks in its input.
   if (mode === 'legacy' || !targetPath.split(splitRe).includes('..')) {
     try {
-      return realpathSync(targetPath);
+      const canonical = realpathSync(targetPath);
+      if (mode === 'physical') requireDirectory(canonical, lstatSync(canonical));
+      return canonical;
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException | null)?.code;
-      if (mode === 'existing' || (code !== 'ENOENT' && code !== 'ENOTDIR')) throw error;
+      if (!canBeMissing(error)) throw error;
     }
   }
   let cur = isAbsolute(targetPath) ? parse(targetPath).root : realpathSync(process.cwd());
@@ -1294,9 +1311,7 @@ function canonicalizePath(targetPath: string, mode: 'legacy' | 'physical' | 'exi
     const seg = queue.shift()!;
     if (seg === '' || seg === '.') continue;
     if (seg === '..') {
-      if (mode === 'existing' && !lstatSync(cur).isDirectory()) {
-        throw new Error(`Cannot resolve a parent segment from non-directory "${cur}".`);
-      }
+      if (mode !== 'legacy') requireDirectory(cur, lstatSync(cur));
       cur = dirname(cur);
       continue;
     }
@@ -1318,11 +1333,11 @@ function canonicalizePath(targetPath: string, mode: 'legacy' | 'physical' | 'exi
         }
         continue;
       }
+      if (mode === 'physical') requireDirectory(next, st);
       cur = realpathSync(next);
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException | null)?.code;
-      if (mode !== 'existing' && (code === 'ENOENT' || code === 'ENOTDIR')) { cur = next; continue; }
-      throw error;
+      if (!canBeMissing(error)) throw error;
+      cur = next;
     }
   }
   return cur;

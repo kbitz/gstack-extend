@@ -5075,6 +5075,31 @@ describe('Track 118A-1e: map writer, trust pinning and lock path', () => {
     expect(statSync(mapPath).mode & 0o777).toBe(0o600);
   });
 
+  test('an unchanged map succeeds without creating a temporary file', () => {
+    const repo = freshDir('1e-noop-umask');
+    const mapPath = join(repo, 'map.json');
+    const bytes = serializeIdMap({ schema: ID_MAP_SCHEMA, items: {}, trustedLogins: ['alice'] });
+    writeFileSync(mapPath, bytes);
+    chmodSync(mapPath, 0o600);
+    const prepared = prepareIdMapWrite(repo, mapPath);
+    if (!prepared.ok) throw new Error(prepared.detail);
+    const originalMtime = statSync(mapPath).mtimeMs;
+
+    const update = { items: {}, trustedLogins: ['alice'], repo: 'acme/repo', projectNumber: 1 };
+    const previousUmask = process.umask(0o400);
+    try {
+      chmodSync(repo, 0o500);
+      const result = writeIdMap(prepared.session, update);
+      expect(result).toMatchObject({ ok: true, changed: false, created: false });
+    } finally {
+      chmodSync(repo, 0o700);
+      process.umask(previousUmask);
+    }
+    expect(readFileSync(mapPath, 'utf8')).toBe(bytes);
+    expect(statSync(mapPath).mtimeMs).toBe(originalMtime);
+    expect(readdirSync(repo)).toEqual(['map.json']);
+  });
+
   test('the writer preserves an existing map if the umask would make its replacement unreadable', () => {
     const repo = freshDir('1e-unreadable-replacement');
     const mapPath = join(repo, 'map.json');
@@ -5426,6 +5451,33 @@ describe('Track 118A-1e: map writer, trust pinning and lock path', () => {
 
     // 6. Empty node ID throws
     expect(() => resolveApplyLockPaths(repo, '', { env: { GSTACK_STATE_ROOT: externalState } })).toThrow(TypeError);
+  });
+
+  test('lock paths refuse regular files at each directory level', () => {
+    const repo = freshDir('1e-lock-file-repo');
+    const stateRoot = join(freshDir('1e-lock-file-root'), 'state');
+    const lockParent = join(stateRoot, 'roadmap-gh');
+    for (const path of [stateRoot, lockParent, join(lockParent, 'locks')]) {
+      writeFileSync(path, 'regular file');
+      const result = resolveApplyLockPaths(repo, 'R_example', { env: { GSTACK_STATE_ROOT: stateRoot } });
+      expect(result).toMatchObject({ ok: false, code: 'invalid_lock_path', source: 'GSTACK_STATE_ROOT' });
+      if (result.ok) throw new Error(`Expected non-directory ${path} to be refused`);
+      expect(result.detail).toContain('ENOTDIR');
+      expect(readFileSync(path, 'utf8')).toBe('regular file');
+      rmSync(path);
+      mkdirSync(path);
+    }
+  });
+
+  test('lock paths refuse parent traversal through a missing directory', () => {
+    const repo = freshDir('1e-lock-missing-repo');
+    const stateRoot = freshDir('1e-lock-missing-root');
+    const result = resolveApplyLockPaths(repo, 'R_example', {
+      env: { GSTACK_STATE_ROOT: `${stateRoot}/missing/..` },
+    });
+    expect(result).toMatchObject({ ok: false, code: 'invalid_lock_path', source: 'GSTACK_STATE_ROOT' });
+    if (!result.ok) expect(result.detail).toContain('ENOENT');
+    expect(readdirSync(stateRoot)).toEqual([]);
   });
 
   test('equivalent physical state roots use the same lock and ledgers', () => {
