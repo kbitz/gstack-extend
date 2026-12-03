@@ -5332,6 +5332,7 @@ describe('Track 118A-1d: write readiness for mirror mode (read-only)', () => {
       if (args.includes('rev-parse')) {
         return { ok: true, exitCode: 0, stdout: `${canonicalRepo}\n${validSha}\n`, stderr: '' };
       }
+      if (args.includes('check-attr')) return { ok: true, exitCode: 0, stdout: '', stderr: '' };
       return { ok: false, exitCode: 128, stdout: '', stderr: 'status failed' };
     };
     expect(readPlanSource(repo, ['docs/ROADMAP.md'], statusFailRunner, {})).toEqual({
@@ -5344,6 +5345,20 @@ describe('Track 118A-1d: write readiness for mirror mode (read-only)', () => {
     const res = runCli(['plan', repo], { env: {}, ghRunner: fake.ghRunner, gitRunner: statusFailRunner });
     expect(res.exitCode, res.stderr).toBe(0);
     expect(res.stdout).toContain('SOURCE: none plan_files=unknown\n');
+  });
+
+  test('T4: SOURCE returns unknown before status when a plan input has a filter', () => {
+    const env = makeIsolatedGitEnv();
+    const repo = makeRepo({ name: 't4-filtered-source', backend: 'mirror', realGit: true, env });
+    runGit(repo, ['add', 'docs/ROADMAP.md'], env);
+    runGit(repo, ['commit', '-m', 'add roadmap'], env);
+    writeFileSync(join(repo, '.gitattributes'), 'docs/ROADMAP.md filter=unspecified\n');
+    const runner: GitRunner = (args, cwd, gitEnv, input) => {
+      expect(args).not.toContain('status');
+      return defaultGitRunner(args, cwd, gitEnv, input);
+    };
+    expect(readPlanSource(repo, ['docs/ROADMAP.md'], runner, env))
+      .toEqual({ head: null, planFiles: 'unknown' });
   });
 
   test('T4: SOURCE checks literal input names and the file a tracked link reads', () => {

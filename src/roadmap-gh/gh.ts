@@ -685,6 +685,24 @@ export function readPlanSource(
     return UNKNOWN_PLAN_SOURCE;
   }
 
+  // Status may invoke a clean filter during index refresh even without optional locks.
+  // --all omits unspecified attributes, so a driver named "unspecified" cannot hide a filter.
+  const statusPaths = [...new Set(relPaths)];
+  const attrs = gitRunner(
+    ['-C', repoRoot, 'check-attr', '-z', '--stdin', '--all'],
+    repoRoot,
+    env,
+    `${statusPaths.join('\0')}\0`,
+  );
+  if (!attrs.ok || attrs.exitCode !== 0) return UNKNOWN_PLAN_SOURCE;
+  const fields = attrs.stdout.split('\0');
+  if (fields.pop() !== '' || fields.length % 3 !== 0) return UNKNOWN_PLAN_SOURCE;
+  for (let i = 0; i < fields.length; i += 3) {
+    if (!statusPaths.includes(fields[i]!) || !fields[i + 1] || fields[i + 1] === 'filter') {
+      return UNKNOWN_PLAN_SOURCE;
+    }
+  }
+
   const statusRes = gitRunner(
     [
       '-C',
@@ -699,7 +717,7 @@ export function readPlanSource(
       '--untracked-files=all',
       '--ignored',
       '--',
-      ...relPaths,
+      ...statusPaths,
     ],
     repoRoot,
     env,
