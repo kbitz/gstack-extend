@@ -7732,4 +7732,222 @@ describe('Track 77B review-state stage-runs derivation', () => {
       schema_version: 4,
     });
   }, 30_000);
+
+  test('derive --dir DIR ignores inherited GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE/GIT_COMMON_DIR pointing at a decoy repository', () => {
+    const fix = makeTelemetryFixture('community', 'stub');
+    const gitEnv = { ...fix.env, ...GIT_COMMIT_ENV };
+    const initRepo = (name: string, remote: string, branch: string) => {
+      const repo = join(fix.home, name);
+      mkdirSync(repo, { recursive: true });
+      expect(spawnSync('git', ['init', '-q', repo], { env: gitEnv }).status).toBe(0);
+      expect(spawnSync('git', ['-C', repo, 'symbolic-ref', 'HEAD', `refs/heads/${branch}`], { env: gitEnv }).status).toBe(0);
+      expect(spawnSync('git', ['-C', repo, 'remote', 'add', 'origin', remote], { env: gitEnv }).status).toBe(0);
+      writeFileSync(join(repo, 'f.txt'), '1\n');
+      expect(spawnSync('git', ['-C', repo, 'add', 'f.txt'], { env: gitEnv }).status).toBe(0);
+      expect(spawnSync('git', ['-C', repo, 'commit', '-m', 'c1', '--quiet'], { env: gitEnv }).status).toBe(0);
+      const baseSha = spawnSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { env: gitEnv, encoding: 'utf8' }).stdout.trim();
+      writeFileSync(join(repo, 'f.txt'), '2\n');
+      expect(spawnSync('git', ['-C', repo, 'add', 'f.txt'], { env: gitEnv }).status).toBe(0);
+      expect(spawnSync('git', ['-C', repo, 'commit', '-m', 'c2', '--quiet'], { env: gitEnv }).status).toBe(0);
+      const headSha = spawnSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { env: gitEnv, encoding: 'utf8' }).stdout.trim();
+      return { repo, baseSha, headSha };
+    };
+
+    const target = initRepo('target-derive', 'git@github.com:acme/target.git', 'feat/target');
+    const decoy = initRepo('decoy-derive', 'git@github.com:evil/decoy.git', 'feat/decoy');
+    const pollutedEnv = {
+      ...fix.env,
+      GIT_DIR: join(decoy.repo, '.git'),
+      GIT_WORK_TREE: decoy.repo,
+      GIT_INDEX_FILE: join(decoy.repo, '.git/index'),
+      GIT_COMMON_DIR: join(decoy.repo, '.git'),
+    };
+
+    const dir = join(fix.home, 'ev-derive-polluted');
+    mkdirSync(dir, { recursive: true });
+    let seq = 0;
+    const callRs = (cmd: string[], payload: unknown) => {
+      const f = join(dir, `in-${++seq}.json`);
+      writeFileSync(f, JSON.stringify(payload));
+      const r = spawnSync(REVIEW_STATE_BIN, [...cmd, '--dir', dir, '--input', f], { env: fix.env, cwd: target.repo, encoding: 'utf8' });
+      expect(r.status, `${cmd.join(' ')}: ${r.stderr}`).toBe(0);
+      return JSON.parse(r.stdout.trim());
+    };
+
+    const runId = '019315e0-0000-7000-8000-000000000301';
+    const passId = '019315e0-0000-7000-8000-000000000302';
+    const attId = '019315e0-0000-7000-8000-000000000303';
+    callRs(['start'], {
+      run_id: runId,
+      base: target.baseSha,
+      plan: { ref: 'docs/plan.md', sha256: 'a'.repeat(64) },
+      policy: { value: 'hold scope', source: 'caller prompt' },
+      continuation: { prior_stops: 0, max: 3 },
+      session_id: null,
+    });
+    callRs(['record', 'pass'], {
+      pass_id: passId,
+      state: 'started',
+      scope: 'local',
+      cycle: 1,
+      coverage: 'full',
+      candidate: { commit: target.headSha, base: target.baseSha },
+      required_voices: ['core'],
+      started_at: '2026-11-11T18:00:00Z',
+    });
+    callRs(['record', 'pass'], {
+      pass_id: passId,
+      state: 'attempt',
+      voice_id: 'core',
+      attempt_id: attId,
+      outcome: 'completed',
+      findings: [],
+    });
+    callRs(['record', 'pass'], {
+      pass_id: passId,
+      state: 'voice-complete',
+      voice_id: 'core',
+      selected_attempt_id: attId,
+    });
+    callRs(['record', 'pass'], {
+      pass_id: passId,
+      state: 'completed',
+      completed_at: '2026-11-11T18:01:00Z',
+    });
+    callRs(['finish'], {
+      outcome: 'prepared',
+      base: target.baseSha,
+    });
+
+    const d1 = spawnSync(HELPER_BIN, ['derive', '--dir', dir], { env: pollutedEnv, cwd: target.repo, encoding: 'utf8', timeout: 15_000 });
+    expect([d1.status, d1.stderr]).toEqual([0, '']);
+    const d1Json = JSON.parse(d1.stdout);
+    expect(d1Json.status).toBe('ok');
+    expect(d1Json.data.stage_runs).toEqual({ written: 1, present: 0, skipped: 0 });
+
+    const rows = fix.readLedger();
+    expect(rows).toHaveLength(1);
+    expect(validRow(rows[0])).toBe(true);
+    expect(rows[0]).toMatchObject({
+      stage: 'review-and-prep',
+      repo: 'acme/target',
+      branch: 'feat/target',
+      schema_version: 4,
+    });
+
+    const d2 = spawnSync(HELPER_BIN, ['derive', '--dir', dir], { env: pollutedEnv, cwd: target.repo, encoding: 'utf8', timeout: 15_000 });
+    expect([d2.status, d2.stderr]).toEqual([0, '']);
+    expect(JSON.parse(d2.stdout).data.stage_runs).toEqual({ written: 0, present: 1, skipped: 0 });
+    expect(fix.readLedger()).toHaveLength(1);
+  }, 30_000);
+});
+
+describe('Track 119C: inherited GIT_* environment stripping', () => {
+  const GIT_COMMIT_ENV = {
+    GIT_AUTHOR_NAME: 'Test',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'Test',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+  };
+
+  function initNamedRepo(fix: TelemetryFixture, name: string, remote: string, branch: string) {
+    const repo = join(fix.home, name);
+    mkdirSync(repo, { recursive: true });
+    const gitEnv = { ...fix.env, ...GIT_COMMIT_ENV };
+    expect(spawnSync('git', ['init', '-q', repo], { env: gitEnv }).status).toBe(0);
+    expect(spawnSync('git', ['-C', repo, 'symbolic-ref', 'HEAD', `refs/heads/${branch}`], { env: gitEnv }).status).toBe(0);
+    expect(spawnSync('git', ['-C', repo, 'remote', 'add', 'origin', remote], { env: gitEnv }).status).toBe(0);
+    writeFileSync(join(repo, 'f.txt'), `${name}\n`);
+    expect(spawnSync('git', ['-C', repo, 'add', 'f.txt'], { env: gitEnv }).status).toBe(0);
+    expect(spawnSync('git', ['-C', repo, 'commit', '-m', 'init', '--quiet'], { env: gitEnv }).status).toBe(0);
+    return repo;
+  }
+
+  test('start and finish ignore inherited GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE/GIT_COMMON_DIR pointing at a decoy repository', () => {
+    const fix = makeTelemetryFixture('community', 'stub');
+    const target = initNamedRepo(fix, 'target-repo', 'git@github.com:acme/target.git', 'feat/target');
+    const decoy = initNamedRepo(fix, 'decoy-repo', 'git@github.com:evil/decoy.git', 'feat/decoy');
+    const pollutedEnv = {
+      ...fix.env,
+      GIT_DIR: join(decoy, '.git'),
+      GIT_WORK_TREE: decoy,
+      GIT_INDEX_FILE: join(decoy, '.git/index'),
+      GIT_COMMON_DIR: join(decoy, '.git'),
+    };
+
+    // (a) clean start + polluted finish adopts target handoff and records target provenance
+    const s1 = spawnSync(HELPER_BIN, ['start', '--skill', 'extend:roadmap'], { env: fix.env, cwd: target, encoding: 'utf8' });
+    expect(s1.status).toBe(0);
+    const sid1 = /session=(extend-[0-9a-f-]{36})/.exec(s1.stdout)?.[1];
+    expect(sid1).toBeTruthy();
+
+    const f1 = spawnSync(HELPER_BIN, ['finish', '--skill', 'extend:roadmap', '--outcome', 'success'], { env: pollutedEnv, cwd: target, encoding: 'utf8' });
+    expect(f1.status).toBe(0);
+
+    const usage1 = fix.readJsonl();
+    expect(usage1).toHaveLength(2);
+    expect(usage1[0]).toMatchObject({ event_type: 'skill_start', session_id: sid1, repo: 'target-repo' });
+    expect(usage1[1]).toMatchObject({ event_type: 'skill_run', session_id: sid1 });
+
+    const ledger1 = fix.readLedger();
+    expect(ledger1).toHaveLength(1);
+    expect(validRow(ledger1[0])).toBe(true);
+    expect(ledger1[0]).toMatchObject({ session_id: sid1, repo: 'acme/target', branch: 'feat/target' });
+
+    // (b) polluted start + polluted finish writes target repo name, pairs cleanly, and records target provenance
+    const s2 = spawnSync(HELPER_BIN, ['start', '--skill', 'extend:roadmap'], { env: pollutedEnv, cwd: target, encoding: 'utf8' });
+    expect(s2.status).toBe(0);
+    const sid2 = /session=(extend-[0-9a-f-]{36})/.exec(s2.stdout)?.[1];
+    expect(sid2).toBeTruthy();
+    expect(sid2).not.toBe(sid1);
+
+    const f2 = spawnSync(HELPER_BIN, ['finish', '--skill', 'extend:roadmap', '--outcome', 'success'], { env: pollutedEnv, cwd: target, encoding: 'utf8' });
+    expect(f2.status).toBe(0);
+
+    const usage2 = fix.readJsonl();
+    expect(usage2).toHaveLength(4);
+    expect(usage2[2]).toMatchObject({ event_type: 'skill_start', session_id: sid2, repo: 'target-repo' });
+    expect(usage2[3]).toMatchObject({ event_type: 'skill_run', session_id: sid2 });
+
+    const ledger2 = fix.readLedger();
+    expect(ledger2).toHaveLength(2);
+    expect(validRow(ledger2[1])).toBe(true);
+    expect(ledger2[1]).toMatchObject({ session_id: sid2, repo: 'acme/target', branch: 'feat/target' });
+  }, 30_000);
+
+  test('capture() preserves inherited env for non-Git commands and keeps GIT_CEILING_DIRECTORIES isolation for outside-repo start', () => {
+    const fix = makeTelemetryFixture('community', 'stub');
+    const nonGitScript = join(fix.home, 'print-git-dir.sh');
+    writeFileSync(nonGitScript, '#!/bin/sh\nprintf "%s\\n" "$GIT_DIR"\n');
+    chmodSync(nonGitScript, 0o755);
+
+    const probeScript = join(fix.home, 'probe-capture.py');
+    writeFileSync(probeScript, [
+      'import importlib.util, sys',
+      `spec = importlib.util.spec_from_file_location("telemetry", ${JSON.stringify(join(ROOT, 'bin/lib/telemetry.py'))})`,
+      't = importlib.util.module_from_spec(spec); spec.loader.exec_module(t)',
+      `print(t.capture([${JSON.stringify(nonGitScript)}]))`,
+    ].join('\n'));
+    const probe = spawnSync('python3', ['-B', '-I', probeScript], {
+      env: { ...fix.env, GIT_DIR: '/sentinel/non-git-dir' },
+      cwd: fix.home,
+      encoding: 'utf8',
+    });
+    expect(probe.status, probe.stderr).toBe(0);
+    expect(probe.stdout.trim()).toBe('/sentinel/non-git-dir');
+
+    // Enclosing initialized repository with a non-repo child stopped by GIT_CEILING_DIRECTORIES
+    const outerRepo = initNamedRepo(fix, 'outer-repo', 'git@github.com:acme/outer.git', 'main');
+    const childDir = join(outerRepo, 'child-non-repo');
+    mkdirSync(childDir);
+    const s = spawnSync(HELPER_BIN, ['start', '--skill', 'extend:roadmap'], {
+      env: { ...fix.env, GIT_CEILING_DIRECTORIES: outerRepo },
+      cwd: childDir,
+      encoding: 'utf8',
+    });
+    expect(s.status).toBe(0);
+    const usage = fix.readJsonl();
+    expect(usage).toHaveLength(1);
+    expect(usage[0]).toMatchObject({ event_type: 'skill_start', repo: 'unknown' });
+  }, 30_000);
 });
