@@ -70,6 +70,7 @@ import {
   computeGitBlobId,
   computePlanDiff,
   computePlanPacing,
+  computeSnapshotFingerprint,
   extractWorkItemMarker,
   filterPlanMembers,
   formatWorkItemMarker,
@@ -7405,6 +7406,7 @@ describe('Track 119A: harden roadmap-gh contracts, auth-env threading and state-
     const gitSeenEnvs: Array<{ args: string[]; sentinel: string | undefined }> = [];
     const recordingGitRunner: GitRunner = (args, _cwd, env) => {
       gitSeenEnvs.push({ args: [...args], sentinel: env?.ROADMAP_GH_ENV_SENTINEL });
+      if (args.includes('--show-prefix')) return { ok: true, exitCode: 0, stdout: '\n', stderr: '' };
       if (args.includes('check-ignore')) return { ok: false, exitCode: 1, stdout: '', stderr: '' };
       return { ok: true, exitCode: 0, stdout: 'https://github.com/example-org/example-repo.git\n', stderr: '' };
     };
@@ -7417,7 +7419,8 @@ describe('Track 119A: harden roadmap-gh contracts, auth-env threading and state-
     });
     expect(docRes.checks.length).toBeGreaterThan(0);
     expect(ghSeenEnvs.length).toBeGreaterThanOrEqual(3); // --version, auth status, graphql
-    expect(gitSeenEnvs.length).toBeGreaterThanOrEqual(2); // remote get-url, check-ignore
+    expect(gitSeenEnvs.some((c) => c.args.includes('remote'))).toBe(true);
+    expect(gitSeenEnvs.some((c) => c.args.includes('check-ignore'))).toBe(true);
     for (const call of ghSeenEnvs) {
       expect(call.sentinel).toBe('1');
     }
@@ -7552,8 +7555,22 @@ describe('Track 119A: harden roadmap-gh contracts, auth-env threading and state-
     });
 
     // Empty-string slug is treated as given, not absent
-    const emptySlug = resolveRepoTarget({ repoSlug: '', mapRepo: 'example-org/example-repo', repoRoot: repo, gitRunner: recordingGit });
-    expect(emptySlug.ok).toBe(false);
+    let emptySlugGitCalls = 0;
+    const emptySlug = resolveRepoTarget({
+      repoSlug: '',
+      repoRoot: repo,
+      gitRunner: (...args) => {
+        emptySlugGitCalls++;
+        return recordingGit(...args);
+      },
+    });
+    expect(emptySlug).toEqual({
+      ok: false,
+      code: 'invalid_repo',
+      detail: 'Invalid repository slug "" (expected owner/repo).',
+      fix: 'Pass --repo owner/repo.',
+    });
+    expect(emptySlugGitCalls).toBe(0);
 
     // Map source
     const fromMap = resolveRepoTarget({ mapRepo: 'example-org/map-repo', repoRoot: repo, gitRunner: recordingGit });
@@ -7589,11 +7606,56 @@ describe('Track 119A: harden roadmap-gh contracts, auth-env threading and state-
       gitRunner: recordingGit,
     });
     expect(planBad.exitCode).toBe(2);
-    expect(planBad.stderr).toContain('Invalid repository slug "bad" (expected owner/repo).');
-    expect(planBad.stderr).toContain('FIX: Pass --repo owner/repo.');
+    expect(planBad.stderr).toBe('ERROR invalid_repo: Invalid repository slug "bad" (expected owner/repo).\nFIX: Pass --repo owner/repo.\n');
+
+    const planEmpty = runCli(['plan', '--repo', '', repo], {
+      ghRunner: fake.ghRunner,
+      gitRunner: recordingGit,
+    });
+    expect(planEmpty.exitCode).toBe(2);
+    expect(planEmpty.stderr).toBe(
+      'ERROR invalid_usage: Flag --repo requires a non-empty value.\nFIX: Run `roadmap-gh --help` to see flag usage.\n',
+    );
   });
 
-  test('T2.1 writeIdMap: refuses mismatched repo or projectNumber, keeps stored case on case-only match, preserves omitted legacy fields', () => {
+  for (const field of ['repo', 'projectNumber'] as const) {
+    test(`T2.1 writeIdMap refuses a mismatched ${field} without changing map bytes`, () => {
+      const repo = freshDir('t119a-idmap-mismatch');
+      mkdirSync(join(repo, '.gstack'));
+      const mapPath = join(repo, '.gstack', 'roadmap-gh-map.json');
+      const initialMap = {
+        schema: ID_MAP_SCHEMA,
+        repo: 'Example-Org/Example-Repo',
+        projectNumber: 1,
+        trustedLogins: ['example-maintainer'],
+        items: {},
+      } satisfies SyncIdMap;
+      const initialBytes = serializeIdMap(initialMap);
+      writeFileSync(mapPath, initialBytes);
+      const prepared = prepareIdMapWrite(repo);
+      expect(prepared.ok).toBe(true);
+      if (!prepared.ok) return;
+
+      const update = {
+        repo: field === 'repo' ? 'other-org/other-repo' : initialMap.repo,
+        projectNumber: field === 'projectNumber' ? 2 : initialMap.projectNumber,
+        trustedLogins: initialMap.trustedLogins,
+        items: { 'wi-aaaaaa': { issueNumber: 10, kind: 'track' as const } },
+      };
+      const mismatch = writeIdMap(prepared.session, update);
+      expect(mismatch).toMatchObject({
+        ok: false,
+        code: 'invalid_update',
+        path: realpathSync(mapPath),
+        detail: field === 'repo'
+          ? `Update repo "${update.repo}" conflicts with recorded ID map repo "${initialMap.repo}" in ${realpathSync(mapPath)}.`
+          : `Update projectNumber ${update.projectNumber} conflicts with recorded ID map projectNumber ${initialMap.projectNumber} in ${realpathSync(mapPath)}.`,
+      });
+      expect(readFileSync(mapPath, 'utf8')).toBe(initialBytes);
+    });
+  }
+
+  test('T2.1 writeIdMap preserves stored repo spelling and omitted legacy fields', () => {
     const repo = freshDir('t119a-idmap-mismatch');
     mkdirSync(join(repo, '.gstack'), { recursive: true });
     const mapPath = join(repo, '.gstack', 'roadmap-gh-map.json');
@@ -7610,38 +7672,6 @@ describe('Track 119A: harden roadmap-gh contracts, auth-env threading and state-
     const prep1 = prepareIdMapWrite(repo);
     expect(prep1.ok).toBe(true);
     if (!prep1.ok) return;
-
-    // Mismatched repo -> invalid_update, bytes unchanged
-    const badRepo = writeIdMap(prep1.session, {
-      repo: 'other-org/other-repo',
-      projectNumber: 1,
-      trustedLogins: ['example-maintainer'],
-      items: { 'wi-aaaaaa': { issueNumber: 10, kind: 'track' } },
-    });
-    expect(badRepo.ok).toBe(false);
-    if (!badRepo.ok) {
-      expect(badRepo.code).toBe('invalid_update');
-      expect(badRepo.detail).toContain('Example-Org/Example-Repo');
-      expect(badRepo.detail).toContain('other-org/other-repo');
-      expect(badRepo.detail).toContain(mapPath);
-    }
-    expect(readFileSync(mapPath, 'utf8')).toBe(initialBytes);
-
-    // Mismatched projectNumber -> invalid_update, bytes unchanged
-    const badProject = writeIdMap(prep1.session, {
-      repo: 'Example-Org/Example-Repo',
-      projectNumber: 2,
-      trustedLogins: ['example-maintainer'],
-      items: { 'wi-aaaaaa': { issueNumber: 10, kind: 'track' } },
-    });
-    expect(badProject.ok).toBe(false);
-    if (!badProject.ok) {
-      expect(badProject.code).toBe('invalid_update');
-      expect(badProject.detail).toContain('1');
-      expect(badProject.detail).toContain('2');
-      expect(badProject.detail).toContain(mapPath);
-    }
-    expect(readFileSync(mapPath, 'utf8')).toBe(initialBytes);
 
     // Case-only repo difference succeeds and preserves stored spelling
     const caseOk = writeIdMap(prep1.session, {
@@ -7681,13 +7711,29 @@ describe('Track 119A: harden roadmap-gh contracts, auth-env threading and state-
     const repo = freshDir('t119a-prep-write');
     mkdirSync(join(repo, '.gstack'), { recursive: true });
     const defaultPath = join(repo, '.gstack', 'roadmap-gh-map.json');
-    writeFileSync(defaultPath, `${JSON.stringify({ schema: ID_MAP_SCHEMA, extraKey: 123, items: {} }, null, 2)}\n`);
+    const mapWithExtras = `${JSON.stringify({
+      schema: ID_MAP_SCHEMA,
+      extraKey: 123,
+      items: { 'wi-aaaaaa': { issueNumber: 1, extraField: true } },
+    }, null, 2)}\n`;
+    writeFileSync(defaultPath, mapWithExtras);
+    const publicRead = readIdMap(repo);
+    expect(publicRead).toEqual({
+      ok: true,
+      exists: true,
+      path: defaultPath,
+      map: { schema: ID_MAP_SCHEMA, items: { 'wi-aaaaaa': { issueNumber: 1 } } },
+      blobId: computeGitBlobId(mapWithExtras),
+      bytes: Buffer.from(mapWithExtras),
+    });
+
     const unknownRes = prepareIdMapWrite(repo);
     expect(unknownRes.ok).toBe(false);
     if (!unknownRes.ok) {
       expect(unknownRes.code).toBe('invalid_map');
-      expect(unknownRes.detail).toBe(`${realpathSync(defaultPath)}: unknown key(s) that the writer would drop: extraKey`);
-      expect(unknownRes.fix).toBe(`Remove the keys the writer would drop (extraKey) from ${realpathSync(defaultPath)}.`);
+      const unknownKeys = 'extraKey, items["wi-aaaaaa"].extraField';
+      expect(unknownRes.detail).toBe(`${realpathSync(defaultPath)}: unknown key(s) that the writer would drop: ${unknownKeys}`);
+      expect(unknownRes.fix).toBe(`Remove the keys the writer would drop (${unknownKeys}) from ${realpathSync(defaultPath)}.`);
     }
 
     // Valid default session
@@ -7721,46 +7767,56 @@ describe('Track 119A: harden roadmap-gh contracts, auth-env threading and state-
     }
   });
 
-  test('T2.3 shared GraphQL lexer: read-only and mutation-allowlist guards share strict lexing and identical error details', async () => {
-    const ghMod = await import('../src/roadmap-gh/gh.ts');
-    const lexGraphQL = typeof ghMod.lexGraphQL === 'function' ? ghMod.lexGraphQL : null;
-    const cases: Array<{ name: string; doc: string; lexOk: boolean; expectedError?: string }> = [
-      { name: 'comment hiding mutation', doc: '# mutation { x }\nquery { viewer { login } }', lexOk: true },
-      { name: 'block string with escaped triple quotes', doc: 'query { f(a: """hello \\""" world""") }', lexOk: true },
-      { name: 'unterminated block string', doc: 'query { f(a: """unterminated) }', lexOk: false, expectedError: 'Unterminated GraphQL block string literal.' },
-      { name: 'escaped quote in string', doc: 'query { f(a: "hello \\"world\\"") }', lexOk: true },
-      { name: 'trailing backslash in string', doc: 'query { f(a: "abc\\', lexOk: false, expectedError: 'Unterminated GraphQL string literal.' },
-      { name: 'backslash plus LF in string', doc: 'query { f(a: "abc\\\n") }', lexOk: false, expectedError: 'Unterminated GraphQL string literal.' },
-      { name: 'backslash plus CR in string', doc: 'query { f(a: "abc\\\r") }', lexOk: false, expectedError: 'Unterminated GraphQL string literal.' },
-      { name: 'raw LF in string', doc: 'query { f(a: "abc\n") }', lexOk: false, expectedError: 'Unterminated GraphQL string literal.' },
-      { name: 'BOM prefix', doc: '\ufeffquery { viewer { login } }', lexOk: true },
-      { name: 'numbers with exponents', doc: 'query { f(a: -12.34e+5, b: 1E-2) }', lexOk: true },
-    ];
+  const lexerCases: Array<{ name: string; doc: string; lexOk: boolean; expectedError?: string }> = [
+    { name: 'comment hiding mutation', doc: '# mutation { x }\nquery { viewer { login } }', lexOk: true },
+    { name: 'block string with escaped triple quotes', doc: 'query { f(a: """hello \\""" world""") }', lexOk: true },
+    { name: 'unterminated block string', doc: 'query { f(a: """unterminated) }', lexOk: false, expectedError: 'Unterminated GraphQL block string literal.' },
+    { name: 'escaped quote in string', doc: 'query { f(a: "hello \\"world\\"") }', lexOk: true },
+    { name: 'trailing backslash in string', doc: 'query { f(a: "abc\\', lexOk: false, expectedError: 'Unterminated GraphQL string literal.' },
+    { name: 'backslash plus LF in string', doc: 'query { f(a: "abc\\\n") }', lexOk: false, expectedError: 'Unterminated GraphQL string literal.' },
+    { name: 'backslash plus CR in string', doc: 'query { f(a: "abc\\\r") }', lexOk: false, expectedError: 'Unterminated GraphQL string literal.' },
+    { name: 'raw LF in string', doc: 'query { f(a: "abc\n") }', lexOk: false, expectedError: 'Unterminated GraphQL string literal.' },
+    { name: 'BOM prefix', doc: '\ufeffquery { viewer { login } }', lexOk: true },
+    { name: 'numbers with exponents', doc: 'query { f(a: -12.34e+5, b: 1E-2) }', lexOk: true },
+  ];
 
-    for (const c of cases) {
-      const readRes = assertReadOnlyGraphQL(c.doc);
-      const mutRes = assertAllowlistedMutationDocument(c.doc);
-      if (c.lexOk) {
-        expect(readRes.ok, c.name).toBe(true);
+  for (const { name, doc, lexOk, expectedError } of lexerCases) {
+    test(`T2.3 shared GraphQL lexer: ${name}`, async () => {
+      const readRes = assertReadOnlyGraphQL(doc);
+      const mutRes = assertAllowlistedMutationDocument(doc);
+      if (lexOk) {
+        expect(readRes).toEqual({ ok: true });
+        expect(mutRes).toEqual({ ok: false, detail: 'document must start with a single mutation operation' });
       } else {
-        expect(readRes.ok, `read guard ${c.name}`).toBe(false);
-        expect(mutRes.ok, `mut guard ${c.name}`).toBe(false);
-        if (!readRes.ok && !mutRes.ok) {
-          expect(readRes.detail, `read detail ${c.name}`).toBe(c.expectedError!);
-          expect(mutRes.detail, `mut detail ${c.name}`).toBe(c.expectedError!);
-        }
+        expect(readRes).toEqual({ ok: false, detail: expectedError });
+        expect(mutRes).toEqual(readRes);
       }
-      if (lexGraphQL !== null) {
-        const lexRes = lexGraphQL(c.doc);
-        if (c.lexOk) {
-          expect(lexRes.ok, `lex ${c.name}`).toBe(true);
-        } else {
-          expect(lexRes.ok, `lex ${c.name}`).toBe(false);
-          if (!lexRes.ok) expect(lexRes.detail, `lex detail ${c.name}`).toBe(c.expectedError!);
-        }
+      const { lexGraphQL } = await import('../src/roadmap-gh/gh.ts');
+      const lexRes = lexGraphQL?.(doc);
+      if (!lexOk) {
+        expect(lexRes).toEqual(readRes);
+        return;
       }
-    }
-    expect(lexGraphQL).not.toBeNull();
+      expect(lexRes?.ok).toBe(true);
+      if (lexRes?.ok && name === 'numbers with exponents') {
+        expect(lexRes.tokens.filter((token) => token.kind === 'number')).toEqual([
+          { kind: 'number', value: '-12.34e+5' },
+          { kind: 'number', value: '1E-2' },
+        ]);
+      }
+    });
+  }
+
+  test('T2.3 the mutation allowlist accepts a valid string argument', () => {
+    const mutation = 'mutation UpdateTitle { updateIssue(input: {id: "I_Fixture", title: "New title"}) { issue { id } } }';
+    expect(assertAllowlistedMutationDocument(mutation)).toEqual({ ok: true, mutationNames: ['updateIssue'] });
+  });
+
+  test('T2.3 the read-only document must start with a query token', () => {
+    expect(assertReadOnlyGraphQL('1e2 query { viewer { login } }')).toEqual({
+      ok: false,
+      detail: 'GraphQL document must start with a read-only `query` operation.',
+    });
   });
 
   test('T2.4 error alias: formatRedactedGraphQLError supports pathAlias mutation-root and sendMutationDocument uses it', () => {
@@ -7810,7 +7866,7 @@ describe('Track 119A: harden roadmap-gh contracts, auth-env threading and state-
       stderr: '',
     });
     const nestedRes = sendMutationDocument(built.document, fake.ghRunner);
-    expect(nestedRes.evidence.diagnostic).toContain('alias=m0');
+    expect(nestedRes.evidence.diagnostic).toContain('path=m0.issue alias=m0');
     expect(nestedRes.evidence.diagnostic).not.toContain('alias=issue');
 
     // sendMutationDocument with FIXTURE_ALIAS_ERROR
@@ -7827,8 +7883,42 @@ describe('Track 119A: harden roadmap-gh contracts, auth-env threading and state-
     const aliasRes = sendMutationDocument(built.document, fake.ghRunner);
     expect(aliasRes.outcomes['c1']?.status).toBe('failed');
     if (aliasRes.outcomes['c1']?.status === 'failed') {
-      expect(aliasRes.outcomes['c1'].diagnostic).toContain('alias=m0');
+      expect(aliasRes.outcomes['c1'].diagnostic).toContain('path=m0 alias=m0');
     }
+  });
+
+  test('T2.4 a malformed response path does not promote a nested field to the alias', () => {
+    const diagnostic = formatRedactedGraphQLError({
+      operationName: 'RoadmapGhBatch',
+      exitCode: 1,
+      pathAlias: 'mutation-root',
+      envelope: { errors: [{ path: [null, 'issue'] }] },
+    });
+    expect(diagnostic).toContain('path=issue');
+    expect(diagnostic).not.toContain('alias=');
+  });
+
+  test('T2.4 an unscoped mutation error names its path without assigning an alias', () => {
+    const built = buildMutationDocument([
+      { key: 'c1', kind: 'update', input: { id: 'I_Fixture', title: 'New title' } },
+    ]);
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    const fake = createFakeGitHub();
+    fake.scriptNextMutationResponse({
+      mode: 'raw',
+      ok: false,
+      exitCode: 1,
+      httpStatus: 200,
+      httpStatusText: 'OK',
+      headers: {},
+      body: JSON.stringify({ data: { m0: null }, errors: [{ path: ['updateIssue', 'issue'] }] }),
+      stderr: '',
+    });
+    const unscoped = sendMutationDocument(built.document, fake.ghRunner);
+    expect(unscoped.outcomes['c1']).toMatchObject({ status: 'uncertain', reason: 'unscoped_graphql_error' });
+    expect(unscoped.evidence.diagnostic).toContain('path=updateIssue.issue');
+    expect(unscoped.evidence.diagnostic).not.toContain('alias=');
   });
 
   test('T3.1 cli.ts: positive-int32 flag parsing and pull staging failure diagnostics stay byte-identical', () => {
@@ -7891,6 +7981,18 @@ describe('Track 119A: harden roadmap-gh contracts, auth-env threading and state-
     expect(writeFail.stderr).toBe(
       `ERROR unsafe_staging_dir: Staging directory "${realpathSync(writeStaging)}" is group- or world-writable; pass a private (0700) directory.\nFIX: Pass --staging-dir <path> under directories that only you or root can modify (for example a path in your home directory).\n`,
     );
+
+    const staging = realpathSync(freshDir('t119a-cli-non-file-target'));
+    mkdirSync(join(staging, 'snapshot.json'));
+    const invalidTarget = runCli(['pull', '--staging-dir', staging, repo], {
+      ghRunner: fake.ghRunner,
+      gitRunner: fake.gitRunner,
+    });
+    expect(invalidTarget.exitCode).toBe(2);
+    expect(invalidTarget.stderr).toBe(
+      `ERROR staging_write_failed: Failed to write staging files in ${staging}: Refusing non-regular or symlinked staging target "${join(staging, 'snapshot.json')}".\nFIX: Ensure the staging directory is writable and outside the repository work tree.\n`,
+    );
+    expect(existsSync(join(staging, 'ROADMAP.md'))).toBe(false);
   });
 
   test('T3.2 model.ts: loadFilesPlan emits POSIX repo-relative input paths for root and docs/ roadmaps', () => {
@@ -7915,9 +8017,8 @@ describe('Track 119A: harden roadmap-gh contracts, auth-env threading and state-
 
   test('T3.3 model.ts staging checks: exact error messages and chmod/sticky behavior are preserved', () => {
     const base = freshDir('t119a-staging-checks');
-    const snap: RemotePlanSnapshot = {
+    const payload: Omit<RemotePlanSnapshot, 'fingerprint'> = {
       schema: SNAPSHOT_SCHEMA,
-      fetchedAt: '2026-01-15T12:00:00Z',
       repo: 'example-org/example-repo',
       project: null,
       groupOptions: [],
@@ -7926,6 +8027,7 @@ describe('Track 119A: harden roadmap-gh contracts, auth-env threading and state-
       excluded: { unmapped: [], untrustedAuthor: [], missingFromGitHub: [] },
       markerMismatches: [],
     };
+    const snap: RemotePlanSnapshot = { ...payload, fingerprint: computeSnapshotFingerprint(payload) };
 
     // 1. Symlinked leaf (not a regular directory)
     const realLeaf = join(base, 'real-leaf');
@@ -7962,15 +8064,19 @@ describe('Track 119A: harden roadmap-gh contracts, auth-env threading and state-
     mkdirSync(stickyAncestor);
     chmodSync(stickyAncestor, 0o1777);
     const createdLeaf = join(stickyAncestor, 'nested', 'staging');
-    const prevUmask = process.umask(0o000);
-    try {
-      const res = writeStagingFiles(createdLeaf, snap);
-      expect(existsSync(res.snapshotPath)).toBe(true);
-      expect(existsSync(res.roadmapPath)).toBe(true);
-      expect(lstatSync(createdLeaf).mode & 0o777).toBe(0o700);
-    } finally {
-      process.umask(prevUmask);
-    }
+    let perturbedMode = false;
+    const res = writeStagingFiles(createdLeaf, snap, {
+      verifyContainment: () => {
+        if (existsSync(createdLeaf)) {
+          chmodSync(createdLeaf, 0o770);
+          perturbedMode = true;
+        }
+      },
+    });
+    expect(perturbedMode).toBe(true);
+    expect(JSON.parse(readFileSync(res.snapshotPath, 'utf8'))).toEqual(snap);
+    expect(existsSync(res.roadmapPath)).toBe(true);
+    expect(lstatSync(createdLeaf).mode & 0o777).toBe(0o700);
   });
 
   test('T3.4 model.ts canon: canonicalJson preserves code-unit key order (including integer-like keys) and nullifies undefined array elements', () => {

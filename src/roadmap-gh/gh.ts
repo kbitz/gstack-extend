@@ -259,7 +259,13 @@ export type RedactedGraphQLErrorInput = {
   exitCode: number | null;
   stderr?: string;
   envelope?: {
-    errors?: Array<{ type?: unknown; message?: unknown; path?: unknown }>;
+    errors?: Array<{
+      type?: unknown;
+      message?: unknown;
+      path?: unknown;
+      /** A validated mutation alias, or null when the error is unscoped. */
+      alias?: string | null;
+    }>;
     requestId?: unknown;
     extensions?: { requestId?: unknown } | null;
   };
@@ -306,8 +312,10 @@ export function formatRedactedGraphQLError(input: RedactedGraphQLErrorInput): st
         );
         if (cleanPath.length > 0) {
           fields.push(`path=${boundedDiagnostic(cleanPath.join('.'), MAX_GRAPHQL_ERR_MSG_CHARS)}`);
-          const aliasIndex = input.pathAlias === 'mutation-root' ? 0 : 1;
-          const aliasSeg = cleanPath[aliasIndex];
+          let aliasSeg: unknown = cleanPath[1];
+          if (input.pathAlias === 'mutation-root') {
+            aliasSeg = err.alias === undefined ? err.path[0] : err.alias;
+          }
           if (typeof aliasSeg === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(aliasSeg)) {
             fields.push(`alias=${boundedDiagnostic(aliasSeg, MAX_GRAPHQL_ERR_MSG_CHARS)}`);
           }
@@ -1052,6 +1060,13 @@ export function lexGraphQL(
 export function assertReadOnlyGraphQL(query: string): { ok: true } | { ok: false; detail: string } {
   const lexed = lexGraphQL(query);
   if (!lexed.ok) return lexed;
+  const firstToken = lexed.tokens[0];
+  if (firstToken?.kind !== 'name' || firstToken.value !== 'query') {
+    return {
+      ok: false,
+      detail: 'GraphQL document must start with a read-only `query` operation.',
+    };
+  }
 
   const topLevelTokens: string[] = [];
   let depth = 0;
@@ -1068,13 +1083,6 @@ export function assertReadOnlyGraphQL(query: string): { ok: true } | { ok: false
     if (tok.kind === 'name' && depth === 0) {
       topLevelTokens.push(tok.value);
     }
-  }
-
-  if (topLevelTokens.length === 0 || topLevelTokens[0] !== 'query') {
-    return {
-      ok: false,
-      detail: 'GraphQL document must start with a read-only `query` operation.',
-    };
   }
 
   for (const tok of topLevelTokens) {

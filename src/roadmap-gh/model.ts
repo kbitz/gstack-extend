@@ -14,6 +14,7 @@ import {
   renameSync,
   rmSync,
   writeFileSync,
+  type Stats,
 } from 'node:fs';
 import { dirname, isAbsolute, join, parse } from 'node:path';
 import { Lexer } from 'marked';
@@ -1334,7 +1335,7 @@ type StagingWritePolicy =
   | { kind: 'skip' };
 
 function assertSafeStagingDirStat(
-  st: ReturnType<typeof lstatSync>,
+  st: Stats,
   targetPath: string,
   currentUid: number | null,
   opts: {

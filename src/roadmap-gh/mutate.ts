@@ -876,6 +876,7 @@ function formatWriteBatchDiagnostic(params: {
           type: e.type ?? undefined,
           path: e.path.length > 0 ? e.path : undefined,
           message: e.message,
+          alias: e.alias,
         })),
       },
     });
