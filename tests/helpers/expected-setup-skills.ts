@@ -13,3 +13,5 @@ export const EXPECTED_SETUP_SKILLS = [
   'docs-ship',
   'plan-track',
 ] as const;
+
+export type ExpectedSetupSkill = (typeof EXPECTED_SETUP_SKILLS)[number];
