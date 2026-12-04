@@ -1076,11 +1076,13 @@ supplied`, an older H-E parser holds a returned policy that carries it as
 `policy-malformed`, and a caller omits it when the check fails and keeps its other
 keys. It is independent of every other value except `specialists=fold`, under
 which it keeps only `red-team`, and is never set by the light review default. It names only the six delegable parts, each once; a value naming any
-other part is an unknown value and voids the line. A caller also sends one
-`Review delegates: <absolute path>` line beside the policy; it is not part of the
-relayed H-E prompt, so a caller supplies it again beside a relayed prompt (the same
-rule as the provenance instruction), and without it every part runs on the host
-model. The value waives no gate and never authorizes a continuation. While the
+other part is an unknown value and voids the line. When at least one part is
+kept, a caller sends one `Review delegates: <absolute path>` line beside the
+policy; it is not part of the relayed H-E prompt, so a caller supplies it again
+beside a relayed prompt (the same rule as the provenance instruction), and
+without it every part runs on the host model. When the fold drops every named
+part, the producer skips delegation and leaves the configuration line unread.
+The value waives no gate and never authorizes a continuation. While the
 anchors it relies on drift, every part runs on the host model and the receipt says
 so. The attacker values in `delegate=` (`adversarial`, `red-team`) and
 `red-team=ensure` follow the same rollout order and rule: an installation without

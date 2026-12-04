@@ -86,9 +86,10 @@ model needs a caller that configures that provider.
 - Key sets are closed. `providers` maps a label (`[a-z][a-z0-9-]{0,31}`) to its
   `argv` (1-64 non-empty strings; `argv[0]` is an absolute path, never a `PATH`
   lookup), `timeout_s` (an integer from 1 to 1800) and `model` (a name the
-  workflow-metrics identifier grammar accepts). `parts` maps each delegable part
-  to a label; every part the policy names needs a mapping, and a mapping to an
-  unknown label is malformed.
+  workflow-metrics identifier grammar accepts). `parts` maps delegable parts to
+  provider labels. Each part kept after policy validation and the
+  `specialists=fold` rule needs a mapping. A mapping to an unknown label is
+  malformed.
 - The prompt goes on the command's standard input only. There is no placeholder
   substitution and no shell.
 - In default diff mode, the command must run with no tools, no agents and no
