@@ -14,8 +14,9 @@ import {
   renameSync,
   rmSync,
   writeFileSync,
+  type Stats,
 } from 'node:fs';
-import { dirname, isAbsolute, join, parse, relative, sep } from 'node:path';
+import { dirname, isAbsolute, join, parse } from 'node:path';
 import { Lexer } from 'marked';
 import type { Token, Tokens } from 'marked';
 import { findDoc } from '../audit/lib/planning-docs.ts';
@@ -26,7 +27,7 @@ import {
   parseRoadmap,
   type ParsedRoadmap,
 } from '../audit/parsers/roadmap.ts';
-import { collectMarkdownHtmlTokens, computeGitBlobId, isValidRepoSlug, MAX_GRAPHQL_INT32, type PlanBackend, type SyncIdMap } from './config.ts';
+import { collectMarkdownHtmlTokens, computeGitBlobId, isValidRepoSlug, MAX_GRAPHQL_INT32, repoRelativePath, type PlanBackend, type SyncIdMap } from './config.ts';
 import type { PlanSource, ProjectSingleSelectOption, RemoteIssue, RemotePlanState } from './gh.ts';
 
 export type { PlanSource };
@@ -164,7 +165,11 @@ function compareText(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-/** Serialize a JSON-compatible value with recursively sorted object keys and preserved array order. */
+/**
+ * Serialize a JSON-compatible value with recursively sorted object keys and preserved array order.
+ * Kept local instead of importing `src/merge-gate/canon.ts`: `canon.ts` rebuilds objects (ordering integer-like keys numerically),
+ * while `planId`/operation hashes require code-unit order, and importing it would couple `src/merge-gate/**` into `tests/roadmap-gh.test.ts`.
+ */
 export function canonicalJson(value: unknown): string {
   if (value === null || typeof value !== 'object') {
     return JSON.stringify(value);
@@ -579,28 +584,21 @@ export function loadFilesPlan(repoRoot: string): LoadFilesPlanResult {
 
   let parsed: ReturnType<typeof parseRoadmap>;
   const inputs: PlanInputBlob[] = [];
-  const toInputPath = (absPath: string): string => {
-    const rel = relative(repoRoot, absPath);
-    if (rel !== '' && !rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel)) {
-      return rel.split(sep).join('/');
-    }
-    return absPath;
-  };
   try {
     const roadmapBuf = readFileSync(roadmapPath);
-    inputs.push({ path: toInputPath(roadmapPath), blobId: computeGitBlobId(roadmapBuf) });
+    inputs.push({ path: repoRelativePath(repoRoot, roadmapPath) ?? roadmapPath, blobId: computeGitBlobId(roadmapBuf) });
     parsed = parseRoadmap(roadmapBuf.toString('utf8'));
     const shippedPath = findDoc(repoRoot, 'roadmap-shipped.md');
     if (shippedPath !== null) {
       const shippedBuf = readFileSync(shippedPath);
-      inputs.push({ path: toInputPath(shippedPath), blobId: computeGitBlobId(shippedBuf) });
+      inputs.push({ path: repoRelativePath(repoRoot, shippedPath) ?? shippedPath, blobId: computeGitBlobId(shippedBuf) });
       const shippedParsed = parseRoadmap(shippedBuf.toString('utf8'), { fromShippedArchive: true });
       parsed = mergeShippedArchive(parsed, shippedParsed);
     }
     const futurePath = findDoc(repoRoot, 'roadmap-future.md');
     if (futurePath !== null) {
       const futureBuf = readFileSync(futurePath);
-      inputs.push({ path: toInputPath(futurePath), blobId: computeGitBlobId(futureBuf) });
+      inputs.push({ path: repoRelativePath(repoRoot, futurePath) ?? futurePath, blobId: computeGitBlobId(futureBuf) });
       const futureParsed = parseRoadmap(futureBuf.toString('utf8'));
       parsed = mergeFutureArchive(parsed, futureParsed);
     }
@@ -1331,24 +1329,54 @@ export function assertNoReplaceableAncestor(stagingDir: string): string {
   return leafSeg === null ? cur : join(cur, leafSeg);
 }
 
+type StagingWritePolicy =
+  | { kind: 'refuse'; subject: 'Staging directory' | 'Staging path component' }
+  | { kind: 'refuse-unless-sticky'; stagingDir: string }
+  | { kind: 'skip' };
+
+function assertSafeStagingDirStat(
+  st: Stats,
+  targetPath: string,
+  currentUid: number | null,
+  opts: {
+    typeSubject: 'Staging path' | 'Staging path component';
+    ownerSubject: 'Staging directory' | 'Staging path component';
+    writePolicy: StagingWritePolicy;
+  },
+): void {
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new UnsafeStagingDirError(`${opts.typeSubject} "${targetPath}" is not a regular directory.`);
+  }
+  if (currentUid !== null && st.uid !== currentUid && st.uid !== 0) {
+    throw new UnsafeStagingDirError(
+      `${opts.ownerSubject} "${targetPath}" is owned by another user (uid ${st.uid}).`,
+    );
+  }
+  if (opts.writePolicy.kind === 'refuse') {
+    if ((st.mode & 0o022) !== 0) {
+      throw new UnsafeStagingDirError(
+        `${opts.writePolicy.subject} "${targetPath}" is group- or world-writable; pass a private (0700) directory.`,
+      );
+    }
+  } else if (opts.writePolicy.kind === 'refuse-unless-sticky') {
+    if ((st.mode & 0o022) !== 0 && (st.mode & 0o1000) === 0) {
+      throw new UnsafeStagingDirError(
+        `Staging directory "${opts.writePolicy.stagingDir}" has group- or world-writable ancestor "${targetPath}" without sticky bit.`,
+      );
+    }
+  }
+}
+
 export function assertSafeStagingPath(stagingDir: string): string {
   const physicalTarget = assertNoReplaceableAncestor(stagingDir);
   const currentUid = typeof process.getuid === 'function' ? process.getuid() : null;
   try {
     const st = lstatSync(physicalTarget);
-    if (st.isSymbolicLink() || !st.isDirectory()) {
-      throw new UnsafeStagingDirError(`Staging path "${physicalTarget}" is not a regular directory.`);
-    }
-    if (currentUid !== null && st.uid !== currentUid && st.uid !== 0) {
-      throw new UnsafeStagingDirError(
-        `Staging directory "${physicalTarget}" is owned by another user (uid ${st.uid}).`,
-      );
-    }
-    if ((st.mode & 0o022) !== 0) {
-      throw new UnsafeStagingDirError(
-        `Staging directory "${physicalTarget}" is group- or world-writable; pass a private (0700) directory.`,
-      );
-    }
+    assertSafeStagingDirStat(st, physicalTarget, currentUid, {
+      typeSubject: 'Staging path',
+      ownerSubject: 'Staging directory',
+      writePolicy: { kind: 'refuse', subject: 'Staging directory' },
+    });
     return realpathSync(physicalTarget);
   } catch (error) {
     if (error instanceof UnsafeStagingDirError) throw error;
@@ -1365,25 +1393,14 @@ function mkdirStagingPathSafely(stagingDir: string, currentUid: number | null): 
   while (true) {
     try {
       const existingStat = lstatSync(cursor);
-      if (existingStat.isSymbolicLink() || !existingStat.isDirectory()) {
-        throw new UnsafeStagingDirError(`Staging path component "${cursor}" is not a regular directory.`);
-      }
-      if (currentUid !== null && existingStat.uid !== currentUid && existingStat.uid !== 0) {
-        throw new UnsafeStagingDirError(
-          `Staging path component "${cursor}" is owned by another user (uid ${existingStat.uid}).`,
-        );
-      }
-      if (cursor === stagingDir) {
-        if ((existingStat.mode & 0o022) !== 0) {
-          throw new UnsafeStagingDirError(
-            `Staging directory "${cursor}" is group- or world-writable; pass a private (0700) directory.`,
-          );
-        }
-      } else if ((existingStat.mode & 0o022) !== 0 && (existingStat.mode & 0o1000) === 0) {
-        throw new UnsafeStagingDirError(
-          `Staging directory "${stagingDir}" has group- or world-writable ancestor "${cursor}" without sticky bit.`,
-        );
-      }
+      assertSafeStagingDirStat(existingStat, cursor, currentUid, {
+        typeSubject: 'Staging path component',
+        ownerSubject: 'Staging path component',
+        writePolicy:
+          cursor === stagingDir
+            ? { kind: 'refuse', subject: 'Staging directory' }
+            : { kind: 'refuse-unless-sticky', stagingDir },
+      });
       break;
     } catch (error) {
       if (error instanceof UnsafeStagingDirError) throw error;
@@ -1402,14 +1419,11 @@ function mkdirStagingPathSafely(stagingDir: string, currentUid: number | null): 
     try {
       mkdirSync(seg, { mode: 0o700 });
       const createdStat = lstatSync(seg);
-      if (createdStat.isSymbolicLink() || !createdStat.isDirectory()) {
-        throw new UnsafeStagingDirError(`Staging path component "${seg}" is not a regular directory.`);
-      }
-      if (currentUid !== null && createdStat.uid !== currentUid && createdStat.uid !== 0) {
-        throw new UnsafeStagingDirError(
-          `Staging path component "${seg}" is owned by another user (uid ${createdStat.uid}).`,
-        );
-      }
+      assertSafeStagingDirStat(createdStat, seg, currentUid, {
+        typeSubject: 'Staging path component',
+        ownerSubject: 'Staging path component',
+        writePolicy: { kind: 'skip' },
+      });
       if ((createdStat.mode & 0o777) !== 0o700) {
         chmodSync(seg, 0o700);
       }
@@ -1422,19 +1436,11 @@ function mkdirStagingPathSafely(stagingDir: string, currentUid: number | null): 
         throw error;
       }
       const st = lstatSync(seg);
-      if (st.isSymbolicLink() || !st.isDirectory()) {
-        throw new UnsafeStagingDirError(`Staging path component "${seg}" is not a regular directory.`);
-      }
-      if (currentUid !== null && st.uid !== currentUid && st.uid !== 0) {
-        throw new UnsafeStagingDirError(
-          `Staging path component "${seg}" is owned by another user (uid ${st.uid}).`,
-        );
-      }
-      if ((st.mode & 0o022) !== 0) {
-        throw new UnsafeStagingDirError(
-          `Staging path component "${seg}" is group- or world-writable; pass a private (0700) directory.`,
-        );
-      }
+      assertSafeStagingDirStat(st, seg, currentUid, {
+        typeSubject: 'Staging path component',
+        ownerSubject: 'Staging path component',
+        writePolicy: { kind: 'refuse', subject: 'Staging path component' },
+      });
     }
   }
   return createdLeaf;
@@ -1496,22 +1502,13 @@ export function writeStagingFiles(
   }
   assertNoReplaceableAncestor(stagingDir);
   const stagingLstat = lstatSync(stagingDir);
-  if (stagingLstat.isSymbolicLink() || !stagingLstat.isDirectory()) {
-    throw new UnsafeStagingDirError(`Staging path "${stagingDir}" is not a regular directory.`);
-  }
-  if (currentUid !== null && stagingLstat.uid !== currentUid && stagingLstat.uid !== 0) {
-    throw new UnsafeStagingDirError(
-      `Staging directory "${stagingDir}" is owned by another user (uid ${stagingLstat.uid}).`,
-    );
-  }
-  if (createdLeaf) {
-    if ((stagingLstat.mode & 0o777) !== 0o700) {
-      chmodSync(stagingDir, 0o700);
-    }
-  } else if ((stagingLstat.mode & 0o022) !== 0) {
-    throw new UnsafeStagingDirError(
-      `Staging directory "${stagingDir}" is group- or world-writable; pass a private (0700) directory.`,
-    );
+  assertSafeStagingDirStat(stagingLstat, stagingDir, currentUid, {
+    typeSubject: 'Staging path',
+    ownerSubject: 'Staging directory',
+    writePolicy: createdLeaf ? { kind: 'skip' } : { kind: 'refuse', subject: 'Staging directory' },
+  });
+  if (createdLeaf && (stagingLstat.mode & 0o777) !== 0o700) {
+    chmodSync(stagingDir, 0o700);
   }
 
   const snapshotPath = join(stagingDir, 'snapshot.json');
@@ -1610,7 +1607,7 @@ export type PlanBlockerContext = {
   mapPath: string;
   viewer: string | null;
   trustedLogins: string[];
-  trustedLoginsSource: '--trusted-login' | 'id-map' | 'viewer-default';
+  trustedLoginsSource: ResolvedTrustedLogins['source'];
 };
 
 export type PlanBlocker = {

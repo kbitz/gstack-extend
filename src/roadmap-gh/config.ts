@@ -754,8 +754,15 @@ export function readIdMap(
   mapPath?: string,
   options?: { cwd?: string },
 ): ReadIdMapResult {
-  return readIdMapForUse(repoRoot, mapPath, options);
+  const res = readIdMapForUse(repoRoot, mapPath, options);
+  if (!res.ok) return res;
+  const { ignoredKeys: _ignoredKeys, ...publicRes } = res;
+  return publicRes;
 }
+
+type ReadIdMapForUseResult =
+  | (Extract<ReadIdMapResult, { ok: true }> & { ignoredKeys: string[] })
+  | Extract<ReadIdMapResult, { ok: false }>;
 
 function readMapFileForWrite(path: string): { bytes: Buffer; mode: number } | null {
   // Check the opened file too, since the path can change after lstat.
@@ -773,12 +780,12 @@ function readIdMapForUse(
   mapPath?: string,
   options?: { cwd?: string },
   usage: 'read' | 'write' = 'read',
-): ReadIdMapResult {
+): ReadIdMapForUseResult {
   const isExplicit = mapPath !== undefined;
   const resolvedPath = isExplicit
     ? resolve(options?.cwd ?? repoRoot, mapPath)
     : join(repoRoot, DEFAULT_ID_MAP_REL);
-  const failMap = (detail: string, fix: string, path = resolvedPath): ReadIdMapResult => ({
+  const failMap = (detail: string, fix: string, path = resolvedPath): ReadIdMapForUseResult => ({
     ok: false, code: 'invalid_map', path, detail, fix,
   });
 
@@ -789,7 +796,7 @@ function readIdMapForUse(
   } catch (error) {
     const errCode = (error as NodeJS.ErrnoException | null)?.code;
     if (errCode === 'ENOENT' && !isExplicit) {
-      return { ok: true, exists: false, path: resolvedPath, map: { schema: ID_MAP_SCHEMA, items: {} }, blobId: null, bytes: null };
+      return { ok: true, exists: false, path: resolvedPath, map: { schema: ID_MAP_SCHEMA, items: {} }, blobId: null, bytes: null, ignoredKeys: [] };
     } else if (errCode === 'ENOENT') {
       return failMap(`Explicit ID map path "${resolvedPath}" does not exist.`, `Pass an existing JSON file with --map <path>, or omit --map to use the default ${DEFAULT_ID_MAP_REL}.`);
     } else {
@@ -837,7 +844,7 @@ function readIdMapForUse(
   const validated = parseIdMapValue(parsed, resolvedPath);
   if (!validated.ok) return validated;
 
-  return { ok: true, exists: true, path: resolvedPath, map: validated.map, blobId: computeGitBlobId(bytes), bytes };
+  return { ok: true, exists: true, path: resolvedPath, map: validated.map, blobId: computeGitBlobId(bytes), bytes, ignoredKeys: validated.ignoredKeys };
 }
 
 function copyIdMapItem(entry: IdMapItem): IdMapItem {
@@ -908,34 +915,25 @@ export function prepareIdMapWrite(
     fix,
   });
 
-  if (read.exists && read.bytes !== null) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(read.bytes.toString('utf8'));
-    } catch (error) {
-      return failMap(
-        `Malformed JSON in ${read.path}: ${errMsg(error)}`,
-        `Fix JSON syntax in ${read.path} so it matches schema "${ID_MAP_SCHEMA}".`,
-      );
-    }
-    const validated = parseIdMapValue(parsed, read.path);
-    if (!validated.ok) return validated;
-    if (validated.ignoredKeys.length > 0) {
-      return failMap(
-        `${read.path}: unknown key(s) that the writer would drop: ${validated.ignoredKeys.join(', ')}`,
-        `Remove the keys the writer would drop (${validated.ignoredKeys.join(', ')}) from ${read.path}.`,
-      );
-    }
+  if (read.exists && read.ignoredKeys.length > 0) {
+    return failMap(
+      `${read.path}: unknown key(s) that the writer would drop: ${read.ignoredKeys.join(', ')}`,
+      `Remove the keys the writer would drop (${read.ignoredKeys.join(', ')}) from ${read.path}.`,
+    );
   }
 
   let canonicalRepoRoot: string;
-  try {
-    canonicalRepoRoot = canonicalizePath(readRoot, 'existing');
-  } catch (error) {
-    return failMap(
-      `Unable to resolve repository root "${repoRoot}": ${errMsg(error)}`,
-      'Verify repository path symlinks and permissions.',
-    );
+  if (!explicit) {
+    canonicalRepoRoot = readRoot;
+  } else {
+    try {
+      canonicalRepoRoot = canonicalizePath(repoRoot, 'existing');
+    } catch (error) {
+      return failMap(
+        `Unable to resolve repository root "${repoRoot}": ${errMsg(error)}`,
+        'Verify repository path symlinks and permissions.',
+      );
+    }
   }
 
   let parentRealPath: string;
@@ -970,13 +968,6 @@ export function prepareIdMapWrite(
     }
   } else {
     try {
-      const st = lstatSync(read.path);
-      if (st.isSymbolicLink() || !st.isFile()) {
-        return failMap(
-          `Refusing symlinked or non-regular explicit ID map at "${read.path}".`,
-          'Pass a regular file path to --map <path> rather than a symlink, because atomic rename would replace the link.',
-        );
-      }
       parentRealPath = realpathSync(dirname(read.path));
     } catch (error) {
       return failMap(
@@ -1031,6 +1022,9 @@ function removeMapTempFile(path: string): void {
  * exclusive first create (`linkSync` + `unlinkSync`), and trust pinning.
  *
  * Refusals return `{ ok: false, code: 'map_changed' | 'invalid_update', path, detail, fix }`.
+ * When `session.exists` is true, mismatched `update.repo` (case-insensitive) or
+ * `update.projectNumber` (exact numeric) against a recorded field returns `invalid_update`
+ * without touching disk.
  * Unexpected filesystem errors throw. Failed writes attempt cleanup in the
  * verified parent directory. Moving that directory during a write can leave
  * its temporary file at the new location.
@@ -1057,7 +1051,28 @@ export function writeIdMap(
     fix: `Re-read ${session.path} and retry the operation after reconciling concurrent changes.`,
   });
 
-  // 1. Build the next map from a copy of session.map.
+  // 1. Verify recorded repo/projectNumber and build the next map from a copy of session.map.
+  if (session.exists) {
+    if (
+      session.map.repo !== undefined &&
+      session.map.repo.toLowerCase() !== update.repo.toLowerCase()
+    ) {
+      return failUpdate(
+        `Update repo "${update.repo}" conflicts with recorded ID map repo "${session.map.repo}" in ${session.path}.`,
+        'Use the recorded repository or pass a repo-specific --map <path>.',
+      );
+    }
+    if (
+      session.map.projectNumber !== undefined &&
+      session.map.projectNumber !== update.projectNumber
+    ) {
+      return failUpdate(
+        `Update projectNumber ${update.projectNumber} conflicts with recorded ID map projectNumber ${session.map.projectNumber} in ${session.path}.`,
+        'Use the recorded project number or pass a repo-specific --map <path>.',
+      );
+    }
+  }
+
   const nextMap: SyncIdMap = {
     schema: ID_MAP_SCHEMA,
     items: { ...session.map.items, ...update.items },
@@ -1525,10 +1540,10 @@ function computeDefaultStagingRawPath(
     return { ok: false, detail: `Invalid staging slug "${slug}"`, fix: 'Pass a non-empty slug that is not "." or "..", or pass an explicit --staging-dir outside the repository.' };
   }
 
-  const rawStateRoot = env.GSTACK_STATE_ROOT?.trim() || env.GSTACK_HOME?.trim() || join(home, '.gstack');
+  const stateRootRes = resolveApplyStateRoot(env);
   let defaultPath = join(home, 'scratch', 'gstack-roadmap-gh', slug, 'staging');
-  if (isAbsolute(rawStateRoot)) {
-    const projectDir = join(rawStateRoot, 'projects', slug);
+  if (stateRootRes.ok) {
+    const projectDir = join(stateRootRes.root, 'projects', slug);
     try { if (existsSync(projectDir) && statSync(projectDir).isDirectory()) defaultPath = join(projectDir, 'roadmap-gh', 'staging'); } catch { /* fallback */ }
   }
   return { ok: true, rawPath: defaultPath };
@@ -1559,7 +1574,7 @@ export function resolveDefaultStagingRawPath(
  *
  * Default:
  *   1. `<state-root>/projects/<slug>/roadmap-gh/staging` when `<state-root>/projects/<slug>/` exists
- *      (where `<state-root>` is absolute `GSTACK_STATE_ROOT`, else `GSTACK_HOME`, else `$HOME/.gstack`)
+ *      (where `<state-root>` is the first non-empty absolute `GSTACK_STATE_ROOT` or `GSTACK_HOME`, else `$HOME/.gstack`; relative values are skipped)
  *   2. `$HOME/scratch/gstack-roadmap-gh/<slug>/staging` otherwise.
  *
  * Any path resolving inside `repoRoot` (or its enclosing Git worktree root) is refused
