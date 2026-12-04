@@ -12,6 +12,7 @@
 import {
   boundedDiagnostic,
   formatRedactedGraphQLError,
+  lexGraphQL,
   type GhRunner,
   type GhRunResult,
 } from './gh.ts';
@@ -326,82 +327,6 @@ export type BuildMutationDocumentResult =
   | { ok: true; document: BuiltMutationDocument }
   | { ok: false; code: MutationBuildErrorCode; detail: string };
 
-type SimpleToken = { kind: 'name' | 'punct' | 'string'; value: string };
-
-function lexGraphQLForAllowlist(doc: string): { ok: true; tokens: SimpleToken[] } | { ok: false; detail: string } {
-  const tokens: SimpleToken[] = [];
-  let i = 0;
-  const n = doc.length;
-  while (i < n) {
-    const ch = doc[i]!;
-    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === ',' || ch === '\ufeff') {
-      i++;
-      continue;
-    }
-    if (ch === '#') {
-      while (i < n && doc[i] !== '\n' && doc[i] !== '\r') i++;
-      continue;
-    }
-    if (ch === '"' && doc.startsWith('"""', i)) {
-      i += 3;
-      let closed = false;
-      while (i < n) {
-        if (doc[i] === '\\' && doc.startsWith('\\"""', i)) {
-          i += 4;
-          continue;
-        }
-        if (doc.startsWith('"""', i)) {
-          i += 3;
-          closed = true;
-          break;
-        }
-        i++;
-      }
-      if (!closed) return { ok: false, detail: 'unterminated GraphQL block string' };
-      tokens.push({ kind: 'string', value: '"""' });
-      continue;
-    }
-    if (ch === '"') {
-      i++;
-      let closed = false;
-      while (i < n) {
-        if (doc[i] === '\\' && i + 1 < n) {
-          i += 2;
-          continue;
-        }
-        if (doc[i] === '"') {
-          i++;
-          closed = true;
-          break;
-        }
-        if (doc[i] === '\n' || doc[i] === '\r') {
-          return { ok: false, detail: 'unterminated GraphQL string literal' };
-        }
-        i++;
-      }
-      if (!closed) return { ok: false, detail: 'unterminated GraphQL string literal' };
-      tokens.push({ kind: 'string', value: '"' });
-      continue;
-    }
-    if (/[A-Za-z_]/.test(ch)) {
-      const start = i;
-      i++;
-      while (i < n && /[A-Za-z0-9_]/.test(doc[i]!)) i++;
-      tokens.push({ kind: 'name', value: doc.slice(start, i) });
-      continue;
-    }
-    if (/[0-9-]/.test(ch)) {
-      i++;
-      while (i < n && /[0-9.eE+-]/.test(doc[i]!)) i++;
-      tokens.push({ kind: 'string', value: '0' });
-      continue;
-    }
-    tokens.push({ kind: 'punct', value: ch });
-    i++;
-  }
-  return { ok: true, tokens };
-}
-
 /**
  * Verify a GraphQL document is a single `mutation` operation whose top-level
  * mutation fields are all present in `MUTATION_TABLE`.
@@ -409,7 +334,7 @@ function lexGraphQLForAllowlist(doc: string): { ok: true; tokens: SimpleToken[] 
 export function assertAllowlistedMutationDocument(
   query: string,
 ): { ok: true; mutationNames: string[] } | { ok: false; detail: string } {
-  const lexed = lexGraphQLForAllowlist(query);
+  const lexed = lexGraphQL(query);
   if (!lexed.ok) return lexed;
   const tokens = lexed.tokens;
   if (tokens.length === 0) return { ok: false, detail: 'empty GraphQL mutation document' };
@@ -944,6 +869,7 @@ function formatWriteBatchDiagnostic(params: {
       operationName: params.operationName,
       exitCode: params.exitCode,
       stderr: safeStderr,
+      pathAlias: 'mutation-root',
       envelope: {
         requestId: safeRequestId,
         errors: params.errors.map((e) => ({

@@ -264,6 +264,7 @@ export type RedactedGraphQLErrorInput = {
     extensions?: { requestId?: unknown } | null;
   };
   parseError?: boolean;
+  pathAlias?: 'read-nested' | 'mutation-root';
 };
 
 /**
@@ -305,8 +306,10 @@ export function formatRedactedGraphQLError(input: RedactedGraphQLErrorInput): st
         );
         if (cleanPath.length > 0) {
           fields.push(`path=${boundedDiagnostic(cleanPath.join('.'), MAX_GRAPHQL_ERR_MSG_CHARS)}`);
-          if (cleanPath.length >= 2 && typeof cleanPath[1] === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(cleanPath[1])) {
-            fields.push(`alias=${boundedDiagnostic(cleanPath[1], MAX_GRAPHQL_ERR_MSG_CHARS)}`);
+          const aliasIndex = input.pathAlias === 'mutation-root' ? 0 : 1;
+          const aliasSeg = cleanPath[aliasIndex];
+          if (typeof aliasSeg === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(aliasSeg)) {
+            fields.push(`alias=${boundedDiagnostic(aliasSeg, MAX_GRAPHQL_ERR_MSG_CHARS)}`);
           }
         }
       }
@@ -417,8 +420,11 @@ function looksLikeMissingBinary(res: GhRunResult): boolean {
 }
 
 /** Check `gh --version` availability. */
-export function checkGhVersion(runner: GhRunner = defaultGhRunner): GhVersionResult {
-  const res = runner(['--version']);
+export function checkGhVersion(
+  runner: GhRunner = defaultGhRunner,
+  options?: GhRunOptions,
+): GhVersionResult {
+  const res = runner(['--version'], options);
   if (!res.ok) {
     if (looksLikeMissingBinary(res)) {
       return {
@@ -842,8 +848,9 @@ function redactRemoteUrl(remoteUrl: string): string {
 export function detectRepoFromGit(
   repoRoot: string,
   gitRunner: GitRunner = defaultGitRunner,
+  env?: NodeJS.ProcessEnv,
 ): DetectRepoResult {
-  const res = gitRunner(['-C', repoRoot, 'remote', 'get-url', 'origin'], repoRoot);
+  const res = gitRunner(['-C', repoRoot, 'remote', 'get-url', 'origin'], repoRoot, env);
   if (!res.ok) {
     return {
       ok: false,
@@ -866,24 +873,83 @@ export function detectRepoFromGit(
   return { ok: true, repo: parsed, remoteUrl: safeRemoteUrl };
 }
 
+export type ResolveRepoTargetOptions = {
+  repoSlug?: string;
+  mapRepo?: string;
+  repoRoot: string;
+  gitRunner?: GitRunner;
+  env?: NodeJS.ProcessEnv;
+  invalidSlugFix?: string;
+};
+
+export type ResolveRepoTargetResult =
+  | { ok: true; repo: RepoRef; source: 'repo-flag' | 'id-map' | 'git-origin' }
+  | { ok: false; code: 'repo_mismatch' | 'invalid_repo' | 'repo_undetected'; detail: string; fix: string };
+
+/**
+ * Resolve the target GitHub `owner/repo` from `--repo`, ID map `repo`, or git `origin` remote,
+ * rejecting case-insensitive `--repo` vs ID-map conflicts.
+ */
+export function resolveRepoTarget(options: ResolveRepoTargetOptions): ResolveRepoTargetResult {
+  if (
+    options.repoSlug !== undefined &&
+    options.mapRepo !== undefined &&
+    options.repoSlug.toLowerCase() !== options.mapRepo.toLowerCase()
+  ) {
+    return {
+      ok: false,
+      code: 'repo_mismatch',
+      detail: `--repo "${options.repoSlug}" conflicts with ID map repo "${options.mapRepo}".`,
+      fix: 'Use matching --repo and ID map repo values, or pass a repo-specific --map <path>.',
+    };
+  }
+  const candidateSlug = options.repoSlug ?? options.mapRepo;
+  if (candidateSlug !== undefined) {
+    const parsed = parseRepoSlug(candidateSlug);
+    if (parsed === null) {
+      return {
+        ok: false,
+        code: 'invalid_repo',
+        detail: `Invalid repository slug "${candidateSlug}" (expected owner/repo).`,
+        fix: options.invalidSlugFix ?? 'Pass --repo owner/repo.',
+      };
+    }
+    return {
+      ok: true,
+      repo: parsed,
+      source: options.repoSlug !== undefined ? 'repo-flag' : 'id-map',
+    };
+  }
+  const detected = detectRepoFromGit(options.repoRoot, options.gitRunner ?? defaultGitRunner, options.env);
+  if (!detected.ok) {
+    return { ok: false, code: detected.code, detail: detected.detail, fix: detected.fix };
+  }
+  return { ok: true, repo: detected.repo, source: 'git-origin' };
+}
+
 const RESERVED_GRAPHQL_FIELDS = new Set(['query', 'operationName', 'variables', 'extensions']);
 const VALID_GRAPHQL_VAR_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
+export type GraphQLToken = {
+  kind: 'name' | 'punct' | 'string' | 'number';
+  value: string;
+};
+
 /**
- * Verify a GraphQL document is strictly read-only using a single-pass GraphQL lexer:
- * - handles `#` comments terminated by `\n` or `\r` (GraphQL LineTerminator)
- * - handles block strings (`"""..."""`) and single-line strings (`"..."`) outside comments
- * - requires the first top-level token to be `query`
- * - refuses any top-level `mutation` or `subscription` operation.
+ * Single-pass strict GraphQL lexer shared by the read-only and mutation-allowlist guards.
+ * Skips whitespace, commas, BOM, and `#` comments; handles block strings (`"""..."""`)
+ * with `\"""` escapes and single-line strings (`"..."`) rejecting unescaped line
+ * terminators or trailing/line-terminating backslashes.
  */
-export function assertReadOnlyGraphQL(query: string): { ok: true } | { ok: false; detail: string } {
-  const topLevelTokens: string[] = [];
-  let depth = 0;
+export function lexGraphQL(
+  doc: string,
+): { ok: true; tokens: GraphQLToken[] } | { ok: false; detail: string } {
+  const tokens: GraphQLToken[] = [];
   let i = 0;
-  const n = query.length;
+  const n = doc.length;
 
   while (i < n) {
-    const ch = query[i]!;
+    const ch = doc[i]!;
 
     // Whitespace & commas (ignored tokens in GraphQL)
     if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === ',' || ch === '\ufeff') {
@@ -894,20 +960,21 @@ export function assertReadOnlyGraphQL(query: string): { ok: true } | { ok: false
     // Comment: `#` through next `\n` or `\r`
     if (ch === '#') {
       i++;
-      while (i < n && query[i] !== '\n' && query[i] !== '\r') i++;
+      while (i < n && doc[i] !== '\n' && doc[i] !== '\r') i++;
       continue;
     }
 
     // Block string: """ ... """ (with \""" escape)
-    if (ch === '"' && query.startsWith('"""', i)) {
+    if (ch === '"' && doc.startsWith('"""', i)) {
+      const start = i;
       i += 3;
       let closed = false;
       while (i < n) {
-        if (query[i] === '\\' && query.startsWith('\\"""', i)) {
+        if (doc[i] === '\\' && doc.startsWith('\\"""', i)) {
           i += 4;
           continue;
         }
-        if (query.startsWith('"""', i)) {
+        if (doc.startsWith('"""', i)) {
           i += 3;
           closed = true;
           break;
@@ -917,16 +984,21 @@ export function assertReadOnlyGraphQL(query: string): { ok: true } | { ok: false
       if (!closed) {
         return { ok: false, detail: 'Unterminated GraphQL block string literal.' };
       }
+      tokens.push({ kind: 'string', value: doc.slice(start, i) });
       continue;
     }
 
     // Single-line string: "..."
     if (ch === '"') {
+      const start = i;
       i++;
       let closed = false;
       while (i < n) {
-        const c = query[i]!;
+        const c = doc[i]!;
         if (c === '\\') {
+          if (i + 1 >= n || doc[i + 1] === '\n' || doc[i + 1] === '\r') {
+            break;
+          }
           i += 2;
           continue;
         }
@@ -941,33 +1013,61 @@ export function assertReadOnlyGraphQL(query: string): { ok: true } | { ok: false
       if (!closed) {
         return { ok: false, detail: 'Unterminated GraphQL string literal.' };
       }
-      continue;
-    }
-
-    if (ch === '{') {
-      depth++;
-      i++;
-      continue;
-    }
-    if (ch === '}') {
-      if (depth > 0) depth--;
-      i++;
+      tokens.push({ kind: 'string', value: doc.slice(start, i) });
       continue;
     }
 
     // Name token
     if (/[A-Za-z_]/.test(ch)) {
-      let end = i + 1;
-      while (end < n && /[A-Za-z0-9_]/.test(query[end]!)) end++;
-      const tok = query.slice(i, end);
-      if (depth === 0) {
-        topLevelTokens.push(tok);
-      }
-      i = end;
+      const start = i;
+      i++;
+      while (i < n && /[A-Za-z0-9_]/.test(doc[i]!)) i++;
+      tokens.push({ kind: 'name', value: doc.slice(start, i) });
       continue;
     }
 
+    // Number token
+    if (/[0-9-]/.test(ch)) {
+      const start = i;
+      i++;
+      while (i < n && /[0-9.eE+-]/.test(doc[i]!)) i++;
+      tokens.push({ kind: 'number', value: doc.slice(start, i) });
+      continue;
+    }
+
+    tokens.push({ kind: 'punct', value: ch });
     i++;
+  }
+
+  return { ok: true, tokens };
+}
+
+/**
+ * Verify a GraphQL document is strictly read-only using the shared GraphQL lexer:
+ * - handles `#` comments terminated by `\n` or `\r` (GraphQL LineTerminator)
+ * - handles block strings (`"""..."""`) and single-line strings (`"..."`) outside comments
+ * - requires the first top-level token to be `query`
+ * - refuses any top-level `mutation` or `subscription` operation.
+ */
+export function assertReadOnlyGraphQL(query: string): { ok: true } | { ok: false; detail: string } {
+  const lexed = lexGraphQL(query);
+  if (!lexed.ok) return lexed;
+
+  const topLevelTokens: string[] = [];
+  let depth = 0;
+
+  for (const tok of lexed.tokens) {
+    if (tok.kind === 'punct' && tok.value === '{') {
+      depth++;
+      continue;
+    }
+    if (tok.kind === 'punct' && tok.value === '}') {
+      if (depth > 0) depth--;
+      continue;
+    }
+    if (tok.kind === 'name' && depth === 0) {
+      topLevelTokens.push(tok.value);
+    }
   }
 
   if (topLevelTokens.length === 0 || topLevelTokens[0] !== 'query') {

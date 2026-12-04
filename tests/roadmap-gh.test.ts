@@ -31,6 +31,7 @@ import {
   readPlanBackend,
   resolveApplyLockPaths,
   resolveApplyStateRoot,
+  resolveDefaultStagingRawPath,
   resolveRepoRoot,
   resolveStagingDir,
   serializeIdMap,
@@ -102,7 +103,7 @@ import {
   type BuiltMutationDocument,
   type MutationRequest,
 } from '../src/roadmap-gh/mutate.ts';
-import { buildPlanDiff } from '../src/roadmap-gh/plan-pipeline.ts';
+import { buildPlanDiff, fetchLiveSnapshot } from '../src/roadmap-gh/plan-pipeline.ts';
 import { createFakeGitHub, type FakeGitHubRequest, type FakeIssueState } from './fixtures/roadmap-gh/fake-github.ts';
 import { makeBaseTmp } from './helpers/fixture-repo.ts';
 import { runBin } from './helpers/run-bin.ts';
@@ -7196,5 +7197,785 @@ describe('Track 118A-1f (T2): mutation runner gateway, builder, transport, class
       expect(s).not.toContain(canaryCore);
       expect(s).not.toContain('Private');
     }
+  });
+});
+
+describe('Track 119A: harden roadmap-gh contracts, auth-env threading and state-root resolution', () => {
+  test('T1.1 state root: resolveStagingDir and resolveDefaultStagingRawPath skip relative GSTACK_STATE_ROOT and GSTACK_HOME', () => {
+    const tmpHome = freshDir('t119a-home');
+    const tmpGstackHome = freshDir('t119a-gstack-home');
+    const repo = freshDir('t119a-repo');
+    const slug = 'sample-slug';
+
+    // (a) Relative GSTACK_STATE_ROOT + absolute GSTACK_HOME with projects/<slug> present
+    const ghProjectDir = join(tmpGstackHome, 'projects', slug);
+    mkdirSync(ghProjectDir, { recursive: true });
+    const envA: NodeJS.ProcessEnv = {
+      HOME: tmpHome,
+      GSTACK_STATE_ROOT: 'relative/state-root',
+      GSTACK_HOME: tmpGstackHome,
+    };
+    const expectedA = join(realpathSync(ghProjectDir), 'roadmap-gh', 'staging');
+    const rawA = resolveDefaultStagingRawPath(repo, { slug, env: envA });
+    const resA = resolveStagingDir(repo, { slug, env: envA });
+    expect(rawA).toBe(join(ghProjectDir, 'roadmap-gh', 'staging'));
+    expect(resA.ok).toBe(true);
+    if (resA.ok) expect(resA.path).toBe(expectedA);
+
+    // (b) Relative GSTACK_HOME alone with $HOME/.gstack/projects/<slug> present
+    const homeProjectDir = join(tmpHome, '.gstack', 'projects', slug);
+    mkdirSync(homeProjectDir, { recursive: true });
+    const envB: NodeJS.ProcessEnv = {
+      HOME: tmpHome,
+      GSTACK_HOME: 'relative/gstack-home',
+    };
+    const expectedB = join(realpathSync(homeProjectDir), 'roadmap-gh', 'staging');
+    const rawB = resolveDefaultStagingRawPath(repo, { slug, env: envB });
+    const resB = resolveStagingDir(repo, { slug, env: envB });
+    expect(rawB).toBe(join(homeProjectDir, 'roadmap-gh', 'staging'));
+    expect(resB.ok).toBe(true);
+    if (resB.ok) expect(resB.path).toBe(expectedB);
+
+    // (c) Both relative with no project directory -> scratch fallback
+    const slugMissing = 'missing-slug';
+    const envC: NodeJS.ProcessEnv = {
+      HOME: tmpHome,
+      GSTACK_STATE_ROOT: 'rel/state',
+      GSTACK_HOME: 'rel/home',
+    };
+    const expectedScratchRaw = join(tmpHome, 'scratch', 'gstack-roadmap-gh', slugMissing, 'staging');
+    const expectedScratchReal = join(realpathSync(tmpHome), 'scratch', 'gstack-roadmap-gh', slugMissing, 'staging');
+    expect(resolveDefaultStagingRawPath(repo, { slug: slugMissing, env: envC })).toBe(expectedScratchRaw);
+    const resC = resolveStagingDir(repo, { slug: slugMissing, env: envC });
+    expect(resC.ok).toBe(true);
+    if (resC.ok) expect(resC.path).toBe(expectedScratchReal);
+  });
+
+  test('T1.4 trusted logins: runDoctor normalizes check 8, agrees with check 10, and fetchLiveSnapshot reports all three sources', () => {
+    const repo = freshDir('t119a-trusted-repo');
+    mkdirSync(join(repo, '.gstack'), { recursive: true });
+    writeFileSync(join(repo, 'CLAUDE.md'), '<!-- roadmap:plan_backend=mirror -->\n');
+    const baseMap: SyncIdMap = {
+      schema: ID_MAP_SCHEMA,
+      repo: 'example-org/example-repo',
+      projectNumber: 1,
+      trustedLogins: ['Zeta-Dev', 'Example-Maintainer', 'example-maintainer'],
+      items: {},
+    };
+    writeFileSync(join(repo, '.gstack', 'roadmap-gh-map.json'), JSON.stringify(baseMap, null, 2));
+
+    const fake = createFakeGitHub();
+    const gitRunner: GitRunner = (args) => {
+      if (args.includes('check-ignore')) return { ok: false, exitCode: 1, stdout: '', stderr: '' };
+      return { ok: true, exitCode: 0, stdout: 'https://github.com/example-org/example-repo.git\n', stderr: '' };
+    };
+
+    // Flag override with mixed-case duplicates
+    const docFlag = runDoctor({
+      repoRoot: repo,
+      ghRunner: fake.ghRunner,
+      gitRunner,
+      trustedLogins: ['Example-Maintainer', 'example-maintainer'],
+    });
+    const check8Flag = docFlag.checks.find((c) => c.name === 'trusted-logins');
+    const check10Flag = docFlag.checks.find((c) => c.name === 'trusted-viewer');
+    expect(check8Flag?.status).toBe('ok');
+    expect(check8Flag?.detail).toBe('example-maintainer (--trusted-login)');
+    expect(check10Flag?.status).toBe('ok');
+    expect(check10Flag?.detail).toContain('(--trusted-login)');
+
+    // ID map with mixed-case duplicates
+    const docMap = runDoctor({
+      repoRoot: repo,
+      ghRunner: fake.ghRunner,
+      gitRunner,
+    });
+    const check8Map = docMap.checks.find((c) => c.name === 'trusted-logins');
+    const check10Map = docMap.checks.find((c) => c.name === 'trusted-viewer');
+    expect(check8Map?.status).toBe('ok');
+    expect(check8Map?.detail).toBe('example-maintainer, zeta-dev (ID map)');
+    expect(check10Map?.status).toBe('ok');
+    expect(check10Map?.detail).toContain('(id-map)');
+
+    // fetchLiveSnapshot reports all three trustedLoginsSource values
+    const snapFlag = fetchLiveSnapshot({
+      repoRoot: repo,
+      cwd: repo,
+      env: process.env,
+      ghRunner: fake.ghRunner,
+      gitRunner,
+      trustedLogins: ['Example-Maintainer'],
+    });
+    expect(snapFlag.ok).toBe(true);
+    if (snapFlag.ok) expect(snapFlag.trustedLoginsSource).toBe('--trusted-login');
+
+    const snapMap = fetchLiveSnapshot({
+      repoRoot: repo,
+      cwd: repo,
+      env: process.env,
+      ghRunner: fake.ghRunner,
+      gitRunner,
+      trustedLogins: [],
+    });
+    expect(snapMap.ok).toBe(true);
+    if (snapMap.ok) expect(snapMap.trustedLoginsSource).toBe('id-map');
+
+    const mapNoTrusted: SyncIdMap = {
+      schema: ID_MAP_SCHEMA,
+      repo: 'example-org/example-repo',
+      projectNumber: 1,
+      items: {},
+    };
+    writeFileSync(join(repo, '.gstack', 'roadmap-gh-map.json'), JSON.stringify(mapNoTrusted, null, 2));
+    const snapViewer = fetchLiveSnapshot({
+      repoRoot: repo,
+      cwd: repo,
+      env: process.env,
+      ghRunner: fake.ghRunner,
+      gitRunner,
+      trustedLogins: [],
+    });
+    expect(snapViewer.ok).toBe(true);
+    if (snapViewer.ok) expect(snapViewer.trustedLoginsSource).toBe('viewer-default');
+  });
+
+  test('T1.2 env threading: runDoctor and buildPlanDiff thread injected env to every gh and git call and FIX hint', () => {
+    const repo = freshDir('t119a-env-repo');
+    mkdirSync(join(repo, '.gstack'), { recursive: true });
+    mkdirSync(join(repo, 'docs'), { recursive: true });
+    writeFileSync(join(repo, 'CLAUDE.md'), '<!-- roadmap:plan_backend=mirror -->\n');
+    writeFileSync(
+      join(repo, 'docs', 'ROADMAP.md'),
+      [
+        '# Roadmap',
+        '',
+        '## Current Plan',
+        '',
+        '### Group 1: Core',
+        '',
+        '#### Track 1A: Adopted item',
+        '_id: wi-aaaaaa_',
+        '',
+      ].join('\n'),
+    );
+    writeFileSync(
+      join(repo, 'docs', 'roadmap-future.md'),
+      [
+        '# Future',
+        '',
+        '## Future',
+        '',
+        '- **Pointer item** — **ID:** wi-bbbbbb — https://github.com/example-org/example-repo/issues/99',
+        '',
+      ].join('\n'),
+    );
+    // Map has no repo so detectRepoFromGit runs in both doctor and fetchLiveSnapshot
+    const emptyMap: SyncIdMap = {
+      schema: ID_MAP_SCHEMA,
+      projectNumber: 1,
+      trustedLogins: ['example-maintainer'],
+      items: {},
+    };
+    writeFileSync(join(repo, '.gstack', 'roadmap-gh-map.json'), JSON.stringify(emptyMap, null, 2));
+
+    const sentinelEnv: NodeJS.ProcessEnv = { ...process.env, ROADMAP_GH_ENV_SENTINEL: '1' };
+    const fake = createFakeGitHub();
+    fake.createIssue({
+      number: 50,
+      title: 'Track 1A: Adopted item',
+      body: `${formatWorkItemMarker('wi-aaaaaa')}\nAdopted body`,
+      state: 'OPEN',
+      authorLogin: 'example-maintainer',
+      inProject: false,
+    });
+    fake.createIssue({
+      number: 99,
+      title: 'Pointer item',
+      body: '<!-- roadmap-dedup:example-org/example-repo:a1b2c3d4e5f6 -->\nPointer body',
+      state: 'OPEN',
+      authorLogin: 'example-maintainer',
+      inProject: false,
+    });
+
+    const ghSeenEnvs: Array<{ args: string[]; sentinel: string | undefined }> = [];
+    const recordingGhRunner: GhRunner = (args, opts) => {
+      ghSeenEnvs.push({ args: [...args], sentinel: opts?.env?.ROADMAP_GH_ENV_SENTINEL });
+      return fake.ghRunner(args, opts);
+    };
+    const gitSeenEnvs: Array<{ args: string[]; sentinel: string | undefined }> = [];
+    const recordingGitRunner: GitRunner = (args, _cwd, env) => {
+      gitSeenEnvs.push({ args: [...args], sentinel: env?.ROADMAP_GH_ENV_SENTINEL });
+      if (args.includes('check-ignore')) return { ok: false, exitCode: 1, stdout: '', stderr: '' };
+      return { ok: true, exitCode: 0, stdout: 'https://github.com/example-org/example-repo.git\n', stderr: '' };
+    };
+
+    const docRes = runDoctor({
+      repoRoot: repo,
+      env: sentinelEnv,
+      ghRunner: recordingGhRunner,
+      gitRunner: recordingGitRunner,
+    });
+    expect(docRes.checks.length).toBeGreaterThan(0);
+    expect(ghSeenEnvs.length).toBeGreaterThanOrEqual(3); // --version, auth status, graphql
+    expect(gitSeenEnvs.length).toBeGreaterThanOrEqual(2); // remote get-url, check-ignore
+    for (const call of ghSeenEnvs) {
+      expect(call.sentinel).toBe('1');
+    }
+    for (const call of gitSeenEnvs) {
+      expect(call.sentinel).toBe('1');
+    }
+
+    ghSeenEnvs.length = 0;
+    gitSeenEnvs.length = 0;
+    const planRes = buildPlanDiff({
+      repoRoot: repo,
+      cwd: repo,
+      env: sentinelEnv,
+      ghRunner: recordingGhRunner,
+      gitRunner: recordingGitRunner,
+      trustedLogins: [],
+    });
+    expect(planRes.ok).toBe(true);
+    // Must have reached discovery, verifyFiledPointers, and fetchMappedIssuesByNumber
+    const graphqlOps = ghSeenEnvs
+      .filter((c) => c.args[0] === 'api' && c.args[1] === 'graphql')
+      .map((c) => c.args.find((a) => a.startsWith('query=')) ?? '');
+    expect(graphqlOps.some((q) => q.includes('RoadmapGhDiscoveryIssues'))).toBe(true);
+    expect(graphqlOps.some((q) => q.includes('RoadmapGhVerifyPointers'))).toBe(true);
+    expect(graphqlOps.some((q) => q.includes('RoadmapGhMappedIssues'))).toBe(true);
+    expect(gitSeenEnvs.length).toBeGreaterThanOrEqual(2); // fetchLiveSnapshot + pointer verification
+    for (const call of ghSeenEnvs) {
+      expect(call.sentinel).toBe('1');
+    }
+    for (const call of gitSeenEnvs) {
+      expect(call.sentinel).toBe('1');
+    }
+
+    // FIX hint: failing GraphQL read via fetchLiveSnapshot uses injected env rather than process.env
+    const failingScopeGh: GhRunner = () => ({
+      ok: false,
+      exitCode: 1,
+      stdout: JSON.stringify({
+        errors: [{ type: 'INSUFFICIENT_SCOPES', message: 'Your token has not been granted the required scopes: read:project' }],
+      }),
+      stderr: '',
+    });
+    const envWithToken: NodeJS.ProcessEnv = { PATH: process.env.PATH, GH_TOKEN: 'placeholder-token-value' };
+    const envWithoutToken: NodeJS.ProcessEnv = { PATH: process.env.PATH };
+
+    const failWithToken = fetchLiveSnapshot({
+      repoRoot: repo,
+      cwd: repo,
+      env: envWithToken,
+      ghRunner: failingScopeGh,
+      gitRunner: recordingGitRunner,
+      trustedLogins: [],
+    });
+    expect(failWithToken.ok).toBe(false);
+    if (!failWithToken.ok) {
+      expect(failWithToken.fix).toBe(
+        `Check \`gh auth status\` and ensure your account has access to the repository and Project; for scopes, ${readPathScopeFix(envWithToken)}`,
+      );
+    }
+
+    const failWithoutToken = fetchLiveSnapshot({
+      repoRoot: repo,
+      cwd: repo,
+      env: envWithoutToken,
+      ghRunner: failingScopeGh,
+      gitRunner: recordingGitRunner,
+      trustedLogins: [],
+    });
+    expect(failWithoutToken.ok).toBe(false);
+    if (!failWithoutToken.ok) {
+      expect(failWithoutToken.fix).toBe(
+        `Check \`gh auth status\` and ensure your account has access to the repository and Project; for scopes, ${readPathScopeFix(envWithoutToken)}`,
+      );
+    }
+  });
+
+  test('T1.3 repo resolver: resolveRepoTarget handles mismatch, case-only match, invalid slug fixes, map source, git fallback, and exact doctor/plan text', async () => {
+    const { resolveRepoTarget } = await import('../src/roadmap-gh/gh.ts');
+    const repo = freshDir('t119a-repo-resolver');
+    let gitEnvSeen: NodeJS.ProcessEnv | undefined;
+    const recordingGit: GitRunner = (_args, _cwd, env) => {
+      gitEnvSeen = env;
+      return { ok: true, exitCode: 0, stdout: 'https://github.com/example-org/example-repo.git\n', stderr: '' };
+    };
+
+    // Mismatch
+    const mismatch = resolveRepoTarget({
+      repoSlug: 'example-org/example-repo',
+      mapRepo: 'example-org/other-repo',
+      repoRoot: repo,
+      gitRunner: recordingGit,
+    });
+    expect(mismatch.ok).toBe(false);
+    if (!mismatch.ok) {
+      expect(mismatch.code).toBe('repo_mismatch');
+      expect(mismatch.detail).toBe('--repo "example-org/example-repo" conflicts with ID map repo "example-org/other-repo".');
+      expect(mismatch.fix).toBe('Use matching --repo and ID map repo values, or pass a repo-specific --map <path>.');
+    }
+
+    // Case-only difference is accepted
+    const caseMatch = resolveRepoTarget({
+      repoSlug: 'Example-Org/Example-Repo',
+      mapRepo: 'example-org/example-repo',
+      repoRoot: repo,
+      gitRunner: recordingGit,
+    });
+    expect(caseMatch).toEqual({
+      ok: true,
+      repo: { owner: 'Example-Org', name: 'Example-Repo', slug: 'Example-Org/Example-Repo' },
+      source: 'repo-flag',
+    });
+
+    // Invalid slug with default fix and doctor fix
+    const badDefault = resolveRepoTarget({ repoSlug: 'bad', repoRoot: repo, gitRunner: recordingGit });
+    expect(badDefault).toEqual({
+      ok: false,
+      code: 'invalid_repo',
+      detail: 'Invalid repository slug "bad" (expected owner/repo).',
+      fix: 'Pass --repo owner/repo.',
+    });
+    const badDoctor = resolveRepoTarget({
+      repoSlug: 'bad',
+      repoRoot: repo,
+      gitRunner: recordingGit,
+      invalidSlugFix: 'Pass --repo owner/repo with a valid GitHub repository slug.',
+    });
+    expect(badDoctor).toEqual({
+      ok: false,
+      code: 'invalid_repo',
+      detail: 'Invalid repository slug "bad" (expected owner/repo).',
+      fix: 'Pass --repo owner/repo with a valid GitHub repository slug.',
+    });
+
+    // Empty-string slug is treated as given, not absent
+    const emptySlug = resolveRepoTarget({ repoSlug: '', mapRepo: 'example-org/example-repo', repoRoot: repo, gitRunner: recordingGit });
+    expect(emptySlug.ok).toBe(false);
+
+    // Map source
+    const fromMap = resolveRepoTarget({ mapRepo: 'example-org/map-repo', repoRoot: repo, gitRunner: recordingGit });
+    expect(fromMap).toEqual({
+      ok: true,
+      repo: { owner: 'example-org', name: 'map-repo', slug: 'example-org/map-repo' },
+      source: 'id-map',
+    });
+
+    // Git fallback threads env
+    const customEnv: NodeJS.ProcessEnv = { ROADMAP_GH_ENV_SENTINEL: 'git-fallback' };
+    const fromGit = resolveRepoTarget({ repoRoot: repo, gitRunner: recordingGit, env: customEnv });
+    expect(fromGit).toEqual({
+      ok: true,
+      repo: { owner: 'example-org', name: 'example-repo', slug: 'example-org/example-repo' },
+      source: 'git-origin',
+    });
+    expect(gitEnvSeen?.ROADMAP_GH_ENV_SENTINEL).toBe('git-fallback');
+
+    // Exact doctor FIX text and plan stderr for --repo bad remain unchanged
+    mkdirSync(join(repo, 'docs'), { recursive: true });
+    writeFileSync(join(repo, 'CLAUDE.md'), '<!-- roadmap:plan_backend=mirror -->\n');
+    writeFileSync(join(repo, 'docs', 'ROADMAP.md'), '# Roadmap\n\n## Current Plan\n');
+    const fake = createFakeGitHub();
+    const docBad = runDoctor({ repoRoot: repo, repoSlug: 'bad', ghRunner: fake.ghRunner, gitRunner: recordingGit });
+    const repoCheck = docBad.checks.find((c) => c.name === 'repo');
+    expect(repoCheck?.status).toBe('fail');
+    expect(repoCheck?.detail).toBe('Invalid repository slug "bad" (expected owner/repo).');
+    expect(repoCheck?.fix).toBe('Pass --repo owner/repo with a valid GitHub repository slug.');
+
+    const planBad = runCli(['plan', '--repo', 'bad', repo], {
+      ghRunner: fake.ghRunner,
+      gitRunner: recordingGit,
+    });
+    expect(planBad.exitCode).toBe(2);
+    expect(planBad.stderr).toContain('Invalid repository slug "bad" (expected owner/repo).');
+    expect(planBad.stderr).toContain('FIX: Pass --repo owner/repo.');
+  });
+
+  test('T2.1 writeIdMap: refuses mismatched repo or projectNumber, keeps stored case on case-only match, preserves omitted legacy fields', () => {
+    const repo = freshDir('t119a-idmap-mismatch');
+    mkdirSync(join(repo, '.gstack'), { recursive: true });
+    const mapPath = join(repo, '.gstack', 'roadmap-gh-map.json');
+    const initialMap: SyncIdMap = {
+      schema: ID_MAP_SCHEMA,
+      repo: 'Example-Org/Example-Repo',
+      projectNumber: 1,
+      trustedLogins: ['example-maintainer'],
+      items: {},
+    };
+    const initialBytes = serializeIdMap(initialMap);
+    writeFileSync(mapPath, initialBytes);
+
+    const prep1 = prepareIdMapWrite(repo);
+    expect(prep1.ok).toBe(true);
+    if (!prep1.ok) return;
+
+    // Mismatched repo -> invalid_update, bytes unchanged
+    const badRepo = writeIdMap(prep1.session, {
+      repo: 'other-org/other-repo',
+      projectNumber: 1,
+      trustedLogins: ['example-maintainer'],
+      items: { 'wi-aaaaaa': { issueNumber: 10, kind: 'track' } },
+    });
+    expect(badRepo.ok).toBe(false);
+    if (!badRepo.ok) {
+      expect(badRepo.code).toBe('invalid_update');
+      expect(badRepo.detail).toContain('Example-Org/Example-Repo');
+      expect(badRepo.detail).toContain('other-org/other-repo');
+      expect(badRepo.detail).toContain(mapPath);
+    }
+    expect(readFileSync(mapPath, 'utf8')).toBe(initialBytes);
+
+    // Mismatched projectNumber -> invalid_update, bytes unchanged
+    const badProject = writeIdMap(prep1.session, {
+      repo: 'Example-Org/Example-Repo',
+      projectNumber: 2,
+      trustedLogins: ['example-maintainer'],
+      items: { 'wi-aaaaaa': { issueNumber: 10, kind: 'track' } },
+    });
+    expect(badProject.ok).toBe(false);
+    if (!badProject.ok) {
+      expect(badProject.code).toBe('invalid_update');
+      expect(badProject.detail).toContain('1');
+      expect(badProject.detail).toContain('2');
+      expect(badProject.detail).toContain(mapPath);
+    }
+    expect(readFileSync(mapPath, 'utf8')).toBe(initialBytes);
+
+    // Case-only repo difference succeeds and preserves stored spelling
+    const caseOk = writeIdMap(prep1.session, {
+      repo: 'example-org/example-repo',
+      projectNumber: 1,
+      trustedLogins: ['example-maintainer'],
+      items: { 'wi-aaaaaa': { issueNumber: 10, kind: 'track' } },
+    });
+    expect(caseOk.ok).toBe(true);
+    if (caseOk.ok) {
+      expect(caseOk.session.map.repo).toBe('Example-Org/Example-Repo');
+      expect(caseOk.session.map.projectNumber).toBe(1);
+    }
+
+    // Legacy map omitting repo and projectNumber succeeds and still omits both
+    const legacyRepo = freshDir('t119a-idmap-legacy');
+    mkdirSync(join(legacyRepo, '.gstack'), { recursive: true });
+    const legacyPath = join(legacyRepo, '.gstack', 'roadmap-gh-map.json');
+    writeFileSync(legacyPath, `${JSON.stringify({ schema: ID_MAP_SCHEMA, trustedLogins: ['example-maintainer'], items: {} }, null, 2)}\n`);
+    const prepLegacy = prepareIdMapWrite(legacyRepo);
+    expect(prepLegacy.ok).toBe(true);
+    if (!prepLegacy.ok) return;
+    const legacyOk = writeIdMap(prepLegacy.session, {
+      repo: 'example-org/example-repo',
+      projectNumber: 1,
+      trustedLogins: ['example-maintainer'],
+      items: { 'wi-bbbbbb': { issueNumber: 11, kind: 'track' } },
+    });
+    expect(legacyOk.ok).toBe(true);
+    if (legacyOk.ok) {
+      expect(legacyOk.session.map.repo).toBeUndefined();
+      expect(legacyOk.session.map.projectNumber).toBeUndefined();
+    }
+  });
+
+  test('T2.2 prepareIdMapWrite: preserves unknown-key refusal, symlink refusal, and default/explicit session paths', () => {
+    const repo = freshDir('t119a-prep-write');
+    mkdirSync(join(repo, '.gstack'), { recursive: true });
+    const defaultPath = join(repo, '.gstack', 'roadmap-gh-map.json');
+    writeFileSync(defaultPath, `${JSON.stringify({ schema: ID_MAP_SCHEMA, extraKey: 123, items: {} }, null, 2)}\n`);
+    const unknownRes = prepareIdMapWrite(repo);
+    expect(unknownRes.ok).toBe(false);
+    if (!unknownRes.ok) {
+      expect(unknownRes.code).toBe('invalid_map');
+      expect(unknownRes.detail).toBe(`${realpathSync(defaultPath)}: unknown key(s) that the writer would drop: extraKey`);
+      expect(unknownRes.fix).toBe(`Remove the keys the writer would drop (extraKey) from ${realpathSync(defaultPath)}.`);
+    }
+
+    // Valid default session
+    writeFileSync(defaultPath, `${JSON.stringify({ schema: ID_MAP_SCHEMA, items: {} }, null, 2)}\n`);
+    const defaultOk = prepareIdMapWrite(repo);
+    expect(defaultOk.ok).toBe(true);
+    if (defaultOk.ok) {
+      expect(defaultOk.session.repoRoot).toBe(realpathSync(repo));
+      expect(defaultOk.session.parentRealPath).toBe(realpathSync(join(repo, '.gstack')));
+    }
+
+    // Explicit symlink refused
+    const outsideDir = freshDir('t119a-prep-outside');
+    const targetFile = join(outsideDir, 'real-map.json');
+    const linkFile = join(outsideDir, 'link-map.json');
+    writeFileSync(targetFile, `${JSON.stringify({ schema: ID_MAP_SCHEMA, items: {} }, null, 2)}\n`);
+    symlinkSync(targetFile, linkFile);
+    const linkRes = prepareIdMapWrite(repo, linkFile);
+    expect(linkRes.ok).toBe(false);
+    if (!linkRes.ok) {
+      expect(linkRes.code).toBe('invalid_map');
+      expect(linkRes.detail).toContain('Refusing symlinked or non-regular explicit ID map');
+    }
+
+    // Valid explicit session
+    const explicitOk = prepareIdMapWrite(repo, targetFile);
+    expect(explicitOk.ok).toBe(true);
+    if (explicitOk.ok) {
+      expect(explicitOk.session.repoRoot).toBe(realpathSync(repo));
+      expect(explicitOk.session.parentRealPath).toBe(realpathSync(outsideDir));
+    }
+  });
+
+  test('T2.3 shared GraphQL lexer: read-only and mutation-allowlist guards share strict lexing and identical error details', async () => {
+    const ghMod = await import('../src/roadmap-gh/gh.ts');
+    const lexGraphQL = typeof ghMod.lexGraphQL === 'function' ? ghMod.lexGraphQL : null;
+    const cases: Array<{ name: string; doc: string; lexOk: boolean; expectedError?: string }> = [
+      { name: 'comment hiding mutation', doc: '# mutation { x }\nquery { viewer { login } }', lexOk: true },
+      { name: 'block string with escaped triple quotes', doc: 'query { f(a: """hello \\""" world""") }', lexOk: true },
+      { name: 'unterminated block string', doc: 'query { f(a: """unterminated) }', lexOk: false, expectedError: 'Unterminated GraphQL block string literal.' },
+      { name: 'escaped quote in string', doc: 'query { f(a: "hello \\"world\\"") }', lexOk: true },
+      { name: 'trailing backslash in string', doc: 'query { f(a: "abc\\', lexOk: false, expectedError: 'Unterminated GraphQL string literal.' },
+      { name: 'backslash plus LF in string', doc: 'query { f(a: "abc\\\n") }', lexOk: false, expectedError: 'Unterminated GraphQL string literal.' },
+      { name: 'backslash plus CR in string', doc: 'query { f(a: "abc\\\r") }', lexOk: false, expectedError: 'Unterminated GraphQL string literal.' },
+      { name: 'raw LF in string', doc: 'query { f(a: "abc\n") }', lexOk: false, expectedError: 'Unterminated GraphQL string literal.' },
+      { name: 'BOM prefix', doc: '\ufeffquery { viewer { login } }', lexOk: true },
+      { name: 'numbers with exponents', doc: 'query { f(a: -12.34e+5, b: 1E-2) }', lexOk: true },
+    ];
+
+    for (const c of cases) {
+      const readRes = assertReadOnlyGraphQL(c.doc);
+      const mutRes = assertAllowlistedMutationDocument(c.doc);
+      if (c.lexOk) {
+        expect(readRes.ok, c.name).toBe(true);
+      } else {
+        expect(readRes.ok, `read guard ${c.name}`).toBe(false);
+        expect(mutRes.ok, `mut guard ${c.name}`).toBe(false);
+        if (!readRes.ok && !mutRes.ok) {
+          expect(readRes.detail, `read detail ${c.name}`).toBe(c.expectedError!);
+          expect(mutRes.detail, `mut detail ${c.name}`).toBe(c.expectedError!);
+        }
+      }
+      if (lexGraphQL !== null) {
+        const lexRes = lexGraphQL(c.doc);
+        if (c.lexOk) {
+          expect(lexRes.ok, `lex ${c.name}`).toBe(true);
+        } else {
+          expect(lexRes.ok, `lex ${c.name}`).toBe(false);
+          if (!lexRes.ok) expect(lexRes.detail, `lex detail ${c.name}`).toBe(c.expectedError!);
+        }
+      }
+    }
+    expect(lexGraphQL).not.toBeNull();
+  });
+
+  test('T2.4 error alias: formatRedactedGraphQLError supports pathAlias mutation-root and sendMutationDocument uses it', () => {
+    // Mutation root alias on nested path
+    const nestedMut = formatRedactedGraphQLError({
+      operationName: 'RoadmapGhBatch',
+      exitCode: 1,
+      pathAlias: 'mutation-root',
+      envelope: { errors: [{ type: 'UNPROCESSABLE', path: ['m0', 'issue'], message: 'bad title' }] },
+    });
+    expect(nestedMut).toContain('path=m0.issue alias=m0');
+    expect(nestedMut).not.toContain('alias=issue');
+
+    // Mutation root alias on single-segment path
+    const singleMut = formatRedactedGraphQLError({
+      operationName: 'RoadmapGhBatch',
+      exitCode: 1,
+      pathAlias: 'mutation-root',
+      envelope: { errors: [{ type: 'UNPROCESSABLE', path: ['m0'], message: 'bad title' }] },
+    });
+    expect(singleMut).toContain('path=m0 alias=m0');
+
+    // Default read-nested behavior preserved
+    const readDefault = formatRedactedGraphQLError({
+      operationName: 'RoadmapGhMappedIssues',
+      exitCode: 1,
+      envelope: { errors: [{ type: 'NOT_FOUND', path: ['repository', 'issue_0'], message: 'not found' }] },
+    });
+    expect(readDefault).toContain('path=repository.issue_0 alias=issue_0');
+
+    // sendMutationDocument with FIXTURE_NESTED_PAYLOAD_ERROR
+    const built = buildMutationDocument([
+      { key: 'c1', kind: 'update', input: { id: 'I_Fixture', title: 'New title', body: 'New body' } },
+    ]);
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+
+    const fake = createFakeGitHub();
+    fake.scriptNextMutationResponse({
+      mode: 'raw',
+      ok: false,
+      exitCode: 1,
+      httpStatus: 200,
+      httpStatusText: 'OK',
+      headers: { 'x-github-request-id': 'FAKE:NESTED:1' },
+      body: FIXTURE_NESTED_PAYLOAD_ERROR,
+      stderr: '',
+    });
+    const nestedRes = sendMutationDocument(built.document, fake.ghRunner);
+    expect(nestedRes.evidence.diagnostic).toContain('alias=m0');
+    expect(nestedRes.evidence.diagnostic).not.toContain('alias=issue');
+
+    // sendMutationDocument with FIXTURE_ALIAS_ERROR
+    fake.scriptNextMutationResponse({
+      mode: 'raw',
+      ok: false,
+      exitCode: 1,
+      httpStatus: 200,
+      httpStatusText: 'OK',
+      headers: { 'x-github-request-id': 'FAKE:ALIAS:1' },
+      body: FIXTURE_ALIAS_ERROR,
+      stderr: '',
+    });
+    const aliasRes = sendMutationDocument(built.document, fake.ghRunner);
+    expect(aliasRes.outcomes['c1']?.status).toBe('failed');
+    if (aliasRes.outcomes['c1']?.status === 'failed') {
+      expect(aliasRes.outcomes['c1'].diagnostic).toContain('alias=m0');
+    }
+  });
+
+  test('T3.1 cli.ts: positive-int32 flag parsing and pull staging failure diagnostics stay byte-identical', () => {
+    const repo = freshDir('t119a-cli-repo');
+    mkdirSync(join(repo, 'docs'), { recursive: true });
+    writeFileSync(join(repo, 'CLAUDE.md'), '<!-- roadmap:plan_backend=mirror -->\n');
+    writeFileSync(join(repo, 'docs', 'ROADMAP.md'), '# Roadmap\n\n## Current Plan\n');
+    const fake = createFakeGitHub();
+
+    for (const bad of ['0', '01', '1.5', '2147483648']) {
+      const projRes = runCli(['doctor', '--project', bad, repo], { ghRunner: fake.ghRunner, gitRunner: fake.gitRunner });
+      expect(projRes.exitCode).toBe(2);
+      expect(projRes.stderr).toBe(
+        `ERROR invalid_usage: --project must be a positive 32-bit integer, got "${bad}".\nFIX: Pass a positive integer Project number (e.g. --project 1).\n`,
+      );
+
+      const discRes = runCli(['plan', '--discovery-pages', bad, repo], { ghRunner: fake.ghRunner, gitRunner: fake.gitRunner });
+      expect(discRes.exitCode).toBe(2);
+      expect(discRes.stderr).toBe(
+        `ERROR invalid_usage: --discovery-pages must be a positive 32-bit integer, got "${bad}".\nFIX: Pass a positive integer page bound (e.g. --discovery-pages 40).\n`,
+      );
+    }
+
+    // Acceptance of MAX_GRAPHQL_INT32 (2147483647)
+    const maxProjRes = runCli(['doctor', '--project', '2147483647', repo], {
+      ghRunner: fake.ghRunner,
+      gitRunner: fake.gitRunner,
+    });
+    expect(maxProjRes.stderr).not.toContain('invalid_usage');
+
+    const maxDiscRes = runCli(['plan', '--discovery-pages', '2147483647', repo], {
+      ghRunner: fake.ghRunner,
+      gitRunner: fake.gitRunner,
+    });
+    expect(maxDiscRes.stderr).not.toContain('invalid_usage');
+
+    // Unsafe explicit staging path at validate site
+    const unsafeDir = freshDir('t119a-cli-unsafe');
+    chmodSync(unsafeDir, 0o777);
+    const validateFail = runCli(['pull', '--staging-dir', unsafeDir, repo], {
+      ghRunner: fake.ghRunner,
+      gitRunner: fake.gitRunner,
+    });
+    expect(validateFail.exitCode).toBe(2);
+    expect(validateFail.stderr).toBe(
+      `ERROR unsafe_staging_dir: Staging directory "${realpathSync(unsafeDir)}" is group- or world-writable; pass a private (0700) directory.\nFIX: Pass --staging-dir <path> under directories that only you or root can modify (for example a path in your home directory).\n`,
+    );
+
+    // Unsafe staging path at write site (default staging dir made group-writable before pull)
+    const writeHome = freshDir('t119a-cli-write-home');
+    const writeStaging = join(writeHome, 'scratch', 'gstack-roadmap-gh', 'example-org-example-repo', 'staging');
+    mkdirSync(writeStaging, { recursive: true });
+    chmodSync(writeStaging, 0o777);
+    const writeFail = runCli(['pull', repo], {
+      env: { HOME: writeHome },
+      ghRunner: fake.ghRunner,
+      gitRunner: fake.gitRunner,
+    });
+    expect(writeFail.exitCode).toBe(2);
+    expect(writeFail.stderr).toBe(
+      `ERROR unsafe_staging_dir: Staging directory "${realpathSync(writeStaging)}" is group- or world-writable; pass a private (0700) directory.\nFIX: Pass --staging-dir <path> under directories that only you or root can modify (for example a path in your home directory).\n`,
+    );
+  });
+
+  test('T3.2 model.ts: loadFilesPlan emits POSIX repo-relative input paths for root and docs/ roadmaps', () => {
+    const rootRepo = freshDir('t119a-model-root');
+    writeFileSync(join(rootRepo, 'ROADMAP.md'), '# Roadmap\n\n## Current Plan\n');
+    const rootRes = loadFilesPlan(rootRepo);
+    expect(rootRes.ok).toBe(true);
+    if (rootRes.ok) {
+      expect(rootRes.plan.inputs?.map((i) => i.path)).toEqual(['ROADMAP.md']);
+    }
+
+    const docsRepo = freshDir('t119a-model-docs');
+    mkdirSync(join(docsRepo, 'docs'), { recursive: true });
+    writeFileSync(join(docsRepo, 'docs', 'ROADMAP.md'), '# Roadmap\n\n## Current Plan\n');
+    writeFileSync(join(docsRepo, 'docs', 'roadmap-future.md'), '# Future\n');
+    const docsRes = loadFilesPlan(docsRepo);
+    expect(docsRes.ok).toBe(true);
+    if (docsRes.ok) {
+      expect(docsRes.plan.inputs?.map((i) => i.path)).toEqual(['docs/ROADMAP.md', 'docs/roadmap-future.md']);
+    }
+  });
+
+  test('T3.3 model.ts staging checks: exact error messages and chmod/sticky behavior are preserved', () => {
+    const base = freshDir('t119a-staging-checks');
+    const snap: RemotePlanSnapshot = {
+      schema: SNAPSHOT_SCHEMA,
+      fetchedAt: '2026-01-15T12:00:00Z',
+      repo: 'example-org/example-repo',
+      project: null,
+      groupOptions: [],
+      trustedLogins: ['example-maintainer'],
+      members: [],
+      excluded: { unmapped: [], untrustedAuthor: [], missingFromGitHub: [] },
+      markerMismatches: [],
+    };
+
+    // 1. Symlinked leaf (not a regular directory)
+    const realLeaf = join(base, 'real-leaf');
+    mkdirSync(realLeaf, { mode: 0o700 });
+    const symlinkLeaf = join(base, 'link-leaf');
+    symlinkSync(realLeaf, symlinkLeaf);
+    expect(() => assertSafeStagingPath(symlinkLeaf)).toThrow(
+      new UnsafeStagingDirError(`Staging path "${join(realpathSync(base), 'link-leaf')}" is not a regular directory.`),
+    );
+
+    // 2. Existing group-writable leaf
+    const writableLeaf = join(base, 'writable-leaf');
+    mkdirSync(writableLeaf);
+    chmodSync(writableLeaf, 0o770);
+    expect(() => assertSafeStagingPath(writableLeaf)).toThrow(
+      new UnsafeStagingDirError(
+        `Staging directory "${realpathSync(writableLeaf)}" is group- or world-writable; pass a private (0700) directory.`,
+      ),
+    );
+
+    // 3. Group-writable ancestor without sticky bit (names ancestor)
+    const badAncestor = join(base, 'bad-ancestor');
+    mkdirSync(badAncestor);
+    chmodSync(badAncestor, 0o770);
+    const underBadAncestor = join(badAncestor, 'child', 'staging');
+    expect(() => assertSafeStagingPath(underBadAncestor)).toThrow(
+      new UnsafeStagingDirError(
+        `Staging directory "${underBadAncestor}" has group- or world-writable ancestor "${realpathSync(badAncestor)}" without sticky bit.`,
+      ),
+    );
+
+    // 4. Allowed sticky ancestor + writable created leaf chmodded to 0700
+    const stickyAncestor = join(base, 'sticky-ancestor');
+    mkdirSync(stickyAncestor);
+    chmodSync(stickyAncestor, 0o1777);
+    const createdLeaf = join(stickyAncestor, 'nested', 'staging');
+    const prevUmask = process.umask(0o000);
+    try {
+      const res = writeStagingFiles(createdLeaf, snap);
+      expect(existsSync(res.snapshotPath)).toBe(true);
+      expect(existsSync(res.roadmapPath)).toBe(true);
+      expect(lstatSync(createdLeaf).mode & 0o777).toBe(0o700);
+    } finally {
+      process.umask(prevUmask);
+    }
+  });
+
+  test('T3.4 model.ts canon: canonicalJson preserves code-unit key order (including integer-like keys) and nullifies undefined array elements', () => {
+    expect(canonicalJson({ '10': 1, '2': 2, b: [undefined], a: { d: 1, c: 2 } })).toBe(
+      '{"10":1,"2":2,"a":{"c":2,"d":1},"b":[null]}',
+    );
   });
 });
