@@ -7618,6 +7618,20 @@ describe('Track 119A: harden roadmap-gh contracts, auth-env threading and state-
     );
   });
 
+  // Value: protects=the resolver's missing-origin diagnostic; fails_when=the resolver drops the code, git detail, or recovery hint; why_new=the existing git fallback fixture succeeds; seam=none; no_claim=live git behavior
+  test('T1.3 resolveRepoTarget preserves the complete error when origin lookup fails', async () => {
+    const { resolveRepoTarget } = await import('../src/roadmap-gh/gh.ts');
+    const repo = '/fixture/repo';
+    const gitRunner: GitRunner = () => ({ ok: false, exitCode: 2, stdout: '', stderr: 'origin lookup failed\n' });
+
+    expect(resolveRepoTarget({ repoRoot: repo, gitRunner })).toEqual({
+      ok: false,
+      code: 'repo_undetected',
+      detail: `Could not read git origin remote in ${repo}: origin lookup failed`,
+      fix: 'Pass --repo owner/repo explicitly or configure a GitHub `origin` remote.',
+    });
+  });
+
   for (const field of ['repo', 'projectNumber'] as const) {
     test(`T2.1 writeIdMap refuses a mismatched ${field} without changing map bytes`, () => {
       const repo = freshDir('t119a-idmap-mismatch');
@@ -7832,6 +7846,25 @@ describe('Track 119A: harden roadmap-gh contracts, auth-env threading and state-
     expect(assertReadOnlyGraphQL('1e2 query { viewer { login } }')).toEqual({
       ok: false,
       detail: 'GraphQL document must start with a read-only `query` operation.',
+    });
+  });
+
+  // Value: protects=read-only rejection before a runner call; fails_when=a top-level subscription reaches the runner or loses its refusal details; why_new=the existing runner fixture checks a mutation; seam=none; no_claim=live GraphQL behavior
+  test('T2.3 runGraphQLRead refuses a subscription following a query before invoking gh', () => {
+    let called = false;
+    const runner: GhRunner = () => {
+      called = true;
+      return { ok: true, exitCode: 0, stdout: '{}', stderr: '' };
+    };
+    const doc = 'query FixtureRead { __typename }\nsubscription FixtureEvents { event { id } }';
+
+    const res = runGraphQLRead(runner, doc);
+    expect(called).toBe(false);
+    expect(res).toEqual({
+      ok: false,
+      code: 'mutation_refused',
+      detail: 'Refusing non-read-only GraphQL operation "subscription".',
+      fix: 'bin/roadmap-gh is strictly read-only and only executes GraphQL `query` operations.',
     });
   });
 
