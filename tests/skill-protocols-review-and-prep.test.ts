@@ -386,8 +386,8 @@ function checkCapabilityGrepLinesLock(text: string): string[] {
   const violations: string[] = [];
   const lines = text.split('\n');
   const flat = text.replace(/\s+/g, ' ');
-  if (CAPABILITY_EXEMPTIONS.length !== 18) {
-    violations.push(`expected 18 capability exemptions, got ${CAPABILITY_EXEMPTIONS.length}`);
+  if (CAPABILITY_EXEMPTIONS.length !== 19) {
+    violations.push(`expected 19 capability exemptions, got ${CAPABILITY_EXEMPTIONS.length}`);
   }
   for (const entry of CAPABILITY_EXEMPTIONS) {
     const matches = lines.filter((l) => l.includes(entry.includes));
@@ -1541,7 +1541,7 @@ describe('review-and-prep repeated-review cuts', () => {
     expect(checkPolicyGrammarLock(prep)).toEqual([]);
   });
 
-  // Value: protects=all 18 EXEMPTIONS capability lines exist once in the skill; fails_when=a capability grep -F line is dropped, duplicated or wrapped; why_new=Track 86B T3 static capability lock; seam=src/upstream-check/cli.ts EXEMPTIONS
+  // Value: protects=all 19 EXEMPTIONS capability lines exist once in the skill; fails_when=a capability grep -F line is dropped, duplicated or wrapped; why_new=Track 86B T3 static capability lock; seam=src/upstream-check/cli.ts EXEMPTIONS
   test('each EXEMPTIONS capability entry matches exactly one grep -F skill line', () => {
     expect(checkCapabilityGrepLinesLock(prep)).toEqual([]);
   });
@@ -2363,6 +2363,47 @@ describe('review-and-prep delegate, red-team, fold, and overlap', () => {
     ]) {
       expect(foldSection, template).toContain(template);
     }
+  });
+
+  // Value: protects=narrowed specialists=fold + delegate=red-team rule across core Validate opt-ins, delegate bullet, policy-values reference, fold/delegate references, receipt-rows table and overlap preconditions; fails_when=the old full exclusion returns, non-red-team drops or single specialists-dispatched ownership drifts, or overlap preconditions change; why_new=narrowed fold+delegate=red-team protocol locks; seam=none
+  test('specialists=fold keeps only delegate=red-team, drops other parts with receipt evidence, and emits one specialists-dispatched line', () => {
+    const policyCore = skillSection(prep, '### Read an optional review policy').replace(/\s+/g, ' ');
+    expect(policyCore).toContain('Under `specialists=fold`, `delegate=` keeps only `red-team` (`specialists=fold; delegate=red-team` is accepted)');
+    expect(policyCore).not.toContain('`specialists=fold` + `delegate=` reads as `none supplied`');
+    expect(policyCore).toContain('once); under `specialists=fold`, only `red-team` is kept');
+
+    const policyValues = REF_POLICY_VALUES.replace(/\s+/g, ' ');
+    expect(policyValues).toContain('`delegate=` keeps only `red-team`');
+    expect(policyValues).toContain('`Delegate parts dropped: <part>[,<part>...] (specialists=fold delegates only red-team)`');
+    expect(policyValues).toContain('when nothing is kept, it records nothing and the `Review delegates:` line is not read');
+    expect(policyValues).toContain('an older installation reads a line carrying both as `Review policy: none supplied` with the reason `specialists=fold excludes delegate=`');
+    expect(policyValues).not.toContain('It and `delegate=` exclude each other');
+
+    expect(foldSection).toContain('--caught');
+    expect(foldSection).toContain('runs in series after the host pass');
+    expect(foldSection).toContain('adds its own wall time');
+    expect(foldSection).toContain('only `specialists-dispatched:` line the receipt carries');
+
+    expect(delegateSection).toContain('While **Fold specialist checklists into cycle 1** is active, this section writes no `specialists-dispatched:` line');
+
+    const reviewArmRow = REF_RECEIPT_POLICY_ROWS.split('\n').find((l) => l.includes('`Review arm:`'));
+    expect(reviewArmRow).toBeDefined();
+    expect(reviewArmRow).toContain('`Delegate parts dropped:`');
+
+    expect(overlapSection).toContain('`specialists=fold set` or `delegate= set`');
+  });
+
+  // Value: protects=an empty kept delegate list skips config and receipt processing while continuations retain the exact policy line; fails_when=raw delegate= presence starts delegation or adds status rows; why_new=shown disagreement between the activation, policy and receipt instructions; seam=none; no_claim=installed-agent execution
+  test('an empty kept delegate list skips delegation and keeps the original policy binding', () => {
+    const activation = skillSection(prep, H_DELEGATE_PARTS).replace(/\s+/g, ' ');
+    expect(activation).toContain('When no delegate parts are kept, skip this section and leave the `Review delegates:` line unread.');
+    expect(activation).toContain('before deciding delegation in Step 1 when at least one delegate part is kept');
+
+    const policyValues = REF_POLICY_VALUES.replace(/\s+/g, ' ');
+    expect(policyValues).toContain('Copy the original `Review policy:` line unchanged into each continuation and apply the drop rule again there.');
+
+    const delegationRow = REF_RECEIPT_POLICY_ROWS.split('\n').find((line) => line.includes('the `delegation:` status line'));
+    expect(delegationRow).toContain('when at least one `delegate=` part is kept');
   });
 
   // Value: protects=overlap activation paragraph and the three Review overlap receipt templates; fails_when=an overlap anchor or receipt template drifts; why_new=Track 69A contracts; seam=none

@@ -86,9 +86,10 @@ model needs a caller that configures that provider.
 - Key sets are closed. `providers` maps a label (`[a-z][a-z0-9-]{0,31}`) to its
   `argv` (1-64 non-empty strings; `argv[0]` is an absolute path, never a `PATH`
   lookup), `timeout_s` (an integer from 1 to 1800) and `model` (a name the
-  workflow-metrics identifier grammar accepts). `parts` maps each delegable part
-  to a label; every part the policy names needs a mapping, and a mapping to an
-  unknown label is malformed.
+  workflow-metrics identifier grammar accepts). `parts` maps delegable parts to
+  provider labels. Each part kept after policy validation and the
+  `specialists=fold` rule needs a mapping. A mapping to an unknown label is
+  malformed.
 - The prompt goes on the command's standard input only. There is no placeholder
   substitution and no shell.
 - In default diff mode, the command must run with no tools, no agents and no
@@ -354,26 +355,36 @@ subagent with the same output contract.
 
 ## With `specialists=fold`
 
-`specialists=fold` folds the first full-scope cycle into the main review pass:
-the main pass reads the selected specialists' checklists itself and no
-specialist is dispatched, to a subagent or to a delegate (see
-[the fold record](acceptance/review-fold.md)). The two values exclude each other.
-A policy line carrying both reads `none supplied` with the reason
-`specialists=fold excludes delegate=`, so every key on that line is lost, as for
-any other malformed line, and an H-E parser holds the same line as
-`policy-malformed`. A caller picks one arm per invocation. Under that rule a part
-is never reviewed twice (once folded and once delegated) and never left
-unreviewed (named by one value and run by neither), because the two never take
-effect together. A `Review delegates:` line beside a policy that carries only
-`specialists=fold` is not read: delegation needs its own value.
+`specialists=fold` folds the first full-scope cycle into the main review pass.
+The main pass applies the selected specialist checklists itself (see
+[the fold record](acceptance/review-fold.md)). Only `red-team` may be delegated
+beside `specialists=fold`: when a policy line carries both `specialists=fold`
+and `delegate=`, `delegate=` keeps only `red-team`, and every other named part
+reads as `none supplied`, is dropped for the invocation and any relayed
+continuation, and is recorded in the receipt as
+`Delegate parts dropped: <part>[,<part>...] (specialists=fold delegates only red-team)`.
+Each continuation receives the original `Review policy:` line unchanged and
+applies the drop rule again. The delegated red team starts only after
+the folded host pass records its findings (passed via `--caught`), so it runs
+in series after the host pass and adds its own wall time to the cycle. A caller
+that sends both values first probes
+`grep -F 'specialists=fold; delegate=red-team' "<installed skill dir>/SKILL.md"`
+(exit 0 means supported) and drops `delegate=` when it fails, because an older
+producer reads a line carrying both as `none supplied` with the reason
+`specialists=fold excludes delegate=` and an older H-E parser holds it as
+`policy-malformed`. A `Review delegates:` line beside a policy that carries
+only `specialists=fold`, or beside a `delegate=` value with nothing kept after
+dropping non-`red-team` parts, is not read.
 
 ## Receipts and metrics
 
 - The receipt records `delegation: active (parts=<list>; config=<sha256>; tools=<part>[,<part>...])`
   when any check row carries `"access":"tools"`, `delegation: active (parts=<list>; config=<sha256>)`
-  otherwise, or `delegation: inactive — <reason>`, one `specialists-dispatched:` line when the
-  section is active (`waived`, `met`, `not declared` or `unmet`), one
-  `adversarial-pass:` line while `delegate=adversarial` is active (`waived`,
+  otherwise, or `delegation: inactive — <reason>`, when at least one
+  `delegate=` part is kept. The receipt records one `specialists-dispatched:`
+  line when delegation or the fold is active (`waived`, `met`, `not declared`
+  or `unmet`). The active fold owns that line for the invocation. The receipt
+  also records one `adversarial-pass:` line while `delegate=adversarial` is active (`waived`,
   `met`, `not declared` or `unmet`), one `Red team:` line when the policy
   carries `red-team=ensure` or `delegate=` names `red-team`, and one
   `Delegated part:` line per delegated part for each review cycle that ran it,
@@ -439,7 +450,8 @@ command from reading its own.
 Delegation is evaluated against today's default, in which every selected part
 runs on the host, and against the opt-in folded first cycle
 (`specialists=fold`, Track 58A), each arm measured separately on the same heads
-because the two values exclude each other. No saving is claimed here: record a
+because the fold never delegates a specialist part (only `red-team` may be
+delegated beside it). No saving is claimed here: record a
 real run's wall time and per-provider usage (`data.delegated`) beside the
 default before treating delegation as an optimization, as SPEC P1 requires.
 The attacker parts' pending by-hand and orchestrated runs are listed in

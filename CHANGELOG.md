@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.148.0] - 2026-12-04
+
+### Added
+
+- With `specialists=fold`, `/review-and-prep` now honors `delegate=red-team` and lists other requested delegate parts under `Delegate parts dropped:`.
+
+### Upgrade notes
+
+- A caller should run `grep -F 'specialists=fold; delegate=red-team'` against the installed skill before sending both values, because an older installation reads such a line as `none supplied`, and an orchestrator that parses relayed review policies must stop treating `specialists=fold` with `delegate=` as `policy-malformed`.
+
 ## [0.147.5] - 2026-12-04
 
 ### Fixed

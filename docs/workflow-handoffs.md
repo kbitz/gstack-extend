@@ -1074,13 +1074,15 @@ written as `grep -F 'delegate=<part>' "<installed skill dir>/SKILL.md"` (exit 0
 means supported). An installation without it reads the whole line as `none
 supplied`, an older H-E parser holds a returned policy that carries it as
 `policy-malformed`, and a caller omits it when the check fails and keeps its other
-keys. It is independent of every other value except `specialists=fold`, which
-excludes it, and is never set by the light review default. It names only the six delegable parts, each once; a value naming any
-other part is an unknown value and voids the line. A caller also sends one
-`Review delegates: <absolute path>` line beside the policy; it is not part of the
-relayed H-E prompt, so a caller supplies it again beside a relayed prompt (the same
-rule as the provenance instruction), and without it every part runs on the host
-model. The value waives no gate and never authorizes a continuation. While the
+keys. It is independent of every other value except `specialists=fold`, under
+which it keeps only `red-team`, and is never set by the light review default. It names only the six delegable parts, each once; a value naming any
+other part is an unknown value and voids the line. When at least one part is
+kept, a caller sends one `Review delegates: <absolute path>` line beside the
+policy; it is not part of the relayed H-E prompt, so a caller supplies it again
+beside a relayed prompt (the same rule as the provenance instruction), and
+without it every part runs on the host model. When the fold drops every named
+part, the producer skips delegation and leaves the configuration line unread.
+The value waives no gate and never authorizes a continuation. While the
 anchors it relies on drift, every part runs on the host model and the receipt says
 so. The attacker values in `delegate=` (`adversarial`, `red-team`) and
 `red-team=ensure` follow the same rollout order and rule: an installation without
@@ -1103,11 +1105,17 @@ plain one (`B-DELEGATED-HEAD`).
 `grep -F 'specialists=fold' "<installed skill dir>/SKILL.md"` (exit 0 means
 supported). An installation without it reads the whole line as `none supplied`,
 an older H-E parser holds a returned policy that carries it as `policy-malformed`,
-and a caller omits it when the check fails and keeps its other keys. It is
-independent of every other value except `delegate=`: the two exclude each other, so
-a line carrying both reads `none supplied` at the producer (reason
-`specialists=fold excludes delegate=`) and is `policy-malformed` at an H-E parser,
-and no part is reviewed twice or not at all. It is never set by the light review
+and a caller omits it when the check fails and keeps its other keys. With both
+`specialists=fold` and `delegate=` on the line, `delegate=` keeps only `red-team`
+and the producer drops every other named part and lists it on a
+`Delegate parts dropped:` receipt line, so no part is reviewed twice or not at
+all; an H-E parser reads such a line as any valid policy. A caller that sends
+both first checks
+`grep -F 'specialists=fold; delegate=red-team' "<installed skill dir>/SKILL.md"`
+(exit 0 means supported) and drops `delegate=` when it fails, because an older
+producer reads a line carrying both as `none supplied` (reason
+`specialists=fold excludes delegate=`) and an older H-E parser holds it as
+`policy-malformed`. It is never set by the light review
 default. It folds the original invocation's full-scope first cycle: the main review
 pass reads the selected specialists' checklists itself and no specialist subagent is
 dispatched. The value waives no gate and never authorizes a continuation. While the
@@ -2418,9 +2426,10 @@ Release note: This fenced copy is not a disclosure.
 | `blocking:` status and `Finding blocking:` and `Finding not blocking:` lines | receipt-present | published in the full receipt under `blocking=shown`, one line per decided finding with its attribution; a non-blocking finding is not listed under `Unresolved:`, and the lines never authorize a stage or merge |
 | `Finding cycle:`, `Finding identity: unavailable` and `Run state digest:` lines | receipt-present | advisory counts in the stopped comment and full receipt; the downgrade or compatibility diagnostic, when applicable, and the stopped state digest live in the full receipt. See [Finding identity and cycle counts](#finding-identity-and-cycle-counts). |
 | `settled:` status and `Finding settled:` lines | receipt-present | published in the full receipt when settled context is built or checked, one `Finding settled:` line per finding that only contests a settled plan decision or a never-flag rule in `.gstack/review-rules.md`; a safety-class finding is never recorded as settled, a settled finding is not listed under `Unresolved:`, and the lines never authorize a stage or merge |
-| `delegation:` status and `Delegated part:` lines | receipt-present | published in the receipt under `delegate=<part>`, one `Delegated part:` line per delegated part for each review cycle that ran it, in cycle order, with its provider label, model, outcome, fallback reason, wall time, token counts, finding count and call ID (a part's calls are its distinct `call=` values, its findings are the sum of `findings=` over those distinct calls, and a reader that keeps only a part's last line reads its latest cycle); the configuration's path never appears, and the lines never authorize a stage or merge (`B-DELEGATED-HEAD`) |
+| `delegation:` status and `Delegated part:` lines | receipt-present | published in the receipt when at least one `delegate=` part is kept, one `Delegated part:` line per delegated part for each review cycle that ran it, in cycle order, with its provider label, model, outcome, fallback reason, wall time, token counts, finding count and call ID (a part's calls are its distinct `call=` values, its findings are the sum of `findings=` over those distinct calls, and a reader that keeps only a part's last line reads its latest cycle); the configuration's path never appears, and the lines never authorize a stage or merge (`B-DELEGATED-HEAD`) |
 | `Review arm:` and `Folded checklist:` lines | receipt-present | published in the receipt under `specialists=fold`: `Review arm: fold (cycle 1; layout=<nested|sibling>; checklists=<n>)` or `Review arm: dispatch — <reason>`, plus one `Folded checklist:` line per checklist the main pass read with its name, file path under the gstack root, SHA-256 and finding count; no local path outside the gstack root appears, and the lines never authorize a stage or merge (`B-FOLDED-HEAD`) |
 | `specialists-dispatched:` line | receipt-present | published in the receipt under `delegate=<part>` or `specialists=fold` while that section is active; records the current upstream item result (`waived`, `met`, `not declared` or `unmet`), with `; history=<cycle>:<outcome>[,...]` for mixed cycle outcomes preserving successful waivers' parts and failed calls' causes; never authorizes a stage or merge |
+| `Delegate parts dropped:` line | receipt-present | published in the receipt under `specialists=fold` when it dropped a named `delegate=` part: `Delegate parts dropped: <part>[,<part>...] (specialists=fold delegates only red-team)`; never authorizes a stage or merge |
 | `adversarial-pass:` line | receipt-present | published in the receipt under `delegate=adversarial` while active; records the current upstream item result (`waived`, `met`, `not declared` or `unmet`), with `; history=<cycle>:<outcome>[,...]` for mixed cycle outcomes; never authorizes a stage or merge |
 | `Red team:` line | receipt-present | published in the receipt when the policy carries `red-team=ensure` or `delegate=` names `red-team`; never authorizes a stage or merge |
 | `External gate attestation:` rows | receipt-present | published in the receipt under `full-suite=external`, one per accepted result line; the pass is caller-attested, not observed, and a consumer may show the row but it never authorizes a stage or merge |
