@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.147.4] - 2026-12-04
+
+### Fixed
+
+- `bin/roadmap-audit --scan-state` now computes `git_inferred_freshness` only from `In Progress` and `Current Plan` lines outside Markdown code fences, preventing false positives from inline `## Shipped` groups and fenced examples.
+- The roadmap audit counts Git freshness only in active planning text, excluding fenced examples and multiline link titles.
+
 ## [0.147.3] - 2026-12-04
 
 ### Fixed
