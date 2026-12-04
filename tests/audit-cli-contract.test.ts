@@ -793,3 +793,25 @@ describe('--scan-state git_inferred_freshness state-region scoping', () => {
     expect(scanFreshness(repoV1)).toBe(0);
   });
 });
+
+test('the Future audit still rejects link reference definitions as non-bullet content', () => {
+  const repo = makeEmptyRepo(baseTmp);
+  const definition = '[guide]: /guide "Protocol guide"';
+  writeFileSync(join(repo, 'ROADMAP.md'), [
+    '# Roadmap',
+    '',
+    '## Future',
+    '',
+    '- Keep the [reference guide][guide] with this work.',
+    '',
+    definition,
+    '',
+  ].join('\n'));
+
+  const result = run([repo]);
+  expect(result.exitCode).toBe(0);
+  expect(result.stderr).toBe('');
+  const future = parseAuditSections(result.stdout).find(entry => entry.name === 'FUTURE');
+  expect(future?.body).toContain('STATUS: fail');
+  expect(future?.body).toContain(`- Future contains non-bullet content: "${definition}"`);
+});

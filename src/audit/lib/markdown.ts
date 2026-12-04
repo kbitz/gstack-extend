@@ -66,14 +66,14 @@ export function* planningLines(
         case 'blockquote':
           yield* walk((token as Tokens.Blockquote).tokens, line);
           break;
-        case 'def': // A multiline link reference title can contain heading- or task-shaped text.
         case 'code':
         case 'html':
         case 'space':
           break;
         default: {
           if (topLevel && token.type === 'heading') onHeading?.(line + 1, token as Tokens.Heading);
-          const end = advanceLine(line, token.raw.replace(/\n+$/, ''));
+          // Keep definitions visible to format checks while skipping their continuation text.
+          const end = token.type === 'def' ? line : advanceLine(line, token.raw.replace(/\n+$/, ''));
           // For example, a task checkbox and its text share one source line.
           for (let idx = Math.max(line, lastYieldedLine + 1); idx <= end; idx++) {
             lastYieldedLine = idx;
