@@ -771,7 +771,12 @@ export function parseIncludedHttpResponse(stdout: string, nowMs = Date.now()): P
     const statusMatch = /^HTTP\/\d(?:\.\d)?[ \t]+([1-5]\d{2})(?:[ \t]+(.*))?$/.exec(statusLine);
     if (!statusMatch) break;
 
-    httpStatus = Number.parseInt(statusMatch[1]!, 10);
+    const parsedStatus = Number(statusMatch[1]);
+    remaining = remaining.slice(sepMatch.index + sepMatch[0].length);
+    const proxyPreamble = parsedStatus === 200 && statusMatch[2]?.toLowerCase() === 'connection established';
+    if (parsedStatus < 200 || proxyPreamble) continue;
+
+    httpStatus = parsedStatus;
     httpStatusLine = `HTTP ${httpStatus}`;
     const parsedHeaders: Record<string, string> = Object.create(null);
     for (let i = 1; i < lines.length; i++) {
@@ -784,9 +789,7 @@ export function parseIncludedHttpResponse(stdout: string, nowMs = Date.now()): P
       }
     }
     headers = parsedHeaders;
-    remaining = remaining.slice(sepMatch.index + sepMatch[0].length);
-    const proxyPreamble = httpStatus === 200 && statusMatch[2]?.toLowerCase() === 'connection established';
-    if (httpStatus >= 200 && !proxyPreamble) break;
+    break;
   }
 
   const rateLimit: RateLimitHeaders = {
@@ -809,19 +812,21 @@ export function parseIncludedHttpResponse(stdout: string, nowMs = Date.now()): P
 }
 
 /**
- * Extract strictly an HTTP status line (e.g. `HTTP 502` or `HTTP/2.0 502 Bad Gateway`)
- * from `gh` stderr. Never returns arbitrary stderr prose that could echo variable text.
+ * Read a numeric HTTP status from the final line of gh stderr without
+ * returning the reason phrase or other diagnostic text.
  */
 function extractHttpStatusFromStderr(stderr: string): number | null {
   const lastLine = stderr.trimEnd().split(/\r?\n/).at(-1) ?? '';
   const status = /\(HTTP ([1-5]\d{2})\)$/.exec(lastLine)
-    ?? /^(?:gh: )?HTTP(?:\/\d(?:\.\d)?)? ([1-5]\d{2})$/.exec(lastLine);
+    ?? /^(?:gh: )?HTTP(?:\/\d(?:\.\d)?)? ([1-5]\d{2})(?:[ \t]+[A-Za-z][A-Za-z0-9 -]{0,32})?$/.exec(lastLine);
   return status ? Number(status[1]) : null;
 }
 
 const SECONDARY_RATE_LIMIT_MESSAGE =
   /^(?:You have exceeded a secondary rate limit(?:\.?|\. Please wait a few minutes before you try again\.?)|You have triggered an abuse detection mechanism\.?)$/i;
-const PRIMARY_RATE_LIMIT_MESSAGE = /^API rate limit (?:already )?exceeded(?: for user ID \d+)?\.?$/i;
+const SECONDARY_RATE_LIMIT_PREFIX =
+  /^(?:You have exceeded a secondary rate limit|You have triggered an abuse detection mechanism)\b/i;
+const PRIMARY_RATE_LIMIT_MESSAGE = /^API rate limit (?:already )?exceeded(?: for (?:user|installation) ID \d+)?\.?$/i;
 const GITHUB_TIMEOUT_MESSAGE = /^Something went wrong while executing your query\b/i;
 
 const SAFE_GRAPHQL_MESSAGE_PATTERNS: readonly RegExp[] = [
@@ -1086,7 +1091,7 @@ function matchesKnownTarget(evidence: MutationSuccessEvidence, input: Record<str
 }
 
 function isSecondaryRateLimit(message: unknown): boolean {
-  return typeof message === 'string' && SECONDARY_RATE_LIMIT_MESSAGE.test(message.trim());
+  return typeof message === 'string' && SECONDARY_RATE_LIMIT_PREFIX.test(message.trim());
 }
 
 function isAmbiguousAliasError(error: RawGraphQLError): boolean {
@@ -1154,11 +1159,13 @@ export function sendMutationDocument(
 
   const response = parseIncludedHttpResponse(result.stdout, options?.nowMs);
   const httpStatus = response.httpStatus ?? extractHttpStatusFromStderr(result.stderr);
+  const retryAfter = response.retryAfterSeconds;
+  const positiveRetryAfter = retryAfter !== null && retryAfter > 0 ? retryAfter : null;
   const { errorCode = null, signal = null, exitCode } = result;
   Object.assign(evidence, {
     exitCode, errorCode, signal, httpStatus, httpStatusLine: httpStatus === null ? null : 'HTTP ' + httpStatus,
     requestId: response.requestId, rateLimit: response.rateLimit, retryAfterSeconds: response.retryAfterSeconds,
-    rateLimited: httpStatus === 429, requiredWaitSeconds: httpStatus === 429 ? response.retryAfterSeconds : null,
+    rateLimited: httpStatus === 429, requiredWaitSeconds: httpStatus === 429 ? positiveRetryAfter : null,
   });
 
   if (errorCode !== null || signal !== null || exitCode === null) {
@@ -1196,7 +1203,7 @@ export function sendMutationDocument(
   if (secondary || primary) {
     evidence.rateLimited = true;
     evidence.rateLimitKind = secondary ? 'secondary' : 'primary';
-    evidence.requiredWaitSeconds = response.retryAfterSeconds ??
+    evidence.requiredWaitSeconds = positiveRetryAfter ??
       (secondary ? SECONDARY_RATE_LIMIT_MIN_WAIT_SECONDS : null);
   }
 
@@ -1204,7 +1211,7 @@ export function sendMutationDocument(
     const safeErrors = errors.map((error) => redacted(error, null));
     const withErrors = { errors: safeErrors };
     if (!Object.hasOwn(envelope, 'data')) {
-      const isRateLimitStatus = httpStatus === 403 || httpStatus === 429;
+      const isRateLimitStatus = response.httpStatus === 403 || response.httpStatus === 429;
       const secondaryRejection = isRateLimitStatus && (
         (errors.length === 0 && isSecondaryRateLimit(envelope.message)) ||
         (errors.length > 0 && errors.every((e) => isErrorWithoutPath(e) && isSecondaryRateLimit(e.message)))
@@ -1223,6 +1230,7 @@ export function sendMutationDocument(
 
   const data = envelope.data;
   const unexpectedHttp = httpStatus !== null && (httpStatus < 200 || httpStatus >= 300);
+  const throttledHttp = httpStatus === 429 || (httpStatus === 403 && evidence.rateLimited);
   if (errors.length === 0 && (unexpectedHttp || !result.ok || exitCode !== 0)) {
     return uniform('uncertain', 'unexpected_transport_status');
   }
@@ -1248,7 +1256,7 @@ export function sendMutationDocument(
     if (scoped.length > 0) {
       // An errored create needs reconciliation. A nested error may have
       // bubbled its null up after the mutation already changed state.
-      if (hasData || kind === 'create' || scoped.some(isAmbiguousAliasError)) {
+      if (hasData || kind === 'create' || throttledHttp || scoped.some(isAmbiguousAliasError)) {
         outcomes[key] = { status: 'uncertain', alias, key, reason: 'ambiguous_alias_error' };
       } else {
         const safeScopedErrors = scoped.map((error) => redacted(error, alias));

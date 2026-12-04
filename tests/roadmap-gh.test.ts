@@ -6544,6 +6544,37 @@ describe('Track 118A-1f (T2): mutation runner gateway, builder, transport, class
     expect(result.outcomes['reopen']?.status).toBe('uncertain');
   });
 
+  test('keeps incomplete HTTP preambles and throttled aliases uncertain', () => {
+    const built = buildMutationDocument([
+      { key: 'reopen', kind: 'reopen', input: { issueId: 'I_Expected' } },
+    ]);
+    if (!built.ok) throw new Error(built.detail);
+    const send = (stdout: string, stderr = '') =>
+      sendMutationDocument(built.document, () => ({ ok: false, exitCode: 1, stdout, stderr }));
+    const rejection = '{"errors":[{"type":"RATE_LIMITED"}]}';
+    const timeout = send('HTTP/1.1 200 Connection established\r\n\r\n' + rejection, 'gh: HTTP 502 Bad Gateway');
+    expect(timeout.evidence.httpStatus).toBe(502);
+    expect(timeout.evidence.httpStatusLine).toBe('HTTP 502');
+    expect(timeout.outcomes['reopen']?.status).toBe('uncertain');
+
+    const secondary = send('HTTP/2 403 Forbidden\r\nretry-after: 0\r\n\r\n' + JSON.stringify({
+      message: 'You have exceeded a secondary rate limit. Please wait a few minutes before you try again. Contact support for details.',
+    }));
+    expect(secondary.outcomes['reopen']?.status).toBe('not_sent');
+    expect(secondary.evidence.retryAfterSeconds).toBe(0);
+    expect(secondary.evidence.requiredWaitSeconds).toBe(SECONDARY_RATE_LIMIT_MIN_WAIT_SECONDS);
+    expect(JSON.stringify(secondary)).not.toContain('Contact support');
+
+    const partial = send('HTTP/2 429 Too Many Requests\r\n\r\n' +
+      '{"data":{"m0":null},"errors":[{"path":["m0"],"message":"Too many requests"}]}');
+    expect(partial.evidence.rateLimited).toBe(true);
+    expect(partial.outcomes['reopen']?.status).toBe('uncertain');
+    const restPrimary = send('HTTP/2 403 Forbidden\r\n\r\n' +
+      '{"message":"API rate limit exceeded for installation ID 12345."}');
+    expect(restPrimary.evidence.rateLimitKind).toBe('primary');
+    expect(restPrimary.outcomes['reopen']?.status).toBe('uncertain');
+  });
+
   test('read path runs with no input and default 30 s timeout', () => {
     const seenOpts: Array<{ input?: string; timeoutMs?: number } | undefined> = [];
     const recordingRunner: GhRunner = (args, options) => {
@@ -6641,12 +6672,14 @@ describe('Track 118A-1f (T2): mutation runner gateway, builder, transport, class
     const transpiler = new Bun.Transpiler({ loader: 'ts' });
     // Bun omits both declaration-level and specifier-level type-only imports.
     const staticFromRe =
-      /^[ \t]*(?:import|export)\s+(?:type\s+)?(?:\{[^}]*\}|\*\s+as\s+\w+|\w+)\s*from\s*['"]([^'"]+)['"]/gm;
+      /^[ \t]*(?:import|export)\s+(?:type\s+)?(?:\w+\s*,\s*)?(?:\{[^}]*\}|\*(?:\s+as\s+\w+)?|\w+)\s*from\s*['"]([^'"]+)['"]/gm;
     const dynamicRe = /\b(?:import|require)\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
     const staticSpecifiers = (source: string) => Array.from(source.matchAll(staticFromRe), (match) => match[1]!);
     const fixtureSpecifier = './mutate.ts';
     expect(staticSpecifiers(`import { type MutationKind } from "${fixtureSpecifier}"`)).toEqual([fixtureSpecifier]);
     expect(staticSpecifiers(`export { type MutationKind } from "${fixtureSpecifier}"`)).toEqual([fixtureSpecifier]);
+    expect(staticSpecifiers(`export type * from "${fixtureSpecifier}"`)).toEqual([fixtureSpecifier]);
+    expect(staticSpecifiers(`import Fixture, { type MutationKind } from "${fixtureSpecifier}"`)).toEqual([fixtureSpecifier]);
 
     for (const filePath of tsFiles) {
       if (filePath === join(ROOT, 'src', 'roadmap-gh', 'mutate.ts')) continue;
