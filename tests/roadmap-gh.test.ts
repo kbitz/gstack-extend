@@ -6139,6 +6139,38 @@ function collectAllStrings(value: unknown, out: string[] = []): string[] {
 }
 
 describe('Track 118A-1f (T1): fake GitHub mutation harness & fake gh executable', () => {
+  test('validates even scripted writes and projects successful payloads onto their selection', () => {
+    const fake = createFakeGitHub({ authStatus: 'fixture auth status' });
+    const built = buildMutationDocument([
+      { key: 'create', kind: 'create', input: { repositoryId: fake.getRepoId(), title: 'Fixture title' } },
+    ]);
+    if (!built.ok) throw new Error(built.detail);
+    const { query, variables } = built.document;
+    const send = (document: string) =>
+      fake.ghRunner(['api', 'graphql', '--input', '-'], { input: JSON.stringify({ query: document, variables }) });
+
+    fake.scriptNextMutationResponse({ mode: 'raw', body: '{"fixture":true}' });
+    expect(send(query.replace('issue { id number }', 'issue')).stdout).toContain('undefinedField');
+    expect(fake.listIssues()).toHaveLength(0);
+    expect(send(query).stdout).toBe('{"fixture":true}');
+    const data = JSON.parse(send(query).stdout).data;
+    expect(Object.keys(data.m0.issue)).toEqual(['id', 'number']);
+
+    const restored = createFakeGitHub({ initialState: JSON.parse(JSON.stringify(fake.exportState())) });
+    expect(restored.ghRunner(['auth', 'status']).stdout).toBe('fixture auth status');
+    expect(restored.listIssues()).toEqual(fake.listIssues());
+  });
+
+  test('advances a touched issue timestamp past its seeded value', () => {
+    const fake = createFakeGitHub();
+    const issue = fake.createIssue({ title: 'Fixture issue', state: 'CLOSED', updatedAt: '2026-12-03T12:00:00Z' });
+    const previous = Date.parse(issue.updatedAt);
+    const built = buildMutationDocument([{ key: 'reopen', kind: 'reopen', input: { issueId: issue.id } }]);
+    if (!built.ok) throw new Error(built.detail);
+    expect(sendMutationDocument(built.document, fake.ghRunner).outcomes['reopen']?.status).toBe('done');
+    expect(Date.parse(issue.updatedAt)).toBeGreaterThan(previous);
+  });
+
   test('all nine allowlisted mutations apply to fake state and return success evidence', () => {
     const fake = createFakeGitHub();
     const repoId = fake.getRepoId();
@@ -6428,6 +6460,90 @@ describe('Track 118A-1f (T1): fake GitHub mutation harness & fake gh executable'
 });
 
 describe('Track 118A-1f (T2): mutation runner gateway, builder, transport, classification, and redaction', () => {
+  test('accepts only the built document and preserves every caller key in the result', () => {
+    const built = buildMutationDocument([
+      { key: '__proto__', kind: 'reopen', input: { issueId: 'I_Expected' } },
+    ]);
+    if (!built.ok) throw new Error(built.detail);
+    let calls = 0;
+    const runner: GhRunner = () => {
+      calls++;
+      return { ok: true, exitCode: 0, stdout: '{"data":{"m0":{"issue":{"id":"I_Expected"}}}}', stderr: '' };
+    };
+    const altered = { ...built.document, query: built.document.query.replace('m0:', 'm1:') };
+    expect(sendMutationDocument(altered, runner).refused).toBe(true);
+    expect(calls).toBe(0);
+    const result = sendMutationDocument(built.document, runner);
+    expect(Object.keys(result.outcomes)).toEqual(['__proto__']);
+    expect(result.outcomes['__proto__']?.status).toBe('done');
+    expect(calls).toBe(1);
+
+    const invalidInput = { issueId: 'I_Expected', toString: 'not a schema field' };
+    expect(buildMutationDocument([{ key: 'reopen', kind: 'reopen', input: invalidInput }]).ok).toBe(false);
+    const wrongTarget = sendMutationDocument(built.document, () => ({
+      ok: true, exitCode: 0, stdout: '{"data":{"m0":{"issue":{"id":"I_Different"}}}}', stderr: '',
+    }));
+    expect(wrongTarget.outcomes['__proto__']?.status).toBe('uncertain');
+  });
+
+  test('keeps ambiguous batches uncertain and preserves positive rate-limit evidence', () => {
+    const built = buildMutationDocument([
+      { key: 'create', kind: 'create', input: { repositoryId: 'R_Fake', title: 'Offline create' } },
+      { key: 'reopen', kind: 'reopen', input: { issueId: 'I_Expected' } },
+    ]);
+    if (!built.ok) throw new Error(built.detail);
+    const data = { m0: { issue: { id: 'I_New', number: 31 } }, m1: { issue: { id: 'I_Expected' } } };
+    const send = (body: unknown, status = 200, headers = '') =>
+      sendMutationDocument(built.document, () => ({
+        ok: false, exitCode: 1, stderr: '', stdout: `HTTP/2 ${status}\r\n${headers}\r\n${JSON.stringify(body)}`,
+      }));
+    const states = (result: ReturnType<typeof sendMutationDocument>) =>
+      [result.outcomes['create']?.status, result.outcomes['reopen']?.status];
+
+    expect(states(send({ data: { m0: null, m1: null }, errors: [
+      { path: ['m0'], type: 'NOT_FOUND' },
+      { path: ['m1'], type: 'NOT_FOUND' },
+    ] }))).toEqual(['uncertain', 'failed']);
+    expect(states(send({ data: { ...data, m1: null }, errors: [
+      { path: ['m1', 'issue'], type: 'INTERNAL' },
+    ] }))).toEqual(['done', 'uncertain']);
+    for (const errors of [{ message: 'Malformed' }, ['Malformed'], [{ path: [null, 'm0'], type: 'NOT_FOUND' }]]) {
+      expect(states(send({ data, errors }))).toEqual(['uncertain', 'uncertain']);
+    }
+    expect(states(send({ data }))).toEqual(['uncertain', 'uncertain']);
+    expect(states(send({ message: 'Access denied' }, 403, 'x-ratelimit-remaining: 0\r\n'))).toEqual(['uncertain', 'uncertain']);
+    expect(states(send({ errors: [{ type: 'RATE_LIMITED' }, { type: 'INTERNAL' }] }))).toEqual(['uncertain', 'uncertain']);
+
+    const partialLimit = send({ data: { ...data, m1: null }, errors: [
+      { path: ['m1'], type: 'RATE_LIMITED', message: 'You have exceeded a secondary rate limit.' },
+    ] });
+    expect(states(partialLimit)).toEqual(['done', 'uncertain']);
+    expect(partialLimit.evidence.rateLimitKind).toBe('secondary');
+    expect(partialLimit.evidence.requiredWaitSeconds).toBe(SECONDARY_RATE_LIMIT_MIN_WAIT_SECONDS);
+    const malformedThrottle = sendMutationDocument(built.document, () => ({
+      ok: false, exitCode: 1, stderr: '', stdout: 'HTTP/2 429\r\nretry-after: 120\r\n\r\nPlease wait',
+    }));
+    expect(states(malformedThrottle)).toEqual(['uncertain', 'uncertain']);
+    expect(malformedThrottle.evidence.rateLimited).toBe(true);
+    expect(malformedThrottle.evidence.requiredWaitSeconds).toBe(120);
+  });
+
+  test('keeps the terminal HTTP status and drops free-text evidence', () => {
+    const built = buildMutationDocument([
+      { key: 'reopen', kind: 'reopen', input: { issueId: 'I_Expected' } },
+    ]);
+    if (!built.ok) throw new Error(built.detail);
+    const result = sendMutationDocument(built.document, () => ({
+      ok: false, exitCode: 1, stderr: '',
+      stdout: 'HTTP/2 502 fixture excerpt\r\nx-github-request-id: fixture excerpt\r\nx-ratelimit-resource: fixture excerpt\r\n\r\nHTTP/2 200 OK\r\n\r\n{}',
+    }));
+    expect(result.evidence.httpStatusLine).toBe('HTTP 502');
+    expect(result.evidence.requestId).toBeNull();
+    expect(result.evidence.rateLimit.resource).toBeNull();
+    expect(JSON.stringify(result)).not.toContain('fixture excerpt');
+    expect(result.outcomes['reopen']?.status).toBe('uncertain');
+  });
+
   test('read path runs with no input and default 30 s timeout', () => {
     const seenOpts: Array<{ input?: string; timeoutMs?: number } | undefined> = [];
     const recordingRunner: GhRunner = (args, options) => {
@@ -6523,18 +6639,23 @@ describe('Track 118A-1f (T2): mutation runner gateway, builder, transport, class
       }
     }
     const transpiler = new Bun.Transpiler({ loader: 'ts' });
-    const typeOnlyRe =
-      /^[ \t]*(?:import|export)\s+type\s+(?:\{[^}]*\}|\*\s+as\s+\w+|\w+)\s*from\s*['"]([^'"]+)['"]/gm;
+    // Bun omits both declaration-level and specifier-level type-only imports.
+    const staticFromRe =
+      /^[ \t]*(?:import|export)\s+(?:type\s+)?(?:\{[^}]*\}|\*\s+as\s+\w+|\w+)\s*from\s*['"]([^'"]+)['"]/gm;
     const dynamicRe = /\b(?:import|require)\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+    const staticSpecifiers = (source: string) => Array.from(source.matchAll(staticFromRe), (match) => match[1]!);
+    const fixtureSpecifier = './mutate.ts';
+    expect(staticSpecifiers(`import { type MutationKind } from "${fixtureSpecifier}"`)).toEqual([fixtureSpecifier]);
+    expect(staticSpecifiers(`export { type MutationKind } from "${fixtureSpecifier}"`)).toEqual([fixtureSpecifier]);
 
     for (const filePath of tsFiles) {
       if (filePath === join(ROOT, 'src', 'roadmap-gh', 'mutate.ts')) continue;
       const source = readFileSync(filePath, 'utf8').replace(/^#![^\n]*\n/, '');
       const specifiers = transpiler.scanImports(source).map(({ path }) => path);
-      for (const [, spec] of source.matchAll(typeOnlyRe)) specifiers.push(spec!);
+      specifiers.push(...staticSpecifiers(source));
       for (const [, spec] of source.matchAll(dynamicRe)) specifiers.push(spec!);
       for (const spec of specifiers) {
-        const referencesMutate = /(?:^|\/)mutate(?:\.ts)?$/.test(spec);
+        const referencesMutate = /(?:^|\/)mutate(?:\.[jt]s)?$/.test(spec);
         expect(referencesMutate, `${relative(ROOT, filePath)} must not import mutate.ts (${spec})`).toBe(false);
       }
     }
@@ -6941,7 +7062,7 @@ describe('Track 118A-1f (T2): mutation runner gateway, builder, transport, class
     const fullCanary = `${canaryLine}\nsecond line with ${canaryCore}_TAIL`;
 
     const built = buildMutationDocument([
-      { key: 'c1', kind: 'create', input: { repositoryId: 'R_kgDOFakeRepo01', title: canaryLine, body: fullCanary } },
+      { key: 'c1', kind: 'update', input: { id: 'I_Fixture', title: canaryLine, body: fullCanary } },
     ]);
     expect(built.ok).toBe(true);
     if (!built.ok) return;

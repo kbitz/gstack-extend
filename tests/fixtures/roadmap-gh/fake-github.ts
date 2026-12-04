@@ -117,6 +117,7 @@ export type ScriptedMutationResponse =
     };
 
 export type FakeGitHubSerializedState = {
+  authStatus?: string;
   repoSlug: string;
   repoId: string;
   visibility: string;
@@ -527,7 +528,7 @@ function validateMutationDocumentAgainstSchema(
       };
     }
     for (const sel of call.selections) {
-      if (!(sel.name in payloadSpec.fields)) {
+      if (!Object.hasOwn(payloadSpec.fields, sel.name)) {
         return {
           ok: false,
           message: `Field '${sel.name}' doesn't exist on type '${mutSpec.payloadType}'`,
@@ -543,6 +544,9 @@ function validateMutationDocumentAgainstSchema(
         };
       }
       if (allowedSubfields !== null) {
+        if (!sel.subfields.length) {
+          return { ok: false, message: 'Object payload field requires a nested selection', code: 'undefinedField' };
+        }
         const subSet = new Set(allowedSubfields);
         for (const sub of sel.subfields) {
           if (!subSet.has(sub)) {
@@ -618,15 +622,23 @@ export function createFakeGitHub(opts?: {
   let nextNumber = 100;
   let nextItemIdx = 1;
   let clockTick = 0;
+  let authStatus = opts?.authStatus ?? AUTH_STATUS_WRITE_TXT;
+  let appliedMutationNames: string[] = [];
   let reqSeq = 0;
   const requests: FakeGitHubRequest[] = [];
   const mutationRequests: FakeGitHubMutationRequest[] = [];
   const scriptedResponses: ScriptedMutationResponse[] = [];
 
-  const nextTimestamp = (): string => {
-    clockTick += 1;
-    const baseMs = Date.UTC(2026, 1, 1, 0, 0, 0) + clockTick * 1000;
-    return new Date(baseMs).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const nextTimestamp = (...issues: FakeIssueState[]): string => {
+    const epoch = Date.UTC(2026, 1, 1);
+    clockTick++;
+    for (const issue of issues) {
+      const previous = Date.parse(issue.updatedAt);
+      if (Number.isFinite(previous)) {
+        clockTick = Math.max(clockTick, 1 + Math.floor((previous - epoch) / 1000));
+      }
+    }
+    return new Date(epoch + clockTick * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
   };
 
   const findIssueById = (issueId: string): FakeIssueState | null => {
@@ -762,6 +774,7 @@ export function createFakeGitHub(opts?: {
       }
     }
     return {
+      authStatus,
       repoSlug,
       repoId,
       visibility,
@@ -785,6 +798,7 @@ export function createFakeGitHub(opts?: {
   };
 
   const importState = (snapshot: FakeGitHubSerializedState) => {
+    authStatus = snapshot.authStatus ?? AUTH_STATUS_WRITE_TXT;
     repoSlug = snapshot.repoSlug;
     repoId = snapshot.repoId;
     visibility = snapshot.visibility;
@@ -1008,21 +1022,20 @@ export function createFakeGitHub(opts?: {
       });
     }
 
-    return { ok: false, exitCode: 1, stdout: '', stderr: `FakeGitHub: unexpected read op: ${opName}` };
+    return { ok: false, exitCode: 1, stdout: '', stderr: `FakeGitHub: unexpected gh call: ${args.join(' ')}` };
   };
 
   const applySingleMutation = (
     call: ParsedMutationCall,
     input: Record<string, unknown>,
   ): { ok: true; data: Record<string, unknown> } | { ok: false; type: string; message: string } => {
-    const ts = nextTimestamp();
-
     switch (call.mutationName) {
       case 'createIssue': {
         const targetRepoId = String(input.repositoryId);
         if (targetRepoId !== repoId) {
           return { ok: false, type: 'NOT_FOUND', message: `Could not resolve to a Repository with the node id '${targetRepoId}'.` };
         }
+        const ts = nextTimestamp();
         const rec = createIssue({
           title: String(input.title),
           body: typeof input.body === 'string' ? input.body : '',
@@ -1054,7 +1067,7 @@ export function createFakeGitHub(opts?: {
         }
         if (typeof input.title === 'string') rec.title = input.title;
         if (typeof input.body === 'string') rec.body = input.body;
-        rec.updatedAt = ts;
+        rec.updatedAt = nextTimestamp(rec);
         return {
           ok: true,
           data: {
@@ -1077,7 +1090,7 @@ export function createFakeGitHub(opts?: {
           return { ok: false, type: 'NOT_FOUND', message: `Could not resolve to an Issue with the node id '${String(input.issueId)}'.` };
         }
         rec.state = 'CLOSED';
-        rec.updatedAt = ts;
+        rec.updatedAt = nextTimestamp(rec);
         return {
           ok: true,
           data: {
@@ -1097,7 +1110,7 @@ export function createFakeGitHub(opts?: {
           return { ok: false, type: 'NOT_FOUND', message: `Could not resolve to an Issue with the node id '${String(input.issueId)}'.` };
         }
         rec.state = 'OPEN';
-        rec.updatedAt = ts;
+        rec.updatedAt = nextTimestamp(rec);
         return {
           ok: true,
           data: {
@@ -1123,7 +1136,7 @@ export function createFakeGitHub(opts?: {
         if (rec.projectItemId === null) {
           rec.projectItemId = `PVTI_Fake_${nextItemIdx++}`;
         }
-        rec.updatedAt = ts;
+        rec.updatedAt = nextTimestamp(rec);
         return {
           ok: true,
           data: {
@@ -1160,7 +1173,7 @@ export function createFakeGitHub(opts?: {
         } else {
           return { ok: false, type: 'NOT_FOUND', message: `Could not resolve to a ProjectV2Field with the node id '${fieldId}'.` };
         }
-        rec.updatedAt = ts;
+        rec.updatedAt = nextTimestamp(rec);
         return {
           ok: true,
           data: {
@@ -1188,7 +1201,7 @@ export function createFakeGitHub(opts?: {
         } else {
           return { ok: false, type: 'NOT_FOUND', message: `Could not resolve to a ProjectV2Field with the node id '${fieldId}'.` };
         }
-        rec.updatedAt = ts;
+        rec.updatedAt = nextTimestamp(rec);
         return {
           ok: true,
           data: {
@@ -1208,8 +1221,8 @@ export function createFakeGitHub(opts?: {
         if (!issue.blockedBy.includes(blocker.number)) {
           issue.blockedBy.push(blocker.number);
         }
-        issue.updatedAt = ts;
-        blocker.updatedAt = ts;
+        const timestamp = nextTimestamp(issue, blocker);
+        issue.updatedAt = blocker.updatedAt = timestamp;
         return {
           ok: true,
           data: {
@@ -1226,8 +1239,8 @@ export function createFakeGitHub(opts?: {
           return { ok: false, type: 'NOT_FOUND', message: 'Could not resolve to an Issue for blocked-by link.' };
         }
         issue.blockedBy = issue.blockedBy.filter((n) => n !== blocker.number);
-        issue.updatedAt = ts;
-        blocker.updatedAt = ts;
+        const timestamp = nextTimestamp(issue, blocker);
+        issue.updatedAt = blocker.updatedAt = timestamp;
         return {
           ok: true,
           data: {
@@ -1243,13 +1256,14 @@ export function createFakeGitHub(opts?: {
   };
 
   const ghRunner: GhRunner = (args: string[], options?: GhRunOptions): GhRunResult => {
+    appliedMutationNames = [];
     if (args[0] === '--version') {
       requests.push({ args, opName: null, query: null, vars: {} });
       return { ok: true, exitCode: 0, stdout: 'gh version 2.65.0\n', stderr: '' };
     }
     if (args[0] === 'auth' && args[1] === 'status') {
       requests.push({ args, opName: null, query: null, vars: {} });
-      return { ok: true, exitCode: 0, stdout: opts?.authStatus ?? AUTH_STATUS_WRITE_TXT, stderr: '' };
+      return { ok: true, exitCode: 0, stdout: authStatus, stderr: '' };
     }
     if (args[0] === 'api' && args[1] === 'graphql') {
       const includeHeaders = args.includes('--include') || args.includes('-i');
@@ -1286,7 +1300,9 @@ export function createFakeGitHub(opts?: {
       const rawInput = options?.input ?? '';
       let parsedBody: { query?: unknown; variables?: unknown };
       try {
-        parsedBody = JSON.parse(rawInput) as { query?: unknown; variables?: unknown };
+        const body: unknown = JSON.parse(rawInput);
+        if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new Error('expected an object');
+        parsedBody = body;
       } catch {
         return {
           ok: false,
@@ -1328,32 +1344,6 @@ export function createFakeGitHub(opts?: {
         'x-ratelimit-resource': 'graphql',
       };
 
-      const scripted = scriptedResponses.shift();
-      if (scripted?.mode === 'raw') {
-        const stdout =
-          scripted.rawStdout !== undefined
-            ? scripted.rawStdout
-            : scripted.httpStatus !== undefined && scripted.httpStatus !== null
-              ? formatHttpResponse(
-                  includeHeaders,
-                  scripted.httpStatus,
-                  scripted.httpStatusText ?? 'OK',
-                  { ...baseHeaders, ...(scripted.headers ?? {}) },
-                  scripted.body ?? '',
-                )
-              : (scripted.body ?? '');
-        const exitCode = scripted.exitCode !== undefined ? scripted.exitCode : 0;
-        const ok = scripted.ok !== undefined ? scripted.ok : exitCode === 0;
-        return {
-          ok,
-          exitCode,
-          stdout,
-          stderr: scripted.stderr ?? '',
-          signal: scripted.signal ?? null,
-          errorCode: scripted.errorCode ?? null,
-        };
-      }
-
       const parsedDoc = parseMutationDocument(query);
       if (!parsedDoc.ok) {
         const errBody = JSON.stringify({
@@ -1380,9 +1370,41 @@ export function createFakeGitHub(opts?: {
         };
       }
 
-      const data: Record<string, unknown> = {};
+      const scripted = scriptedResponses.shift();
+      if (scripted?.mode === 'raw') {
+        const stdout =
+          scripted.rawStdout !== undefined
+            ? scripted.rawStdout
+            : scripted.httpStatus !== undefined && scripted.httpStatus !== null
+              ? formatHttpResponse(
+                  includeHeaders,
+                  scripted.httpStatus,
+                  scripted.httpStatusText ?? 'OK',
+                  { ...baseHeaders, ...(scripted.headers ?? {}) },
+                  scripted.body ?? '',
+                )
+              : (scripted.body ?? '');
+        const exitCode = scripted.exitCode !== undefined ? scripted.exitCode : 0;
+        const ok = scripted.ok !== undefined ? scripted.ok : exitCode === 0;
+        return {
+          ok,
+          exitCode,
+          stdout,
+          stderr: scripted.stderr ?? '',
+          signal: scripted.signal ?? null,
+          errorCode: scripted.errorCode ?? null,
+        };
+      }
+
+      const data: Record<string, unknown> = Object.create(null);
       const errors: Array<Record<string, unknown>> = [];
       const overrides = scripted?.mode === 'alias-override' ? scripted.overrides : {};
+
+      const apply = (call: ParsedMutationCall) => {
+        const result = applySingleMutation(call, schemaCheck.resolvedInputs[call.alias]!);
+        if (result.ok) appliedMutationNames.push(call.mutationName);
+        return result;
+      };
 
       for (const call of parsedDoc.calls) {
         const override = overrides[call.alias];
@@ -1398,7 +1420,7 @@ export function createFakeGitHub(opts?: {
             continue;
           }
           if (override.kind === 'nested-error') {
-            const applied = applySingleMutation(call, schemaCheck.resolvedInputs[call.alias]!);
+            const applied = apply(call);
             data[call.alias] = override.data ?? (applied.ok ? applied.data : { issue: { id: 'I_partial' } });
             errors.push({
               ...(override.type ? { type: override.type } : {}),
@@ -1414,9 +1436,14 @@ export function createFakeGitHub(opts?: {
           }
         }
 
-        const applied = applySingleMutation(call, schemaCheck.resolvedInputs[call.alias]!);
+        const applied = apply(call);
         if (applied.ok) {
-          data[call.alias] = applied.data;
+          data[call.alias] = Object.fromEntries(call.selections.map(({ name, subfields }) => {
+            const field = applied.data[name];
+            if (!subfields.length || typeof field !== 'object' || field === null) return [name, field ?? null];
+            const node = field as Record<string, unknown>;
+            return [name, Object.fromEntries(subfields.map((subfield) => [subfield, node[subfield] ?? null]))];
+          }));
         } else {
           data[call.alias] = null;
           errors.push({
@@ -1479,6 +1506,7 @@ export function createFakeGitHub(opts?: {
     setDiscoveryPageSize,
     setAutoAddToProject,
     scriptNextMutationResponse,
+    getAppliedMutationNames: () => appliedMutationNames,
     getIssue,
     listIssues,
     exportState,

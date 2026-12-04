@@ -35,32 +35,18 @@ if (stateFile) {
 }
 
 const pauseOnMutation = process.env.FAKE_GH_PAUSE_ON_MUTATION;
-if (pauseOnMutation && usesStdin && input) {
-  let queryText = '';
-  try {
-    const parsed = JSON.parse(input) as { query?: unknown };
-    if (typeof parsed.query === 'string') queryText = parsed.query;
-  } catch {
-    queryText = '';
+if (pauseOnMutation && fake.getAppliedMutationNames().includes(pauseOnMutation)) {
+  const readyMarker = process.env.FAKE_GH_READY_MARKER;
+  if (readyMarker) {
+    mkdirSync(dirname(readyMarker), { recursive: true });
+    const tmpMarker = `${readyMarker}.tmp.${process.pid}`;
+    writeFileSync(tmpMarker, `paused:${pauseOnMutation}:${process.pid}\n`, 'utf8');
+    renameSync(tmpMarker, readyMarker);
   }
-  const mutationPattern = new RegExp(`\\b${pauseOnMutation.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`);
-  if (mutationPattern.test(queryText)) {
-    const readyMarker = process.env.FAKE_GH_READY_MARKER;
-    if (readyMarker) {
-      mkdirSync(dirname(readyMarker), { recursive: true });
-      const tmpMarker = `${readyMarker}.tmp.${process.pid}`;
-      writeFileSync(tmpMarker, `paused:${pauseOnMutation}:${process.pid}\n`, 'utf8');
-      renameSync(tmpMarker, readyMarker);
-    }
-    // Wait until killed by SIGTERM/SIGKILL (no stdout emitted before kill).
-    setInterval(() => {}, 60_000);
-  } else {
-    if (result.stdout) process.stdout.write(result.stdout);
-    if (result.stderr) process.stderr.write(result.stderr);
-    process.exit(result.exitCode ?? (result.ok ? 0 : 1));
-  }
+  // Wait until killed by SIGTERM/SIGKILL, before returning a response.
+  setInterval(() => {}, 60_000);
 } else {
   if (result.stdout) process.stdout.write(result.stdout);
   if (result.stderr) process.stderr.write(result.stderr);
-  process.exit(result.exitCode ?? (result.ok ? 0 : 1));
+  process.exitCode = result.exitCode ?? (result.ok ? 0 : 1);
 }

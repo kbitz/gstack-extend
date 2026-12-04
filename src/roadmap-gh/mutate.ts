@@ -459,7 +459,7 @@ export function assertAllowlistedMutationDocument(
       fieldName = actual.value;
     }
     if (!ALLOWED_MUTATION_NAMES.has(fieldName)) {
-      return { ok: false, detail: `mutation field '${fieldName}' is not in MUTATION_TABLE` };
+      return { ok: false, detail: 'mutation field is not in MUTATION_TABLE' };
     }
     mutationNames.push(fieldName);
 
@@ -514,16 +514,16 @@ function validateInputForEntry(
 
   const sanitized: Record<string, unknown> = {};
   for (const fieldName of Object.keys(input)) {
-    if (!(fieldName in entry.inputFields)) {
+    if (!Object.hasOwn(entry.inputFields, fieldName)) {
       return {
         ok: false,
-        detail: `request[${index}] (${entry.kind}): unexpected input field '${fieldName}' for ${entry.inputType}`,
+        detail: `request[${index}] (${entry.kind}): unexpected input field for ${entry.inputType}`,
       };
     }
   }
 
   for (const [fieldName, rule] of Object.entries(entry.inputFields)) {
-    const val = input[fieldName];
+    const val = Object.hasOwn(input, fieldName) ? input[fieldName] : undefined;
     if (val === undefined) {
       if (rule.required) {
         return {
@@ -574,7 +574,7 @@ function validateInputForEntry(
         if (!allowedNested.has(k)) {
           return {
             ok: false,
-            detail: `request[${index}] (${entry.kind}): unexpected ProjectV2FieldValue field '${k}'`,
+            detail: `request[${index}] (${entry.kind}): unexpected ProjectV2FieldValue field`,
           };
         }
       }
@@ -734,7 +734,7 @@ function parseOptionalInt(value: string | undefined): number | null {
   const trimmed = value.trim();
   if (!/^\d+$/.test(trimmed)) return null;
   const parsed = Number.parseInt(trimmed, 10);
-  return Number.isFinite(parsed) ? parsed : null;
+  return Number.isSafeInteger(parsed) ? parsed : null;
 }
 
 function parseRetryAfterSeconds(value: string | undefined, nowMs: number): number | null {
@@ -742,7 +742,7 @@ function parseRetryAfterSeconds(value: string | undefined, nowMs: number): numbe
   const trimmed = value.trim();
   if (/^\d+$/.test(trimmed)) {
     const secs = Number.parseInt(trimmed, 10);
-    return Number.isFinite(secs) && secs >= 0 ? secs : null;
+    return Number.isSafeInteger(secs) ? secs : null;
   }
   const dateMs = Date.parse(trimmed);
   if (Number.isFinite(dateMs)) {
@@ -762,18 +762,18 @@ export function parseIncludedHttpResponse(stdout: string, nowMs = Date.now()): P
   let httpStatusLine: string | null = null;
   let headers: Record<string, string> = {};
 
-  while (/^HTTP\/\d(?:\.\d)?\s+\d{3}\b/.test(remaining)) {
+  while (/^HTTP\/\d(?:\.\d)?[ \t]+[1-5]\d{2}\b/.test(remaining)) {
     const sepMatch = /\r?\n\r?\n/.exec(remaining);
     if (!sepMatch) break;
     const headerBlock = remaining.slice(0, sepMatch.index);
     const lines = headerBlock.split(/\r?\n/);
     const statusLine = lines[0]!.trim();
-    const statusMatch = /^HTTP\/\d(?:\.\d)?\s+(\d{3})(?:\s+(.*))?$/.exec(statusLine);
+    const statusMatch = /^HTTP\/\d(?:\.\d)?[ \t]+([1-5]\d{2})(?:[ \t]+(.*))?$/.exec(statusLine);
     if (!statusMatch) break;
 
     httpStatus = Number.parseInt(statusMatch[1]!, 10);
-    httpStatusLine = statusLine;
-    const parsedHeaders: Record<string, string> = {};
+    httpStatusLine = `HTTP ${httpStatus}`;
+    const parsedHeaders: Record<string, string> = Object.create(null);
     for (let i = 1; i < lines.length; i++) {
       const line = lines[i]!;
       const colon = line.indexOf(':');
@@ -785,6 +785,8 @@ export function parseIncludedHttpResponse(stdout: string, nowMs = Date.now()): P
     }
     headers = parsedHeaders;
     remaining = remaining.slice(sepMatch.index + sepMatch[0].length);
+    const proxyPreamble = httpStatus === 200 && statusMatch[2]?.toLowerCase() === 'connection established';
+    if (httpStatus >= 200 && !proxyPreamble) break;
   }
 
   const rateLimit: RateLimitHeaders = {
@@ -792,7 +794,7 @@ export function parseIncludedHttpResponse(stdout: string, nowMs = Date.now()): P
     remaining: parseOptionalInt(headers['x-ratelimit-remaining']),
     used: parseOptionalInt(headers['x-ratelimit-used']),
     reset: parseOptionalInt(headers['x-ratelimit-reset']),
-    resource: headers['x-ratelimit-resource']?.trim() || null,
+    resource: headers['x-ratelimit-resource'] === 'graphql' ? 'graphql' : null,
   };
 
   return {
@@ -802,7 +804,7 @@ export function parseIncludedHttpResponse(stdout: string, nowMs = Date.now()): P
     body: remaining,
     retryAfterSeconds: parseRetryAfterSeconds(headers['retry-after'], nowMs),
     rateLimit,
-    requestId: headers['x-github-request-id']?.trim() || null,
+    requestId: safeRequestId(headers['x-github-request-id']),
   };
 }
 
@@ -810,34 +812,30 @@ export function parseIncludedHttpResponse(stdout: string, nowMs = Date.now()): P
  * Extract strictly an HTTP status line (e.g. `HTTP 502` or `HTTP/2.0 502 Bad Gateway`)
  * from `gh` stderr. Never returns arbitrary stderr prose that could echo variable text.
  */
-function extractHttpStatusFromStderr(stderr: string): { status: number | null; statusLine: string | null } {
-  if (!stderr) return { status: null, statusLine: null };
-  for (const rawLine of stderr.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    const direct = /^(HTTP(?:\/\d(?:\.\d)?)?\s+(\d{3})(?:\s+[A-Za-z][A-Za-z0-9 -]{0,32})?)$/.exec(line);
-    if (direct) {
-      return { status: Number.parseInt(direct[2]!, 10), statusLine: direct[1]! };
-    }
-    const parenthesized = /\(HTTP\s+(\d{3})\)/.exec(line);
-    if (parenthesized) {
-      const code = Number.parseInt(parenthesized[1]!, 10);
-      return { status: code, statusLine: `HTTP ${code}` };
-    }
-  }
-  return { status: null, statusLine: null };
+function extractHttpStatusFromStderr(stderr: string): number | null {
+  const lastLine = stderr.trimEnd().split(/\r?\n/).at(-1) ?? '';
+  const status = /\(HTTP ([1-5]\d{2})\)$/.exec(lastLine)
+    ?? /^(?:gh: )?HTTP(?:\/\d(?:\.\d)?)? ([1-5]\d{2})$/.exec(lastLine);
+  return status ? Number(status[1]) : null;
 }
 
+const SECONDARY_RATE_LIMIT_MESSAGE =
+  /^(?:You have exceeded a secondary rate limit(?:\.?|\. Please wait a few minutes before you try again\.?)|You have triggered an abuse detection mechanism\.?)$/i;
+const PRIMARY_RATE_LIMIT_MESSAGE = /^API rate limit (?:already )?exceeded(?: for user ID \d+)?\.?$/i;
+const GITHUB_TIMEOUT_MESSAGE = /^Something went wrong while executing your query\b/i;
+
 const SAFE_GRAPHQL_MESSAGE_PATTERNS: readonly RegExp[] = [
-  /^API rate limit (?:already )?exceeded(?:\s+for\s+user\s+ID\s+\d+)?\.?$/i,
-  /^You have exceeded a secondary rate limit(?:\.\s+Please wait a few minutes before you try again\.?)?$/i,
-  /^Something went wrong while executing your query(?:\.\s+This may be the result of a timeout, or it could be a GitHub bug\.(?:\s+Please include [A-F0-9:]+ when reporting this issue\.?)?)?$/i,
-  /^Field '[A-Za-z_][A-Za-z0-9_]*' doesn't exist on type '[A-Za-z_][A-Za-z0-9_]*'$/,
-  /^InputObject '[A-Za-z_][A-Za-z0-9_]*' doesn't accept argument '[A-Za-z_][A-Za-z0-9_]*'$/,
-  /^Argument '[A-Za-z_][A-Za-z0-9_]*' on InputObject '[A-Za-z_][A-Za-z0-9_]*' is required\.$/,
-  /^Variable \$[A-Za-z_][A-Za-z0-9_]* is declared by [A-Za-z_][A-Za-z0-9_]* but not used$/,
-  /^Variable \$[A-Za-z_][A-Za-z0-9_]* is not defined$/,
-  /^Could not resolve to a (?:Repository|Issue|ProjectV2|ProjectV2Item|ProjectV2Field) with the (?:node id|number of) '[A-Za-z0-9_:-]+'\.?$/,
+  /^API rate limit (?:already )?exceeded\.?$/i,
+  SECONDARY_RATE_LIMIT_MESSAGE,
+  /^Something went wrong while executing your query\.?$/i,
 ];
+
+function safeRequestId(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const id = value.trim();
+  const safe = boundedDiagnostic(id, 81);
+  return /^[A-Z0-9]{1,24}(?::[A-Z0-9]{1,24}){1,6}$/.test(id) && id.length <= 80 && safe === id ? id : null;
+}
 
 const PRE_EXECUTION_EXTENSION_CODES = new Set([
   'parseError',
@@ -886,17 +884,10 @@ function sanitizeGraphQLErrorType(rawType: unknown): string | null {
   return null;
 }
 
-function sanitizeGraphQLErrorPath(rawPath: unknown): Array<string | number> {
-  if (!Array.isArray(rawPath)) return [];
-  const clean: Array<string | number> = [];
-  for (const seg of rawPath) {
-    if (typeof seg === 'number' && Number.isInteger(seg) && seg >= 0) {
-      clean.push(seg);
-    } else if (typeof seg === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(seg)) {
-      clean.push(seg);
-    }
-  }
-  return clean;
+function validGraphQLErrorPath(rawPath: unknown): rawPath is Array<string | number> {
+  return Array.isArray(rawPath) && rawPath.length > 0 && rawPath.every((segment) =>
+    typeof segment === 'number' ? Number.isSafeInteger(segment) && segment >= 0
+      : typeof segment === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(segment));
 }
 
 function allowlistedGraphQLMessage(rawMessage: unknown): string | null {
@@ -941,7 +932,7 @@ function redactWriteError(
 ): RedactedWriteError {
   const type = sanitizeGraphQLErrorType(err.type);
   const extensionCode = extractExtensionCode(err);
-  const path = sanitizeGraphQLErrorPath(err.path);
+  const path = validGraphQLErrorPath(err.path) ? err.path : [];
   const safeMsg = allowlistedGraphQLMessage(err.message);
   const localDesc = buildLocalErrorDescription({ type, extensionCode, alias, path, httpStatus });
   const message = safeMsg
@@ -1057,484 +1048,222 @@ function makeUniformOutcomes(
   status: 'uncertain' | 'not_sent',
   reason: string,
 ): Record<string, MutationAliasOutcome> {
-  const outcomes: Record<string, MutationAliasOutcome> = {};
-  for (const entry of doc.entries) {
-    outcomes[entry.key] = { status, alias: entry.alias, key: entry.key, reason };
+  return Object.fromEntries(doc.entries.map(({ alias, key }) => [key, { status, alias, key, reason }]));
+}
+
+/** Require the writable request, its variables, and the response binding to agree. */
+function validateForSend(doc: BuiltMutationDocument): BuiltMutationDocument | null {
+  if (doc.entries.length > MAX_MUTATIONS_PER_DOCUMENT) return null;
+  const rebuilt = buildMutationDocument(doc.entries.map(({ key, kind, variableName }) => ({
+    key,
+    kind,
+    input: doc.variables[variableName] as MutationInputByKind[MutationKind],
+  })), { operationName: doc.operationName });
+  if (!rebuilt.ok) return null;
+  const expected = rebuilt.document;
+  if (doc.query !== expected.query ||
+      Object.keys(doc.variables).length !== expected.entries.length ||
+      Object.keys(doc.aliasToKey).length !== expected.entries.length) return null;
+  const exactBinding = expected.entries.every((entry, index) => {
+    const original = doc.entries[index]!;
+    return entry.alias === original.alias && entry.variableName === original.variableName &&
+      entry.mutationName === original.mutationName && doc.aliasToKey[entry.alias] === entry.key;
+  });
+  return exactBinding ? expected : null;
+}
+
+function matchesKnownTarget(evidence: MutationSuccessEvidence, input: Record<string, unknown>): boolean {
+  switch (evidence.kind) {
+    case 'create':
+      return true;
+    case 'node':
+      return evidence.nodeId === (input.id ?? input.issueId);
+    case 'project-item':
+      return input.itemId === undefined || evidence.projectItemId === input.itemId;
+    case 'blocked-by':
+      return evidence.nodeId === input.issueId && evidence.blockingIssueId === input.blockingIssueId;
   }
-  return outcomes;
+}
+
+function isSecondaryRateLimit(message: unknown): boolean {
+  return typeof message === 'string' && SECONDARY_RATE_LIMIT_MESSAGE.test(message.trim());
+}
+
+function isAmbiguousAliasError(error: RawGraphQLError): boolean {
+  return (validGraphQLErrorPath(error.path) && error.path.length > 1) ||
+    error.type === 'RATE_LIMITED' || error.type === 'INTERNAL' || error.type === 'SERVICE_UNAVAILABLE' ||
+    isSecondaryRateLimit(error.message) ||
+    (typeof error.message === 'string' && GITHUB_TIMEOUT_MESSAGE.test(error.message.trim()));
 }
 
 /**
- * Send one built mutation document through an injected `GhRunner`, parse its
- * `--include` headers and GraphQL response, and classify each operation into
- * `done`, `failed`, `uncertain`, or `not_sent`.
+ * Send one built mutation document through an injected GhRunner and classify
+ * its response. Rate-limit evidence is independent of whether a write may
+ * already have happened. Only a positively identified pre-execution rejection
+ * can make the result safe to resend.
  */
 export function sendMutationDocument(
-  doc: BuiltMutationDocument,
+  candidate: BuiltMutationDocument,
   runner: GhRunner,
   options?: SendMutationOptions,
 ): MutationSendResult {
-  const emptyRateLimit: RateLimitHeaders = {
-    limit: null,
-    remaining: null,
-    used: null,
-    reset: null,
-    resource: null,
+  const evidence: MutationRequestEvidence = {
+    exitCode: null, signal: null, errorCode: null, httpStatus: null, httpStatusLine: null,
+    requestId: null, retryAfterSeconds: null, rateLimit: {
+      limit: null, remaining: null, used: null, reset: null, resource: null,
+    },
+    rateLimited: false, rateLimitKind: null, requiredWaitSeconds: null, diagnostic: null,
   };
 
-  const guard = assertAllowlistedMutationDocument(doc.query);
-  if (!guard.ok) {
-    const refusalDetail = `refused non-allowlisted mutation document: ${guard.detail}`;
+  const doc = validateForSend(candidate);
+  if (!doc) {
+    const refusalDetail = 'refused a mutation document that did not match its validated batch';
+    evidence.diagnostic = refusalDetail;
     return {
-      refused: true,
-      refusalDetail,
-      outcomes: makeUniformOutcomes(doc, 'not_sent', 'mutation_not_allowlisted'),
-      evidence: {
-        exitCode: null,
-        signal: null,
-        errorCode: null,
-        httpStatus: null,
-        httpStatusLine: null,
-        requestId: null,
-        retryAfterSeconds: null,
-        rateLimit: emptyRateLimit,
-        rateLimited: false,
-        rateLimitKind: null,
-        requiredWaitSeconds: null,
-        diagnostic: refusalDetail,
-      },
+      refused: true, refusalDetail, evidence,
+      outcomes: makeUniformOutcomes(candidate, 'not_sent', 'invalid_mutation_document'),
     };
   }
 
-  const requestBody = JSON.stringify({ query: doc.query, variables: doc.variables });
-  const res: GhRunResult = runner([...MUTATION_GH_ARGV], {
-    cwd: options?.cwd,
-    env: options?.env,
-    input: requestBody,
-    timeoutMs: options?.timeoutMs ?? MUTATION_TIMEOUT_MS,
+  const diagnostic = (details: { errors?: RedactedWriteError[]; parseError?: boolean; reason?: string }) =>
+    formatWriteBatchDiagnostic({
+      operationName: doc.operationName, exitCode: evidence.exitCode, requestId: evidence.requestId,
+      httpStatusLine: evidence.httpStatusLine, ...details,
+    });
+
+  const uniform = (
+    status: 'uncertain' | 'not_sent',
+    reason: string,
+    details: Parameters<typeof diagnostic>[0] = { reason },
+  ): MutationSendResult => {
+    evidence.diagnostic = diagnostic(details);
+    return { refused: false, outcomes: makeUniformOutcomes(doc, status, reason), evidence };
+  };
+
+  let result: GhRunResult;
+  try {
+    result = runner([...MUTATION_GH_ARGV], {
+      cwd: options?.cwd,
+      env: options?.env,
+      input: JSON.stringify({ query: doc.query, variables: doc.variables }),
+      timeoutMs: options?.timeoutMs ?? MUTATION_TIMEOUT_MS,
+    });
+  } catch {
+    return uniform('uncertain', 'spawn_error');
+  }
+
+  const response = parseIncludedHttpResponse(result.stdout, options?.nowMs);
+  const httpStatus = response.httpStatus ?? extractHttpStatusFromStderr(result.stderr);
+  const { errorCode = null, signal = null, exitCode } = result;
+  Object.assign(evidence, {
+    exitCode, errorCode, signal, httpStatus, httpStatusLine: httpStatus === null ? null : 'HTTP ' + httpStatus,
+    requestId: response.requestId, rateLimit: response.rateLimit, retryAfterSeconds: response.retryAfterSeconds,
+    rateLimited: httpStatus === 429, requiredWaitSeconds: httpStatus === 429 ? response.retryAfterSeconds : null,
   });
 
-  const signal = res.signal ?? null;
-  const errorCode = res.errorCode ?? null;
-  const stderrHttp = extractHttpStatusFromStderr(res.stderr);
-
-  // Spawn timeout, signal kill, or spawn error -> uncertain regardless of stderr text.
-  if (errorCode === 'ETIMEDOUT' || signal !== null || (!res.ok && res.exitCode === null)) {
+  if (errorCode !== null || signal !== null || exitCode === null) {
     const reason = errorCode === 'ETIMEDOUT' || signal !== null ? 'spawn_timeout_or_signal' : 'spawn_error';
-    const diagnostic = formatWriteBatchDiagnostic({
-      operationName: doc.operationName,
-      exitCode: res.exitCode,
-      requestId: null,
-      httpStatusLine: stderrHttp.statusLine,
-      reason: `${reason}${errorCode ? ` errorCode=${errorCode}` : ''}${signal ? ` signal=${signal}` : ''}`,
-    });
-    return {
-      refused: false,
-      outcomes: makeUniformOutcomes(doc, 'uncertain', reason),
-      evidence: {
-        exitCode: res.exitCode,
-        signal,
-        errorCode,
-        httpStatus: stderrHttp.status,
-        httpStatusLine: stderrHttp.statusLine,
-        requestId: null,
-        retryAfterSeconds: null,
-        rateLimit: emptyRateLimit,
-        rateLimited: false,
-        rateLimitKind: null,
-        requiredWaitSeconds: null,
-        diagnostic,
-      },
-    };
+    return uniform('uncertain', reason);
   }
-
-  const parsedHttp = parseIncludedHttpResponse(res.stdout, options?.nowMs ?? Date.now());
-  const httpStatus = parsedHttp.httpStatus ?? stderrHttp.status;
-  const httpStatusLine = parsedHttp.httpStatusLine ?? stderrHttp.statusLine;
-
-  // Any 5xx (including GitHub's HTTP 502 timeout body) is always uncertain, never not_sent.
   if (httpStatus !== null && httpStatus >= 500) {
-    const diagnostic = formatWriteBatchDiagnostic({
-      operationName: doc.operationName,
-      exitCode: res.exitCode,
-      requestId: parsedHttp.requestId,
-      httpStatusLine,
-      reason: `http_${httpStatus}`,
-    });
-    return {
-      refused: false,
-      outcomes: makeUniformOutcomes(doc, 'uncertain', `http_${httpStatus}`),
-      evidence: {
-        exitCode: res.exitCode,
-        signal,
-        errorCode,
-        httpStatus,
-        httpStatusLine,
-        requestId: parsedHttp.requestId,
-        retryAfterSeconds: parsedHttp.retryAfterSeconds,
-        rateLimit: parsedHttp.rateLimit,
-        rateLimited: false,
-        rateLimitKind: null,
-        requiredWaitSeconds: null,
-        diagnostic,
-      },
-    };
+    return uniform('uncertain', 'http_' + httpStatus);
   }
 
-  let parsedJson: unknown;
+  let envelope: unknown;
   try {
-    parsedJson = JSON.parse(parsedHttp.body);
+    envelope = JSON.parse(response.body);
   } catch {
-    const diagnostic = formatWriteBatchDiagnostic({
-      operationName: doc.operationName,
-      exitCode: res.exitCode,
-      requestId: parsedHttp.requestId,
-      httpStatusLine,
-      parseError: true,
-    });
-    return {
-      refused: false,
-      outcomes: makeUniformOutcomes(doc, 'uncertain', 'non_json_response'),
-      evidence: {
-        exitCode: res.exitCode,
-        signal,
-        errorCode,
-        httpStatus,
-        httpStatusLine,
-        requestId: parsedHttp.requestId,
-        retryAfterSeconds: parsedHttp.retryAfterSeconds,
-        rateLimit: parsedHttp.rateLimit,
-        rateLimited: false,
-        rateLimitKind: null,
-        requiredWaitSeconds: null,
-        diagnostic,
-      },
-    };
+    return uniform('uncertain', 'non_json_response', { parseError: true });
+  }
+  if (!isPlainObject(envelope)) {
+    return uniform('uncertain', 'non_object_json', { parseError: true });
   }
 
-  if (!isPlainObject(parsedJson)) {
-    const diagnostic = formatWriteBatchDiagnostic({
-      operationName: doc.operationName,
-      exitCode: res.exitCode,
-      requestId: parsedHttp.requestId,
-      httpStatusLine,
-      parseError: true,
-    });
-    return {
-      refused: false,
-      outcomes: makeUniformOutcomes(doc, 'uncertain', 'non_object_json'),
-      evidence: {
-        exitCode: res.exitCode,
-        signal,
-        errorCode,
-        httpStatus,
-        httpStatusLine,
-        requestId: parsedHttp.requestId,
-        retryAfterSeconds: parsedHttp.retryAfterSeconds,
-        rateLimit: parsedHttp.rateLimit,
-        rateLimited: false,
-        rateLimitKind: null,
-        requiredWaitSeconds: null,
-        diagnostic,
-      },
-    };
+  evidence.requestId ??= safeRequestId(envelope.requestId) ??
+    (isPlainObject(envelope.extensions) ? safeRequestId(envelope.extensions.requestId) : null);
+  if (Object.hasOwn(envelope, 'errors') &&
+      (!Array.isArray(envelope.errors) || !envelope.errors.every(isPlainObject))) {
+    return uniform('uncertain', 'malformed_graphql_errors');
   }
 
-  const envelopeRequestId =
-    typeof parsedJson.requestId === 'string' && parsedJson.requestId.trim() !== ''
-      ? parsedJson.requestId.trim()
-      : isPlainObject(parsedJson.extensions) &&
-          typeof parsedJson.extensions.requestId === 'string' &&
-          parsedJson.extensions.requestId.trim() !== ''
-        ? parsedJson.extensions.requestId.trim()
-        : parsedHttp.requestId;
-
-  const hasDataKey = Object.prototype.hasOwnProperty.call(parsedJson, 'data');
-
-  // REST-shaped secondary-limit or primary-limit 403/429 with no data key -> not_sent + rate_limited.
-  if ((httpStatus === 403 || httpStatus === 429) && !hasDataKey) {
-    const rawMessage = typeof parsedJson.message === 'string' ? parsedJson.message : '';
-    const isSecondary = /secondary rate limit|abuse detection/i.test(rawMessage);
-    const isPrimaryRest =
-      !isSecondary &&
-      (/API rate limit exceeded|rate limit/i.test(rawMessage) ||
-        (httpStatus === 429 && parsedHttp.retryAfterSeconds !== null) ||
-        parsedHttp.rateLimit.remaining === 0);
-
-    if (isSecondary || isPrimaryRest) {
-      const rateLimitKind: 'primary' | 'secondary' = isSecondary ? 'secondary' : 'primary';
-      const requiredWaitSeconds =
-        parsedHttp.retryAfterSeconds !== null && parsedHttp.retryAfterSeconds > 0
-          ? parsedHttp.retryAfterSeconds
-          : isSecondary
-            ? SECONDARY_RATE_LIMIT_MIN_WAIT_SECONDS
-            : null;
-      const diagnostic = formatWriteBatchDiagnostic({
-        operationName: doc.operationName,
-        exitCode: res.exitCode,
-        requestId: envelopeRequestId,
-        httpStatusLine,
-        reason: isSecondary ? 'secondary_rate_limit' : 'primary_rate_limit',
-      });
-      return {
-        refused: false,
-        outcomes: makeUniformOutcomes(doc, 'not_sent', 'rate_limited'),
-        evidence: {
-          exitCode: res.exitCode,
-          signal,
-          errorCode,
-          httpStatus,
-          httpStatusLine,
-          requestId: envelopeRequestId,
-          retryAfterSeconds: parsedHttp.retryAfterSeconds,
-          rateLimit: parsedHttp.rateLimit,
-          rateLimited: true,
-          rateLimitKind,
-          requiredWaitSeconds,
-          diagnostic,
-        },
-      };
-    }
+  const errors: RawGraphQLError[] = Array.isArray(envelope.errors) ? envelope.errors : [];
+  const redacted = (error: RawGraphQLError, alias: string | null) =>
+    redactWriteError(error, alias, evidence.requestId, httpStatus);
+  const secondary = isSecondaryRateLimit(envelope.message) || errors.some((error) => isSecondaryRateLimit(error.message));
+  const primary = errors.some((error) => error.type === 'RATE_LIMITED') ||
+    ((httpStatus === 403 || httpStatus === 429) &&
+      typeof envelope.message === 'string' && PRIMARY_RATE_LIMIT_MESSAGE.test(envelope.message.trim()));
+  if (secondary || primary) {
+    evidence.rateLimited = true;
+    evidence.rateLimitKind = secondary ? 'secondary' : 'primary';
+    evidence.requiredWaitSeconds = response.retryAfterSeconds ??
+      (secondary ? SECONDARY_RATE_LIMIT_MIN_WAIT_SECONDS : null);
   }
 
-  const rawErrors: RawGraphQLError[] = Array.isArray(parsedJson.errors)
-    ? parsedJson.errors.filter((e): e is RawGraphQLError => isPlainObject(e))
-    : [];
-
-  // No usable `data` object (absent, null, string, array, etc.)
-  if (!isPlainObject(parsedJson.data)) {
-    // Only positively recognized pre-execution rejections with NO `data` key give `not_sent`.
-    if (!hasDataKey && rawErrors.length > 0 && rawErrors.every(isErrorWithoutPath)) {
-      const isPrimaryGraphQLRateLimit = rawErrors.some((e) => sanitizeGraphQLErrorType(e.type) === 'RATE_LIMITED');
-      if (isPrimaryGraphQLRateLimit) {
-        const redactedErrors = rawErrors.map((e) => redactWriteError(e, null, envelopeRequestId, httpStatus));
-        const diagnostic = formatWriteBatchDiagnostic({
-          operationName: doc.operationName,
-          exitCode: res.exitCode,
-          requestId: envelopeRequestId,
-          httpStatusLine,
-          errors: redactedErrors,
-        });
-        const requiredWaitSeconds =
-          parsedHttp.retryAfterSeconds !== null && parsedHttp.retryAfterSeconds > 0
-            ? parsedHttp.retryAfterSeconds
-            : null;
-        return {
-          refused: false,
-          outcomes: makeUniformOutcomes(doc, 'not_sent', 'rate_limited'),
-          evidence: {
-            exitCode: res.exitCode,
-            signal,
-            errorCode,
-            httpStatus,
-            httpStatusLine,
-            requestId: envelopeRequestId,
-            retryAfterSeconds: parsedHttp.retryAfterSeconds,
-            rateLimit: parsedHttp.rateLimit,
-            rateLimited: true,
-            rateLimitKind: 'primary',
-            requiredWaitSeconds,
-            diagnostic,
-          },
-        };
+  if (!isPlainObject(envelope.data)) {
+    const safeErrors = errors.map((error) => redacted(error, null));
+    const withErrors = { errors: safeErrors };
+    if (!Object.hasOwn(envelope, 'data')) {
+      const isRateLimitStatus = httpStatus === 403 || httpStatus === 429;
+      const secondaryRejection = isRateLimitStatus && (
+        (errors.length === 0 && isSecondaryRateLimit(envelope.message)) ||
+        (errors.length > 0 && errors.every((e) => isErrorWithoutPath(e) && isSecondaryRateLimit(e.message)))
+      );
+      const typedRateLimitRejection = errors.length > 0 &&
+        errors.every((e) => isErrorWithoutPath(e) && e.type === 'RATE_LIMITED');
+      if (secondaryRejection || typedRateLimitRejection) {
+        return uniform('not_sent', 'rate_limited', safeErrors.length ? withErrors : { reason: 'secondary_rate_limit' });
       }
-
-      if (rawErrors.every(isPreExecutionValidationError)) {
-        const redactedErrors = rawErrors.map((e) => redactWriteError(e, null, envelopeRequestId, httpStatus));
-        const diagnostic = formatWriteBatchDiagnostic({
-          operationName: doc.operationName,
-          exitCode: res.exitCode,
-          requestId: envelopeRequestId,
-          httpStatusLine,
-          errors: redactedErrors,
-        });
-        return {
-          refused: false,
-          outcomes: makeUniformOutcomes(doc, 'not_sent', 'pre_execution_validation_error'),
-          evidence: {
-            exitCode: res.exitCode,
-            signal,
-            errorCode,
-            httpStatus,
-            httpStatusLine,
-            requestId: envelopeRequestId,
-            retryAfterSeconds: parsedHttp.retryAfterSeconds,
-            rateLimit: parsedHttp.rateLimit,
-            rateLimited: false,
-            rateLimitKind: null,
-            requiredWaitSeconds: null,
-            diagnostic,
-          },
-        };
+      if (errors.length > 0 && errors.every(isPreExecutionValidationError)) {
+        return uniform('not_sent', 'pre_execution_validation_error', withErrors);
       }
     }
-
-    // Any other non-object data (data: null, absent, string, non-GraphQL JSON, etc.) -> uncertain.
-    const redactedErrors = rawErrors.map((e) => redactWriteError(e, null, envelopeRequestId, httpStatus));
-    const diagnostic = formatWriteBatchDiagnostic({
-      operationName: doc.operationName,
-      exitCode: res.exitCode,
-      requestId: envelopeRequestId,
-      httpStatusLine,
-      errors: redactedErrors.length > 0 ? redactedErrors : undefined,
-      reason: redactedErrors.length === 0 ? 'missing_or_invalid_data' : undefined,
-    });
-    return {
-      refused: false,
-      outcomes: makeUniformOutcomes(doc, 'uncertain', 'missing_or_invalid_data'),
-      evidence: {
-        exitCode: res.exitCode,
-        signal,
-        errorCode,
-        httpStatus,
-        httpStatusLine,
-        requestId: envelopeRequestId,
-        retryAfterSeconds: parsedHttp.retryAfterSeconds,
-        rateLimit: parsedHttp.rateLimit,
-        rateLimited: false,
-        rateLimitKind: null,
-        requiredWaitSeconds: null,
-        diagnostic,
-      },
-    };
+    return uniform('uncertain', 'missing_or_invalid_data', safeErrors.length ? withErrors : undefined);
   }
 
-  // `data` is a plain object. Group errors by alias; any error without a known alias path
-  // makes the whole batch uncertain.
-  const aliasSet = new Set(doc.entries.map((e) => e.alias));
-  const errorsByAlias = new Map<string, RedactedWriteError[]>();
-  const allRedactedErrors: RedactedWriteError[] = [];
+  const data = envelope.data;
+  const unexpectedHttp = httpStatus !== null && (httpStatus < 200 || httpStatus >= 300);
+  if (errors.length === 0 && (unexpectedHttp || !result.ok || exitCode !== 0)) {
+    return uniform('uncertain', 'unexpected_transport_status');
+  }
 
-  for (const err of rawErrors) {
-    const cleanPath = sanitizeGraphQLErrorPath(err.path);
-    const aliasSeg = typeof cleanPath[0] === 'string' && aliasSet.has(cleanPath[0]) ? cleanPath[0] : null;
-    const redacted = redactWriteError(err, aliasSeg, envelopeRequestId, httpStatus);
-    allRedactedErrors.push(redacted);
-    if (aliasSeg === null) {
-      const diagnostic = formatWriteBatchDiagnostic({
-        operationName: doc.operationName,
-        exitCode: res.exitCode,
-        requestId: envelopeRequestId,
-        httpStatusLine,
-        errors: allRedactedErrors,
-      });
-      return {
-        refused: false,
-        outcomes: makeUniformOutcomes(doc, 'uncertain', 'unscoped_graphql_error'),
-        evidence: {
-          exitCode: res.exitCode,
-          signal,
-          errorCode,
-          httpStatus,
-          httpStatusLine,
-          requestId: envelopeRequestId,
-          retryAfterSeconds: parsedHttp.retryAfterSeconds,
-          rateLimit: parsedHttp.rateLimit,
-          rateLimited: false,
-          rateLimitKind: null,
-          requiredWaitSeconds: null,
-          diagnostic,
-        },
-      };
+  const errorsByAlias = new Map<string, RawGraphQLError[]>();
+  const safeErrors: RedactedWriteError[] = [];
+  for (const error of errors) {
+    const alias = validGraphQLErrorPath(error.path) ? error.path[0] : null;
+    if (typeof alias !== 'string' || !Object.hasOwn(doc.aliasToKey, alias)) {
+      return uniform('uncertain', 'unscoped_graphql_error', { errors: errors.map((e) => redacted(e, null)) });
     }
-    const list = errorsByAlias.get(aliasSeg) ?? [];
-    list.push(redacted);
-    errorsByAlias.set(aliasSeg, list);
+    const scoped = errorsByAlias.get(alias) ?? [];
+    scoped.push(error);
+    errorsByAlias.set(alias, scoped);
+    safeErrors.push(redacted(error, alias));
   }
 
-  const dataObj = parsedJson.data;
-  const outcomes: Record<string, MutationAliasOutcome> = {};
-
-  for (const entry of doc.entries) {
-    const aliasData = dataObj[entry.alias];
+  const outcomes: Record<string, MutationAliasOutcome> = Object.create(null);
+  for (const { key, alias, kind, variableName } of doc.entries) {
+    const aliasData = data[alias];
     const hasData = aliasData !== null && aliasData !== undefined;
-    const aliasErrors = errorsByAlias.get(entry.alias) ?? [];
-
-    if (hasData && aliasErrors.length > 0) {
-      outcomes[entry.key] = {
-        status: 'uncertain',
-        alias: entry.alias,
-        key: entry.key,
-        reason: 'data_with_nested_error',
-      };
-      continue;
-    }
-
-    if (hasData && aliasErrors.length === 0) {
-      const tableEntry = MUTATION_TABLE[entry.kind];
-      const check = tableEntry.extractSuccessEvidence(aliasData);
-      if (check.ok) {
-        outcomes[entry.key] = {
-          status: 'done',
-          alias: entry.alias,
-          key: entry.key,
-          evidence: check.evidence,
-        };
+    const scoped = errorsByAlias.get(alias) ?? [];
+    if (scoped.length > 0) {
+      // An errored create needs reconciliation. A nested error may have
+      // bubbled its null up after the mutation already changed state.
+      if (hasData || kind === 'create' || scoped.some(isAmbiguousAliasError)) {
+        outcomes[key] = { status: 'uncertain', alias, key, reason: 'ambiguous_alias_error' };
       } else {
-        outcomes[entry.key] = {
-          status: 'uncertain',
-          alias: entry.alias,
-          key: entry.key,
-          reason: 'missing_success_evidence',
+        const safeScopedErrors = scoped.map((error) => redacted(error, alias));
+        outcomes[key] = {
+          status: 'failed', alias, key, error: safeScopedErrors[0]!,
+          diagnostic: diagnostic({ errors: safeScopedErrors }),
         };
       }
       continue;
     }
-
-    if (!hasData && aliasErrors.length > 0) {
-      const primaryError = aliasErrors[0]!;
-      const diagnostic = formatWriteBatchDiagnostic({
-        operationName: doc.operationName,
-        exitCode: res.exitCode,
-        requestId: envelopeRequestId,
-        httpStatusLine,
-        errors: aliasErrors,
-      });
-      outcomes[entry.key] = {
-        status: 'failed',
-        alias: entry.alias,
-        key: entry.key,
-        error: primaryError,
-        diagnostic,
-      };
-      continue;
-    }
-
-    outcomes[entry.key] = {
-      status: 'uncertain',
-      alias: entry.alias,
-      key: entry.key,
-      reason: 'missing_data_and_error',
-    };
+    const check = MUTATION_TABLE[kind].extractSuccessEvidence(aliasData);
+    outcomes[key] = !unexpectedHttp && check.ok && matchesKnownTarget(check.evidence, doc.variables[variableName]!)
+      ? { status: 'done', alias, key, evidence: check.evidence }
+      : { status: 'uncertain', alias, key, reason: hasData ? 'missing_success_evidence' : 'missing_data_and_error' };
   }
-
-  const batchDiagnostic =
-    allRedactedErrors.length > 0
-      ? formatWriteBatchDiagnostic({
-          operationName: doc.operationName,
-          exitCode: res.exitCode,
-          requestId: envelopeRequestId,
-          httpStatusLine,
-          errors: allRedactedErrors,
-        })
-      : null;
-
-  return {
-    refused: false,
-    outcomes,
-    evidence: {
-      exitCode: res.exitCode,
-      signal,
-      errorCode,
-      httpStatus,
-      httpStatusLine,
-      requestId: envelopeRequestId,
-      retryAfterSeconds: parsedHttp.retryAfterSeconds,
-      rateLimit: parsedHttp.rateLimit,
-      rateLimited: false,
-      rateLimitKind: null,
-      requiredWaitSeconds: null,
-      diagnostic: batchDiagnostic,
-    },
-  };
+  if (safeErrors.length) evidence.diagnostic = diagnostic({ errors: safeErrors });
+  return { refused: false, outcomes, evidence };
 }
