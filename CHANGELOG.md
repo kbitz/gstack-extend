@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.147.1] - 2026-12-04
+
+### Fixed
+
+- `roadmap-gh pull` now skips a relative `GSTACK_STATE_ROOT` or `GSTACK_HOME` when it picks its default staging directory, and `roadmap-gh doctor` lists trusted logins in the same normalized form that `plan` uses.
+
+### Upgrade notes
+
+- If you set a relative `GSTACK_STATE_ROOT` or `GSTACK_HOME`, `roadmap-gh pull` without `--staging-dir` may now write its staging files under the next absolute state root's project directory instead of the scratch fallback; pass `--staging-dir` to pin a location.
+
 ## [0.147.0] - 2026-12-04
 
 ### Added
