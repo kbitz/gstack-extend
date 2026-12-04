@@ -97,6 +97,8 @@
   `review-delegates/v1` file, its path is printed in chat and never written to a
   receipt (the receipt records the file's SHA-256 and the provider labels), and
   it is not part of a relayed prompt, so a caller supplies it again beside one.
+  Under `specialists=fold`, `delegate=` keeps only `red-team` and drops every
+  other named part (see the `specialists=fold` bullet below).
   Capability check:
   the **Published capability commands** entry for `delegate=<part>`; a caller that
   names `adversarial` or `red-team` also checks
@@ -128,10 +130,20 @@
   checklists itself and no specialist subagent is dispatched, as **Fold
   specialist checklists into cycle 1** defines, while that section's upstream
   anchors still match; otherwise cycle 1 dispatches specialists as today and the
-  receipt says so. It and `delegate=` exclude each other: a line carrying both
-  reads `Review policy: none supplied` with the reason `specialists=fold
-  excludes delegate=`, so no part is reviewed twice or not at all. Capability
-  check:
+  receipt says so. With `delegate=` on the same line, the line still parses:
+  `delegate=` keeps only `red-team`, and every other named delegable part reads
+  as `none supplied` and is dropped for this invocation and any continuation
+  that relays the line, so no part is reviewed twice or not at all. When at
+  least one part was dropped, record
+  `Delegate parts dropped: <part>[,<part>...] (specialists=fold delegates only red-team)`
+  at every receipt site. **Delegate named specialist parts** then runs on the
+  kept list exactly as without the fold; when nothing is kept, it records
+  nothing and the `Review delegates:` line is not read. A caller that sends
+  both first checks the **Published capability commands** entry for
+  `specialists=fold; delegate=red-team` and otherwise drops `delegate=` and
+  keeps its other keys, because an older installation reads a line carrying
+  both as `Review policy: none supplied` with the reason `specialists=fold
+  excludes delegate=`. Capability check:
   the **Published capability commands** entry for `specialists=fold`.
 - `test-gaps=record` (its only value) is opt-in. It records a test-gap finding
   with no demonstrated defect for the next Track that touches its files instead

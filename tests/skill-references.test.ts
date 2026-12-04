@@ -372,6 +372,7 @@ describe('machine-read capability literals and inbound anchors (Track 94I)', () 
     'delegate=adversarial,red-team',
     'red-team=ensure',
     'specialists=fold',
+    'specialists=fold; delegate=red-team',
     'documentation-scope=contracts',
     'first-cycle=overlap',
     'blocking=shown',

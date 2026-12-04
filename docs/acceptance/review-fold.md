@@ -33,6 +33,11 @@ It and `delegate=` exclude each other: a line carrying both reads `none supplied
 (an H-E parser holds it as `policy-malformed`), so no part is reviewed twice or
 not at all ([delegated review](../delegated-review.md#with-specialistsfold)).
 
+*Amended 2026-12-04:* `delegate=red-team` is now accepted beside
+`specialists=fold`; every other named `delegate=` part is dropped and recorded
+on a `Delegate parts dropped:` receipt line
+([delegated review](../delegated-review.md#with-specialistsfold)).
+
 ## What a caller measures
 
 This Track runs no comparison. The quality and cost comparison is a

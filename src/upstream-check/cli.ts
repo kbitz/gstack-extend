@@ -76,6 +76,8 @@ export const EXEMPTIONS: readonly { file: string; includes: string; reason: stri
     reason: 'the caller-side capability check greps this skill\'s own loaded copy for its policy value, not installed upstream text' },
   { file: 'skills/review-and-prep.md', includes: "grep -F 'specialists=fold'",
     reason: 'the caller-side capability check greps this skill\'s own loaded copy for its policy value, not installed upstream text' },
+  { file: 'skills/review-and-prep.md', includes: "grep -F 'specialists=fold; delegate=red-team'",
+    reason: 'the caller-side capability check greps this skill\'s own loaded copy for an accepted policy combination, not installed upstream text' },
   { file: 'skills/review-and-prep.md', includes: "grep -F 'documentation-scope=contracts'",
     reason: 'the caller-side capability check greps this skill\'s own loaded copy for its policy value, not installed upstream text' },
   { file: 'skills/review-and-prep.md', includes: "grep -F 'first-cycle=overlap'",

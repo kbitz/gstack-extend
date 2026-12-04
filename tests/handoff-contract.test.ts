@@ -704,7 +704,11 @@ const POLICY_VALUES: Record<string, RegExp> = {
   'max-continuations': /^[0-9]$/,
 };
 /** `review-and-prep-policy/v1; key=value; ...`; null for an unknown version, key or value, or a repeated key. */
-function parsePolicy(value: string, values: Record<string, RegExp> = POLICY_VALUES): Map<string, string> | null {
+function parsePolicy(
+  value: string,
+  values: Record<string, RegExp> = POLICY_VALUES,
+  opts?: { foldExcludesDelegate?: boolean },
+): Map<string, string> | null {
   const [version, ...pairs] = value.split('; ');
   if (version !== 'review-and-prep-policy/v1') return null;
   const keys = new Map<string, string>();
@@ -713,8 +717,9 @@ function parsePolicy(value: string, values: Record<string, RegExp> = POLICY_VALU
     if (!kv || !values[kv[1]]?.test(kv[2]) || keys.has(kv[1])) return null;
     keys.set(kv[1], kv[2]);
   }
-  // `specialists=fold` and `delegate=` exclude each other, so a line naming both is malformed.
-  if (keys.has('specialists') && keys.has('delegate')) return null;
+  // Under the narrowed rule the producer, not the H-E parser, drops non-`red-team` parts
+  // beside `specialists=fold`; `foldExcludesDelegate` models an older parser that still rejects both.
+  if (opts?.foldExcludesDelegate && keys.has('specialists') && keys.has('delegate')) return null;
   return keys;
 }
 
@@ -2915,9 +2920,14 @@ describe('(H) delegate', () => {
       'delegate=performance,testing,performance', 'delegate=Testing', 'delegate=TESTING', 'delegate=testing,', 'delegate=,testing', 'delegate=testing,,performance',
       'delegate=testing, performance', 'delegate=', 'delegate', 'delegate=all', 'delegate=*', 'delegates=testing', 'delegate=testing; delegate=performance',
       'delegate=testing|performance', 'delegate=testingx', 'delegate=xtesting',
-      'red-team=Ensure', 'red-team=ENSURE', 'red-team=fill', 'red-team=wrapper', 'red-team=', 'red-team', 'red-team=ensure; red-team=ensure',
-      'specialists=fold; delegate=adversarial', 'specialists=fold; delegate=red-team']) {
+      'red-team=Ensure', 'red-team=ENSURE', 'red-team=fill', 'red-team=wrapper', 'red-team=', 'red-team', 'red-team=ensure; red-team=ensure']) {
       expect(parsePolicy(line(bad)), bad).toBeNull();
+    }
+    for (const foldedAttacker of ['specialists=fold; delegate=adversarial', 'specialists=fold; delegate=red-team']) {
+      const parsed = parsePolicy(line(foldedAttacker));
+      expect(parsed?.get('specialists'), foldedAttacker).toBe('fold');
+      expect(parsed?.get('delegate'), foldedAttacker).toBe(foldedAttacker.split('delegate=')[1]);
+      expect(parsePolicy(line(foldedAttacker), POLICY_VALUES, { foldExcludesDelegate: true }), `older: ${foldedAttacker}`).toBeNull();
     }
     // An older install's map lacks the key or the attacker values, so the whole line is lost with every other key.
     expect(parsePolicy(line('in-cap=delta; delegate=testing'), without('delegate'))).toBeNull();
@@ -3020,15 +3030,25 @@ describe('(I) specialists=fold', () => {
   const line = (tail: string) => `review-and-prep-policy/v1; ${tail}`;
   const without = (...keys: string[]) => { const m = { ...POLICY_VALUES }; for (const k of keys) delete m[k]; return m; };
 
-  // Value: protects=the value parses only as fold, never twice and never beside delegate, and an older map voids the whole line; fails_when=a regex loosens, a repeat or the delegate combination parses or the older-install claim stops being true; why_new=new policy value; seam=none; no_claim=installed-agent execution
-  test('the parser accepts fold, refuses every other spelling, repeat and the delegate combination, and an older map voids the line', () => {
+  // Value: protects=the value parses only as fold, never twice, parses beside delegate= while an older parser rejects both, and an older map voids the whole line; fails_when=a regex loosens, a repeat parses, fold+delegate= fails to parse or the older-parser/older-install claims stop being true; why_new=narrowed fold+delegate= policy contract; seam=none; no_claim=installed-agent execution
+  test('the parser accepts fold (including beside delegate=), refuses other spellings and repeats, and an older parser or map voids the line', () => {
     expect(parsePolicy(line('specialists=fold'))?.get('specialists')).toBe('fold');
     const all = parsePolicy(line('in-cap=delta; specialists=fold; parent-io=lean; test-gaps=record; full-suite=external'));
     expect(all?.get('specialists')).toBe('fold');
     expect(all?.get('parent-io')).toBe('lean');
+    for (const withDelegate of [
+      'specialists=fold; delegate=testing',
+      'delegate=testing; specialists=fold',
+      'delegate=testing,performance; in-cap=delta; specialists=fold',
+      'delegate=testing,red-team; in-cap=delta; specialists=fold',
+    ]) {
+      const parsed = parsePolicy(line(withDelegate));
+      expect(parsed?.get('specialists'), withDelegate).toBe('fold');
+      expect(parsed?.get('delegate'), withDelegate).toBeTruthy();
+      expect(parsePolicy(line(withDelegate), POLICY_VALUES, { foldExcludesDelegate: true }), `older: ${withDelegate}`).toBeNull();
+    }
     for (const bad of ['specialists=Fold', 'specialists=FOLD', 'specialists=fold,fold', 'specialists=fold,testing', 'specialists=', 'specialists', 'specialists=all',
-      'specialists=none', 'specialists=*', 'specialist=fold', 'specialists=foldx', 'specialists=xfold', 'specialists=fold; specialists=fold',
-      'specialists=fold; delegate=testing', 'delegate=testing; specialists=fold', 'delegate=testing,performance; in-cap=delta; specialists=fold']) {
+      'specialists=none', 'specialists=*', 'specialist=fold', 'specialists=foldx', 'specialists=xfold', 'specialists=fold; specialists=fold']) {
       expect(parsePolicy(line(bad)), bad).toBeNull();
     }
     // An older install's map lacks the key, so the whole line is lost with every other key.
@@ -3036,45 +3056,57 @@ describe('(I) specialists=fold', () => {
     expect(parsePolicy(line('in-cap=delta; delegate=testing'), without('specialists'))?.get('delegate')).toBe('testing');
   });
 
-  // Value: protects=an H-E prompt whose policy carries the value still continues, and the delegate combination or a bad value holds; fails_when=the new value breaks the H-E path or the exclusion stops holding; why_new=new policy value through the consumer; seam=none; no_claim=installed-agent execution
-  test('an H-E prompt whose policy carries the value still continues, and the delegate combination is policy-malformed', () => {
+  // Value: protects=an H-E prompt whose policy carries specialists=fold (alone or beside delegate=) still continues, and a bad spelling or repeat holds; fails_when=fold or fold+delegate= breaks the H-E path or bad spellings stop holding; why_new=narrowed fold+delegate= policy contract through the consumer; seam=none; no_claim=installed-agent execution
+  test('an H-E prompt whose policy carries specialists=fold (alone or beside delegate=) continues, and bad spellings or repeats hold as policy-malformed', () => {
     const base = 'review-and-prep-policy/v1; in-cap=delta; continuation=repair-only; max-continuations=1';
-    for (const tail of ['specialists=fold', 'specialists=fold; test-gaps=record']) {
+    for (const tail of [
+      'specialists=fold',
+      'specialists=fold; test-gaps=record',
+      'specialists=fold; delegate=red-team',
+      'specialists=fold; delegate=testing,red-team',
+    ]) {
       const policy = base.replace('; max-continuations=1', `; ${tail}; max-continuations=1`);
       const v = run('E-CONTINUE', { edits: [[base, policy]], live: { callerPolicy: policy } });
       expect(v.mismatches, tail).toEqual([]);
       expect(v.outcome, tail).toBe(FULL);
     }
-    for (const tail of ['specialists=Fold', 'specialists=fold; specialists=fold', 'specialists=fold; delegate=testing', 'delegate=testing; specialists=fold']) {
+    for (const tail of ['specialists=Fold', 'specialists=fold; specialists=fold']) {
       const bad = base.replace('; max-continuations=1', `; ${tail}; max-continuations=1`);
       expect(run('E-CONTINUE', { edits: [[base, bad]], live: { callerPolicy: bad } }).mismatches.map((m) => m.binding), tail).toContain('policy-malformed');
     }
   });
 
-  // Value: protects=the capability check works against the real skill, and the doc publishes it with the rollout, the exclusion, the fallback and the gating note; fails_when=the value leaves the skill, a check text drifts or the doc loses the rollout; why_new=new compatibility contract; seam=none; no_claim=installed-agent execution
+  // Value: protects=the capability check works against the real skill, and the doc publishes it with the rollout, the narrowed fold+delegate= rule, the fallback and the gating note; fails_when=the value leaves the skill, a check text drifts or the doc loses the rollout; why_new=new compatibility contract; seam=none; no_claim=installed-agent execution
   test('grep -F finds the value in the skill and the doc publishes the check and the rollout', () => {
     const skillPath = join(ROOT, 'skills', 'review-and-prep.md');
     expect(spawnSync('grep', ['-F', 'specialists=fold', skillPath]).status).toBe(0);
+    expect(spawnSync('grep', ['-F', 'specialists=fold; delegate=red-team', skillPath]).status).toBe(0);
     expect(spawnSync('grep', ['-F', 'specialists=guess', skillPath]).status).toBe(1);
     const check = `grep -F 'specialists=fold' "<installed skill dir>/SKILL.md"`;
+    const comboCheck = `grep -F 'specialists=fold; delegate=red-team' "<installed skill dir>/SKILL.md"`;
     expect(has(prep, check), `skill: ${check}`).toBe(true);
     expect(has(doc, check), `doc: ${check}`).toBe(true);
+    expect(has(prep, comboCheck), `skill: ${comboCheck}`).toBe(true);
+    expect(has(doc, comboCheck), `doc: ${comboCheck}`).toBe(true);
     for (const phrase of ['`specialists=fold` follows the same rollout order and the same check',
       '(exit 0 means supported)',
       'An installation without it reads the whole line as `none supplied`',
       'an older H-E parser holds a returned policy that carries it as `policy-malformed`',
       'a caller omits it when the check fails and keeps its other keys',
-      'a line carrying both reads `none supplied` at the producer (reason `specialists=fold excludes delegate=`) and is `policy-malformed` at an H-E parser',
+      'With both `specialists=fold` and `delegate=` on the line, `delegate=` keeps only `red-team` and the producer drops every other named part and lists it on a `Delegate parts dropped:` receipt line',
+      'an older producer reads a line carrying both as `none supplied` (reason `specialists=fold excludes delegate=`) and an older H-E parser holds it as `policy-malformed`',
       'It is never set by the light review default.',
       'The value waives no gate and never authorizes a continuation.',
       'While the anchors it relies on drift, cycle 1 dispatches specialists as today and the receipt says so.',
       'The policy grammar is v1 with fixed keys: an older producer that does not know the value falls back as stated above',
       "upstream's adaptive gating statistics learn only from specialist dispatches, so folded checklist parts add no sample; a dispatched Red Team still adds its own sample",
-      '`final-gate-repair` (`tests-docs`), `specialists` (`fold`), `parent-io` (`lean`)']) {
+      '`final-gate-repair` (`tests-docs`), `specialists` (`fold`), `parent-io` (`lean`)',
+      '`Delegate parts dropped:` line | receipt-present']) {
       expect(has(doc, phrase), phrase).toBe(true);
     }
     expect(POLICY_VALUES.specialists!.test('fold')).toBe(true);
-    expect(has(PREP_POLICY, 'a line carrying both reads `Review policy: none supplied` with the reason `specialists=fold excludes delegate=`')).toBe(true);
+    expect(has(PREP_POLICY, 'Delegate parts dropped: <part>[,<part>...] (specialists=fold delegates only red-team)')).toBe(true);
+    expect(has(PREP_POLICY, 'an older installation reads a line carrying both as `Review policy: none supplied` with the reason `specialists=fold excludes delegate=`')).toBe(true);
   });
 
   // Value: protects=a receipt that carries the fold lines still hands /ship-and-land a trusted head, the fixture lines have the skill template's keys and the doc row publishes the lines; fails_when=the fixture or the doc row stops matching B-TRUSTED or the lines become handoff bindings; why_new=criterion 6; seam=none; no_claim=installed-agent execution

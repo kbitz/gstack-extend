@@ -136,6 +136,10 @@ the receipt:
 `specialists-dispatched: met (delegate; <reason>)`,
 `specialists-dispatched: not declared (delegate)` or
 `specialists-dispatched: unmet (delegate; waive failed: <cause>)`.
+While **Fold specialist checklists into cycle 1** is active, this section writes
+no `specialists-dispatched:` line, because under the fold only `red-team` is
+delegated, which waives nothing, and the fold's line records the item; on fold
+anchor drift (fold section inactive), this section writes its line as today.
 The leading status reports the current upstream item result: a met selection
 outranks an earlier waiver. When cycles have different outcomes, append
 `; history=<cycle>:<outcome>[,...]` to that same line, retaining each successful

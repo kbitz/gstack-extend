@@ -87,6 +87,16 @@ change, record that there and stop; never edit an upstream file.
   defines it, and the folded findings are the "already caught" list it is given.
   On a bounded-wait host it is an activated pass stage, as **Hosts with bounded
   subagent waits** says of cycle 1's conditional dispatch.
+- **Delegated red team.** When `red-team` is kept on `delegate=` (**Read an
+  optional review policy**), the Red Team this section restates, or **Run a red
+  team where /review has none**, runs through the runner as **Delegate named
+  specialist parts** defines, with the folded findings in its `--caught` list.
+  It starts only after the folded main pass has recorded its findings, so it
+  runs in series after the host pass and adds its own wall time to the cycle.
+  The `delegation:`, `Delegated part:` and `Red team:` lines record it as they
+  do without the fold. Because a credited `red-team` part waives nothing, the
+  fold's `specialists-dispatched:` line is the only `specialists-dispatched:`
+  line the receipt carries.
 - **Unchanged.** The native adversarial pass, the outside voices (including
   **Bound Claude Code outside calls**), the light-default and bounded-wait
   skips, the cap, the stop, `converged`/`cycles` and the completion matrix all
