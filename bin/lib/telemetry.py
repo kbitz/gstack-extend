@@ -735,10 +735,33 @@ def sink_path(logger=None):
     return Path(os.environ.get("GSTACK_STATE_DIR") or Path.home() / ".gstack") / "analytics/skill-usage.jsonl"
 
 
-def capture(args):
+_KEEP_GIT_ENV = frozenset({
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM",
+    "GIT_CONFIG_NOSYSTEM",
+})
+
+
+def clean_git_env(env=None, *, isolate_config=False):
+    source = os.environ if env is None else env
+    if isolate_config:
+        cleaned = {k: v for k, v in source.items() if not k.startswith("GIT_")}
+        cleaned["GIT_CONFIG_GLOBAL"] = "/dev/null"
+        cleaned["GIT_CONFIG_NOSYSTEM"] = "1"
+        return cleaned
+    return {k: v for k, v in source.items() if not k.startswith("GIT_") or k in _KEEP_GIT_ENV}
+
+
+def _is_git_command(args):
+    return bool(args) and os.path.basename(os.fsdecode(args[0])) in ("git", "git.exe")
+
+
+def capture(args, env=None):
     # Bytes, not text=True: universal-newline decoding would turn a path containing \r into \n and make
     # distinct repositories share a handoff key.
-    result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=CONFIG_TIMEOUT_S)
+    run_env = clean_git_env() if env is None and _is_git_command(args) else env
+    result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=CONFIG_TIMEOUT_S, env=run_env)
     return os.fsdecode(result.stdout).removesuffix("\n") if result.returncode == 0 else ""
 
 
@@ -2001,6 +2024,7 @@ def _load_workflow_metrics():
     spec = importlib.util.spec_from_file_location("workflow_metrics", target)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    module._clean_git_env = clean_git_env
     return module
 
 
@@ -2308,11 +2332,7 @@ def run_report(args):
 
 
 def _clean_git_capture(args):
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env["GIT_CONFIG_GLOBAL"] = "/dev/null"
-    env["GIT_CONFIG_NOSYSTEM"] = "1"
-    result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=CONFIG_TIMEOUT_S, env=env)
-    return os.fsdecode(result.stdout).removesuffix("\n") if result.returncode == 0 else ""
+    return capture(args, env=clean_git_env(isolate_config=True))
 
 
 DERIVE_EXPORT_TIMEOUT_S = 15

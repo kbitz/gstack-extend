@@ -307,6 +307,65 @@ describe('C2/E3 exact invocation binding', () => {
     expect(ledgerLines(fix, sid2)).toHaveLength(1);
     expect(existsSync(join(repo, 'relative-state'))).toBe(false);
   }, 30_000);
+
+  test('metrics begin strips inherited GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE/GIT_COMMON_DIR and nonexistent GIT_DIR', () => {
+    const fix = makeTelemetryFixture('community');
+    const target = gitRepo(fix, 'target-repo');
+    const decoy = gitRepo(fix, 'decoy-repo');
+
+    const sid1 = start(fix, target);
+    const pollutedDecoy = {
+      ...fix.env,
+      GIT_DIR: join(decoy, '.git'),
+      GIT_WORK_TREE: decoy,
+      GIT_INDEX_FILE: join(decoy, '.git/index'),
+      GIT_COMMON_DIR: join(decoy, '.git'),
+    };
+    beginRun(fix, target, sid1, 'review-and-prep', pollutedDecoy);
+    expect(ledgerLines(fix, sid1)).toHaveLength(1);
+
+    const sid2 = start(fix, target);
+    const pollutedMissing = {
+      ...fix.env,
+      GIT_DIR: join(fix.home, 'no-such-git-dir'),
+    };
+    beginRun(fix, target, sid2, 'review-and-prep', pollutedMissing);
+    expect(ledgerLines(fix, sid2)).toHaveLength(1);
+  }, 30_000);
+
+  test('standalone workflow_metrics._git_root() lazily loads telemetry.clean_git_env under python3 -I and ignores decoy GIT_* and planted cwd telemetry.py', () => {
+    const fix = makeTelemetryFixture('community');
+    const target = gitRepo(fix, 'standalone-target');
+    const decoy = gitRepo(fix, 'standalone-decoy');
+    // Plant a decoy telemetry.py in cwd to verify -I / sibling-path loading ignores it.
+    writeFileSync(join(target, 'telemetry.py'), 'raise RuntimeError("planted telemetry.py loaded")\n');
+
+    const pollutedFix: TelemetryFixture = {
+      ...fix,
+      env: {
+        ...fix.env,
+        GIT_DIR: join(decoy, '.git'),
+        GIT_WORK_TREE: decoy,
+        GIT_INDEX_FILE: join(decoy, '.git/index'),
+        GIT_COMMON_DIR: join(decoy, '.git'),
+      },
+    };
+    const r = patched(
+      pollutedFix,
+      'standalone-git-root',
+      [
+        'before = getattr(m, "_clean_git_env", None)',
+        'root = m._git_root()',
+        `assert os.path.realpath(root) == os.path.realpath(${JSON.stringify(target)}), f"got {root!r}"`,
+        'assert before is None and callable(m._clean_git_env)',
+        'sys.exit(0)',
+      ],
+      'read',
+      {},
+      target,
+    );
+    expect(r.status, r.stderr).toBe(0);
+  }, 30_000);
 });
 
 describe('C3 write, replay, conflict and targeted reconciliation', () => {
@@ -4804,5 +4863,65 @@ t.main(['derive', '--dir', sys.argv[3]])
       sessions: [{ segment: 1, session_id: forgedSid, derived: false, binding: 'unbound', recorded: 0, replayed: 0, reason: 'identity-missing' }],
     });
     expect(existsSync(ledgerFile(fix, forgedSid))).toBe(false);
+  }, 60_000);
+
+  test('derive --dir DIR resolves non-derived and derived segments cleanly under inherited decoy GIT_* overrides', () => {
+    const fix = makeTelemetryFixture('community');
+    const target = setupGitRepoWithCommits(fix, 'derive-target');
+    const decoy = setupGitRepoWithCommits(fix, 'derive-decoy');
+    expect(spawnSync('git', ['-C', target.repo, 'remote', 'add', 'origin', 'git@github.com:acme/target.git'], { env: fix.env }).status).toBe(0);
+    expect(spawnSync('git', ['-C', decoy.repo, 'remote', 'add', 'origin', 'git@github.com:evil/decoy.git'], { env: fix.env }).status).toBe(0);
+
+    const pollutedEnv = {
+      ...fix.env,
+      GIT_DIR: join(decoy.repo, '.git'),
+      GIT_WORK_TREE: decoy.repo,
+      GIT_INDEX_FILE: join(decoy.repo, '.git/index'),
+      GIT_COMMON_DIR: join(decoy.repo, '.git'),
+    };
+
+    const dir = join(fix.home, 'ev-derive-polluted-segments');
+    mkdirSync(dir, { recursive: true });
+    const sid1 = start(fix, target.repo);
+    callReviewState(fix.env, target.repo, dir, ['start'], {
+      run_id: u(),
+      base: target.baseSha,
+      plan: { ref: 'docs/plan.md', sha256: 'a'.repeat(64) },
+      policy: { value: 'hold scope', source: 'caller prompt' },
+      continuation: { prior_stops: 0, max: 3 },
+      session_id: sid1,
+    });
+    callReviewState(fix.env, target.repo, dir, ['checkpoint'], {
+      checkpoint_id: u(),
+      kind: 'pause',
+      base: target.baseSha,
+    });
+    callReviewState(fix.env, target.repo, dir, ['checkpoint'], {
+      checkpoint_id: u(),
+      kind: 'resume',
+      base: target.baseSha,
+      session_id: null,
+    });
+    callReviewState(fix.env, target.repo, dir, ['finish'], {
+      outcome: 'prepared',
+      base: target.baseSha,
+    });
+
+    const d = runRaw(pollutedEnv, ['derive', '--dir', dir], '', target.repo);
+    expect([d.status, d.stderr]).toEqual([0, '']);
+    const dJson = JSON.parse(d.stdout);
+    expect(dJson.status).toBe('ok');
+    expect(dJson.data.sessions).toHaveLength(2);
+    expect(dJson.data.sessions[0]).toMatchObject({ segment: 1, session_id: sid1, derived: false, binding: 'handoff', reason: null });
+    expect(dJson.data.sessions[1]).toMatchObject({ segment: 2, derived: true, binding: 'derived', reason: null });
+    expect(dJson.data.stage_runs).toEqual({ written: 1, present: 0, skipped: 0 });
+
+    const ledger = fix.readLedger();
+    expect(ledger).toHaveLength(1);
+    expect(ledger[0]).toMatchObject({
+      session_id: dJson.data.sessions[1].session_id,
+      repo: 'acme/target',
+      schema_version: 4,
+    });
   }, 60_000);
 });

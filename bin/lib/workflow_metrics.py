@@ -1020,10 +1020,27 @@ def _confirm(paths, file_fd):
     _fsync_dir(paths["root"])
 
 
+_clean_git_env = None
+
+
+def _load_clean_git_env():
+    global _clean_git_env
+    if _clean_git_env is None:
+        import importlib.util
+        target = Path(__file__).resolve().parent / "telemetry.py"
+        spec = importlib.util.spec_from_file_location("telemetry", target)
+        if spec is None or spec.loader is None:
+            raise OSError("telemetry helper unavailable")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _clean_git_env = module.clean_git_env
+    return _clean_git_env
+
+
 def _git_root():
     try:
         result = subprocess.run(["git", "rev-parse", "--show-toplevel"], stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, timeout=GIT_DEADLINE_S)
+                                stderr=subprocess.DEVNULL, timeout=GIT_DEADLINE_S, env=_load_clean_git_env()())
     except (OSError, subprocess.SubprocessError):
         return None
     if result.returncode != 0 or not result.stdout or len(result.stdout) > 16384:
