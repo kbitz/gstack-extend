@@ -10740,3 +10740,187 @@ describe('review-state doc-guard', () => {
     expect(calls).toContain('workflow-handoffs.md#doc-audit-merge-guard');
   });
 });
+
+describe('review-state stored lifecycle invariants', () => {
+  function readState(dir: string): Record<string, any> {
+    return JSON.parse(readFileSync(join(dir, 'review-run-state.json'), 'utf8'));
+  }
+
+  function buildOpenRun(): { dir: string; state: Record<string, any> } {
+    const dir = newDir();
+    expect(callCmd(dir, 'start', mkStart(401)).code).toBe(0);
+    return { dir, state: readState(dir) };
+  }
+
+  function buildCompletedPassRun(): { dir: string; state: Record<string, any> } {
+    const dir = newDir();
+    expect(callCmd(dir, 'start', mkStart(402)).code).toBe(0);
+    expect(callCmd(dir, 'record pass', mkPassStarted(410)).code).toBe(0);
+    expect(callCmd(dir, 'record pass', {
+      pass_id: uid(410), state: 'attempt', voice_id: 'core', part: 'core', attempt_id: uid(420), outcome: 'completed', findings: [],
+    }).code).toBe(0);
+    expect(callCmd(dir, 'record pass', {
+      pass_id: uid(410), state: 'voice-complete', voice_id: 'core', selected_attempt_id: uid(420),
+    }).code).toBe(0);
+    expect(callCmd(dir, 'record pass', {
+      pass_id: uid(410), state: 'voice-complete', voice_id: 'specialist-sec', not_applicable: 'not-applicable',
+    }).code).toBe(0);
+    expect(callCmd(dir, 'record pass', {
+      pass_id: uid(410), state: 'completed', completed_at: '2026-11-10T18:05:00Z',
+    }).code).toBe(0);
+    return { dir, state: readState(dir) };
+  }
+
+  function buildFinishedRun(outcome: 'prepared' | 'stopped'): { dir: string; state: Record<string, any> } {
+    const dir = newDir();
+    expect(callCmd(dir, 'start', mkStart(outcome === 'prepared' ? 403 : 404)).code).toBe(0);
+    const finishPayload = outcome === 'prepared'
+      ? { outcome: 'prepared', base: baseSha, readiness_confirmed_at: '2026-11-10T18:10:00Z' }
+      : { outcome: 'stopped', base: baseSha, stop_reason: 'review-cycle-cap', delta_base: headSha, stop_count: 1 };
+    expect(callCmd(dir, 'finish', finishPayload).code).toBe(0);
+    return { dir, state: readState(dir) };
+  }
+
+  test('positive controls: legitimate helper-built states and handoff fixture validate ok', () => {
+    const open = buildOpenRun();
+    expect(validateStoredState(open.state, join(open.dir, 'review-run-state.json')).ok).toBe(true);
+
+    // Paused run
+    const pausedDir = newDir();
+    expect(callCmd(pausedDir, 'start', mkStart(405)).code).toBe(0);
+    expect(callCmd(pausedDir, 'checkpoint', { checkpoint_id: uid(430), kind: 'pause', base: baseSha }).code).toBe(0);
+    expect(validateStoredState(readState(pausedDir), join(pausedDir, 'review-run-state.json')).ok).toBe(true);
+
+    // Resumed run (interrupted segment + open segment)
+    const resumedDir = newDir();
+    expect(callCmd(resumedDir, 'start', mkStart(406)).code).toBe(0);
+    expect(callCmd(resumedDir, 'checkpoint', { checkpoint_id: uid(431), kind: 'resume', base: baseSha, session_id: `extend-${uid(950)}` }).code).toBe(0);
+    const resumedState = readState(resumedDir);
+    expect(resumedState.segments.map((s: any) => s.end)).toEqual(['interrupted', null]);
+    expect(validateStoredState(resumedState, join(resumedDir, 'review-run-state.json')).ok).toBe(true);
+
+    // Pause -> resume run (paused non-final segment + open segment)
+    const pauseResumeDir = newDir();
+    expect(callCmd(pauseResumeDir, 'start', mkStart(407)).code).toBe(0);
+    expect(callCmd(pauseResumeDir, 'checkpoint', { checkpoint_id: uid(432), kind: 'pause', base: baseSha }).code).toBe(0);
+    expect(callCmd(pauseResumeDir, 'checkpoint', { checkpoint_id: uid(433), kind: 'resume', base: baseSha, session_id: `extend-${uid(951)}` }).code).toBe(0);
+    const pauseResumeState = readState(pauseResumeDir);
+    expect(pauseResumeState.segments.map((s: any) => s.end)).toEqual(['paused', null]);
+    expect(validateStoredState(pauseResumeState, join(pauseResumeDir, 'review-run-state.json')).ok).toBe(true);
+
+    // Resume -> finish run
+    expect(callCmd(pauseResumeDir, 'finish', { outcome: 'prepared', base: baseSha, readiness_confirmed_at: '2026-11-10T18:10:00Z' }).code).toBe(0);
+    const resumeFinishState = readState(pauseResumeDir);
+    expect(resumeFinishState.segments.map((s: any) => s.end)).toEqual(['paused', 'finished']);
+    expect(validateStoredState(resumeFinishState, join(pauseResumeDir, 'review-run-state.json')).ok).toBe(true);
+
+    // Prepared finish and stopped finish
+    const prepared = buildFinishedRun('prepared');
+    expect(validateStoredState(prepared.state, join(prepared.dir, 'review-run-state.json')).ok).toBe(true);
+    const stopped = buildFinishedRun('stopped');
+    expect(validateStoredState(stopped.state, join(stopped.dir, 'review-run-state.json')).ok).toBe(true);
+
+    // Handoff fixture (substitute template SHA placeholders as handoff-contract tests do)
+    const fixturePath = join(REPO_ROOT, 'tests/fixtures/handoffs/run-state-prepared.json');
+    const fixtureRaw = readFileSync(fixturePath, 'utf8')
+      .replaceAll('$HEAD', headSha)
+      .replaceAll('$TREE', treeSha)
+      .replaceAll('$BASE', baseSha)
+      .replaceAll('$PLAN', sha256('plan-bytes'))
+      .replaceAll('$GREP', headSha);
+    expect(validateStoredState(JSON.parse(fixtureRaw), fixturePath).ok).toBe(true);
+  });
+
+  test('rejects each impossible cross-field lifecycle combination with invalid-lifecycle at leaf path', () => {
+    // 1. finish === null with last segment end === "finished"
+    const s1 = buildOpenRun().state;
+    s1.segments[0].end = 'finished';
+    s1.segments[0].ended_at = '2026-11-10T18:01:00Z';
+    expect(validateStoredState(s1)).toMatchObject({
+      ok: false, reason: 'corrupt', detail: { message: 'invalid-lifecycle at segments[0].end' },
+    });
+
+    // 2. finish !== null with last segment end !== "finished"
+    const s2 = buildFinishedRun('prepared').state;
+    s2.segments[0].end = 'paused';
+    expect(validateStoredState(s2)).toMatchObject({
+      ok: false, reason: 'corrupt', detail: { message: 'invalid-lifecycle at segments[0].end' },
+    });
+
+    // 3. non-final segment with end === null
+    const d3 = newDir();
+    expect(callCmd(d3, 'start', mkStart(408)).code).toBe(0);
+    expect(callCmd(d3, 'checkpoint', { checkpoint_id: uid(434), kind: 'resume', base: baseSha, session_id: `extend-${uid(952)}` }).code).toBe(0);
+    const s3 = readState(d3);
+    s3.segments[0].end = null;
+    s3.segments[0].ended_at = null;
+    expect(validateStoredState(s3)).toMatchObject({
+      ok: false, reason: 'corrupt', detail: { message: 'invalid-lifecycle at segments[0].end' },
+    });
+
+    // 4. segment end and ended_at disagree on null (both directions)
+    const s4a = buildOpenRun().state;
+    s4a.segments[0].ended_at = '2026-11-10T18:01:00Z';
+    expect(validateStoredState(s4a)).toMatchObject({
+      ok: false, reason: 'corrupt', detail: { message: 'invalid-lifecycle at segments[0].ended_at' },
+    });
+
+    const s4b = buildOpenRun().state;
+    s4b.segments[0].end = 'paused';
+    s4b.segments[0].ended_at = null;
+    expect(validateStoredState(s4b)).toMatchObject({
+      ok: false, reason: 'corrupt', detail: { message: 'invalid-lifecycle at segments[0].ended_at' },
+    });
+
+    // 5. voice with both selected_attempt_id and not_applicable
+    const s5 = buildCompletedPassRun().state;
+    s5.passes[0].voices[0].not_applicable = 'not-applicable';
+    expect(validateStoredState(s5)).toMatchObject({
+      ok: false, reason: 'corrupt', detail: { message: 'invalid-lifecycle at passes[0].voices[0].not_applicable' },
+    });
+
+    // 6. pass.state === "completed" with null completed_recorded_at
+    const s6 = buildCompletedPassRun().state;
+    s6.passes[0].completed_recorded_at = null;
+    expect(validateStoredState(s6)).toMatchObject({
+      ok: false, reason: 'corrupt', detail: { message: 'invalid-lifecycle at passes[0].completed_recorded_at' },
+    });
+
+    // 7a. finish.outcome === "stopped" with null delta_base
+    const s7a = buildFinishedRun('stopped').state;
+    s7a.finish.delta_base = null;
+    expect(validateStoredState(s7a)).toMatchObject({
+      ok: false, reason: 'corrupt', detail: { message: 'invalid-lifecycle at finish.delta_base' },
+    });
+
+    // 7b. finish.outcome === "stopped" with null stop_count
+    const s7b = buildFinishedRun('stopped').state;
+    s7b.finish.stop_count = null;
+    expect(validateStoredState(s7b)).toMatchObject({
+      ok: false, reason: 'corrupt', detail: { message: 'invalid-lifecycle at finish.stop_count' },
+    });
+  });
+
+  test('CLI show --dir returns corrupt envelope with exit 1, and newer-writer keeps newer-schema', () => {
+    const { dir, state } = buildOpenRun();
+    state.segments[0].end = 'finished';
+    state.segments[0].ended_at = '2026-11-10T18:01:00Z';
+    writeFileSync(join(dir, 'review-run-state.json'), JSON.stringify(state, null, 2));
+
+    const res = runCli(['show', '--dir', dir]);
+    expect(res.code).toBe(1);
+    expect(res.json).toMatchObject({
+      command: 'show',
+      status: 'unreadable',
+      reason: 'corrupt',
+      detail: { message: 'invalid-lifecycle at segments[0].end' },
+    });
+
+    const newerState = { ...state, writer: '99.0.0' };
+    expect(validateStoredState(newerState, join(dir, 'review-run-state.json'), '0.90.0')).toMatchObject({
+      ok: false,
+      reason: 'newer-schema',
+      detail: { writer: '99.0.0', message: 'invalid-lifecycle at segments[0].end' },
+    });
+  });
+});
