@@ -223,8 +223,9 @@ on your PATH, use `~/.claude/skills/gstack-extend/bin/gstack-extend` directly.
   `--root DIR` for other source roots). Run without `--check` to write the map;
   removals require `--prune`. [Usage, ownership, and limits](docs/pregate-deps.md).
 - **Plan backends (New/Beta, read-only):** projects default to `files` mode.
-  `~/.claude/skills/gstack-extend/bin/roadmap-gh <pull|plan|doctor>` inspects
-  GitHub Issues and Project v2 fields read-only via `gh` without changing
+  `~/.claude/skills/gstack-extend/bin/roadmap-gh <pull|plan|doctor|backend>` inspects
+  GitHub Issues and Project v2 fields read-only via `gh` (and prints the
+  configured backend locally with `backend`) without changing
   files-mode behavior or mutating the repository. [Plan backends](docs/plan-backends.md).
 
 ## Development
