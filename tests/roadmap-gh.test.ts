@@ -6765,7 +6765,7 @@ describe('Track 118A-1f (T2): mutation runner gateway, builder, transport, class
 
     // 20 mutations allowed, 21 refused
     const twenty: MutationRequest[] = Array.from({ length: 20 }, (_, idx) => ({
-      key: `op-${idx}`,
+      key: 'op-' + idx,
       kind: 'reopen' as const,
       input: { issueId: `I_${idx}` },
     }));
@@ -6781,7 +6781,7 @@ describe('Track 118A-1f (T2): mutation runner gateway, builder, transport, class
 
     // 5 creates allowed, 6 creates refused
     const fiveCreates: MutationRequest[] = Array.from({ length: 5 }, (_, idx) => ({
-      key: `c-${idx}`,
+      key: 'c-' + idx,
       kind: 'create' as const,
       input: { repositoryId: 'R_1', title: `Title ${idx}` },
     }));
