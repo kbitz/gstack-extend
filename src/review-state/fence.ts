@@ -106,7 +106,7 @@ export function runFullReviewRecord(args: readonly string[], env: NodeJS.Process
       return execFileSync('git', ['-C', ws!, 'rev-parse', `${rev}^{tree}`], {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: cleanGitEnv(env),
+        env: { ...cleanGitEnv(env), GIT_NO_REPLACE_OBJECTS: '1' },
       }).trim();
     } catch (err) {
       const rawStderr = typeof (err as any)?.stderr === 'string'

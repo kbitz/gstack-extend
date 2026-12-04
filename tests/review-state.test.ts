@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { PART_KEYS, PARTS } from '../src/review-delegate/delegate.ts';
@@ -8592,6 +8592,41 @@ describe('full-review-record', () => {
     expect(cLines[1]).toBe(wLines[1]);
   });
 
+  test('ignores git replace refs when resolving commit trees', () => {
+    const repRepo = join(baseTmp, `replace-repo-${++dirSeq}`);
+    mkdirSync(repRepo, { recursive: true });
+    const gitIn = (args: string[]) => {
+      const r = spawnSync('git', ['-C', repRepo, ...args], { env: GIT_ENV, encoding: 'utf8' });
+      expect(r.status, r.stderr).toBe(0);
+      return (r.stdout ?? '').trim();
+    };
+    gitIn(['init', '-b', 'main']);
+    gitIn(['config', 'user.email', 'test@example.com']);
+    gitIn(['config', 'user.name', 'Test']);
+    writeFileSync(join(repRepo, 'a.txt'), 'one\n');
+    gitIn(['add', '.']);
+    gitIn(['commit', '-m', 'c1']);
+    const c1 = gitIn(['rev-parse', 'HEAD']);
+    const c1Tree = gitIn(['rev-parse', `${c1}^{tree}`]);
+    writeFileSync(join(repRepo, 'a.txt'), 'two\n');
+    gitIn(['add', '.']);
+    gitIn(['commit', '-m', 'c2']);
+    const c2 = gitIn(['rev-parse', 'HEAD']);
+    gitIn(['replace', c1, c2]);
+
+    const evDir = newDir();
+    const inFile = writeInput(baseRecord({ b: c1, t: c1Tree, snapshot: c1, snapshot_tree_equals_t: true }));
+    const w = runCli(['full-review-record', repRepo, evDir, 'write', 'cycle-1-baseline', inFile]);
+    expect(w.code, w.out + w.err).toBe(0);
+    expect(w.out.trim()).toMatch(/^FULL_REVIEW_RECORD: written cycle-1-baseline; provenance=write-point; sha256=[0-9a-f]{64}$/);
+    expect(w.err).toBe('');
+
+    const c = runCli(['full-review-record', repRepo, evDir, 'check', 'cycle-1-baseline', 'before-fix']);
+    expect(c.code, c.out + c.err).toBe(0);
+    expect(c.out.trim()).toBe('FULL_REVIEW_RECORD: present cycle-1-baseline; provenance=write-point; completed=true');
+    expect(c.err).toBe('');
+  });
+
   test.skipIf(typeof process.getuid === 'function' && process.getuid() === 0)('late source EACCES on file and unsearchable parent refuse as unreadable (EACCES) with ERROR/FIX', () => {
     const evDir = newDir();
     expect(runRecord('check', 'cycle-1-baseline', 'next-cycle', evDir).code).toBe(1);
@@ -8709,6 +8744,7 @@ describe('full-review-record', () => {
     expect(dirEnoentErr).toHaveLength(2);
     expect(dirEnoentErr[0]).toBe(`ERROR FULL_REVIEW_RECORD_IO: realpath ${dirEnoent.evDir}: ENOENT`);
     expect(dirEnoentErr[1]).toContain('FIX: no record was written; repair ');
+    expect(existsSync(join(dirEnoent.evDir, 'cycle-1-baseline.json'))).toBe(false);
 
     // 1b. NUL byte in late sources is refused as sources required, not internal error
     const nulDir = newDir();
@@ -8718,7 +8754,7 @@ describe('full-review-record', () => {
     expect(nulRes.out.trim()).toBe('FULL_REVIEW_RECORD: refused cycle-1-baseline: sources required');
     expect(nulRes.err).toBe('');
 
-    // 2. realpathSync(FILE) errno -> record file unreadable (EIO)
+    // 2. realpathSync(FILE) errno -> record file unreadable (EIO and ENOENT)
     const fileCase = runWithMockedRealpath((_evDir, inFile) => inFile, 'EIO');
     expect(fileCase.res.status, fileCase.res.stderr).toBe(3);
     expect(fileCase.res.stdout.trim()).toBe('FULL_REVIEW_RECORD: refused cycle-1-baseline: record file unreadable (EIO)');
@@ -8726,6 +8762,59 @@ describe('full-review-record', () => {
     expect(fileErr).toHaveLength(2);
     expect(fileErr[0]).toBe(`ERROR FULL_REVIEW_RECORD_IO: realpath ${fileCase.inFile}: EIO`);
     expect(fileErr[1]).toContain('FIX: no record was written; repair ');
+
+    const fileEnoent = runWithMockedRealpath((_evDir, inFile) => inFile, 'ENOENT');
+    expect(fileEnoent.res.status, fileEnoent.res.stderr).toBe(3);
+    expect(fileEnoent.res.stdout.trim()).toBe('FULL_REVIEW_RECORD: refused cycle-1-baseline: record file unreadable (ENOENT)');
+    const fileEnoentErr = fileEnoent.res.stderr.trim().split('\n');
+    expect(fileEnoentErr).toHaveLength(2);
+    expect(fileEnoentErr[0]).toBe(`ERROR FULL_REVIEW_RECORD_IO: realpath ${fileEnoent.inFile}: ENOENT`);
+    expect(fileEnoentErr[1]).toContain('FIX: no record was written; repair ');
+    expect(existsSync(join(fileEnoent.evDir, 'cycle-1-baseline.json'))).toBe(false);
+
+    // 2b. late source realpathSync / readFileSync ENOENT refuses without writing record
+    const srcRealpathEnoent = runWithMockedRealpath((evDir) => join(realpathSync(evDir), 'ev.txt'), 'ENOENT');
+    expect(srcRealpathEnoent.res.status, srcRealpathEnoent.res.stderr).toBe(3);
+    expect(srcRealpathEnoent.res.stdout.trim()).toBe('FULL_REVIEW_RECORD: refused cycle-1-baseline: source ev.txt unreadable (ENOENT)');
+    const srcRealpathErr = srcRealpathEnoent.res.stderr.trim().split('\n');
+    expect(srcRealpathErr).toHaveLength(2);
+    expect(srcRealpathErr[0]).toMatch(/^ERROR FULL_REVIEW_RECORD_IO: realpath .*: ENOENT$/);
+    expect(srcRealpathErr[1]).toContain('FIX: no record was written; repair ');
+    expect(existsSync(join(srcRealpathEnoent.evDir, 'cycle-1-baseline.json'))).toBe(false);
+
+    const srcReadSetup = makeLateSetup();
+    const srcReal = join(realpathSync(srcReadSetup.evDir), 'ev.txt');
+    const srcReadEnoent = spawnWithFileOutput(process.execPath, ['--no-env-file', '--no-install', '--config=/dev/null', '-e', `
+      import { mock } from 'bun:test';
+      import * as realFs from 'node:fs';
+      const origReadFileSync = realFs.readFileSync;
+      const failPath = ${JSON.stringify(srcReal)};
+      mock.module('node:fs', () => ({
+        ...realFs,
+        readFileSync(p, ...rest) {
+          if (String(p) === failPath) {
+            const e = new Error('injected ENOENT');
+            e.code = 'ENOENT';
+            throw e;
+          }
+          return origReadFileSync(p, ...rest);
+        },
+      }));
+      const { main } = await import(${JSON.stringify(cliPath)});
+      process.exit(main(${JSON.stringify(['full-review-record', repo, srcReadSetup.evDir, 'write', 'cycle-1-baseline', srcReadSetup.inFile])}, {
+        cwd: process.cwd(),
+        env: process.env,
+        stdout: (t) => process.stdout.write(t),
+        stderr: (t) => process.stderr.write(t),
+      }));
+    `], { cwd: repo, env: GIT_ENV, encoding: 'utf8' });
+    expect(srcReadEnoent.status, srcReadEnoent.stderr).toBe(3);
+    expect(srcReadEnoent.stdout.trim()).toBe('FULL_REVIEW_RECORD: refused cycle-1-baseline: source ev.txt unreadable (ENOENT)');
+    const srcReadErr = srcReadEnoent.stderr.trim().split('\n');
+    expect(srcReadErr).toHaveLength(2);
+    expect(srcReadErr[0]).toBe(`ERROR FULL_REVIEW_RECORD_IO: read ${srcReal}: ENOENT`);
+    expect(srcReadErr[1]).toContain('FIX: no record was written; repair ');
+    expect(existsSync(join(srcReadSetup.evDir, 'cycle-1-baseline.json'))).toBe(false);
 
     // 3. Node ERR_* error is rethrown by fence and becomes CLI internal error (exit 3)
     const errStarCase = runWithMockedRealpath((_evDir, inFile) => inFile, 'ERR_INVALID_ARG_TYPE');
