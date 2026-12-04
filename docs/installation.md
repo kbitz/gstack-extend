@@ -429,9 +429,9 @@ This comparison uses upstream gstack 1.104.2.0.
 | Fresh install command | differs on purpose | Upstream offers a one-paste shallow single-branch clone and setup. Extend uses a full clone so stable release verification and rollback have local ancestry and tags. |
 | Host selection | differs on purpose | Both offer default Claude, explicit selection, and auto detection. Extend limits managed installs to Claude Code and Codex. |
 | Prerequisite checks | differs on purpose | Both check Bun 1.3.3+, and the install requires Git. Extend also reports missing upstream gstack because workflow skills compose with it. |
-| Channel disclosure at setup | gap | Upstream reports the channel during setup. Extend documents the default and fallback without printing the effective channel. [wi-ef7087](todos/wi-ef7087.md) |
-| End-of-setup confirmation | gap | Upstream prints `gstack ready (<hosts>)`. Extend reports per-directory counts without a final host confirmation. [wi-a4f47f](todos/wi-a4f47f.md) |
-| Install listing | gap | Upstream offers `./setup --status`. Extend's first-run check resolves one checkout for one invocation. [wi-f6afdf](todos/wi-f6afdf.md) |
+| Channel disclosure at setup | gap | Upstream reports the channel during setup. Extend documents the default and fallback without printing the effective channel. [wi-ef7087](roadmap-future.md) |
+| End-of-setup confirmation | gap | Upstream prints `gstack ready (<hosts>)`. Extend reports per-directory counts without a final host confirmation. [wi-a4f47f](roadmap-future.md) |
+| Install listing | gap | Upstream offers `./setup --status`. Extend's first-run check resolves one checkout for one invocation. [wi-f6afdf](roadmap-future.md) |
 | First invocation | same | Both document a starting skill and a workflow to follow. |
 | Uninstall | differs on purpose | Extend's setup removes managed artifacts and leaves checkout and state ownership with the user. Upstream's uninstall guide also covers removing its checkout and state. |
 | Session kind | differs on purpose | Extend gates upgrades before prompts because concurrent stages share the installed checkout. |
