@@ -59,12 +59,13 @@ import { runCheckWorkItemIds } from './checks/work-item-ids.ts';
 import { createGitGateway } from './lib/git.ts';
 import { resolveStateDir } from './lib/effort.ts';
 import { computeInFlight } from './lib/in-flight.ts';
+import { planningLines } from './lib/markdown.ts';
 import { walkMdFiles } from './lib/md-walk.ts';
 import { parallelismCap as resolveParallelismCap } from './lib/parallelism-cap.ts';
 import { findDoc } from './lib/planning-docs.ts';
 import { versionGt } from './lib/semver.ts';
 import { loadSharedInfra } from './lib/shared-infra.ts';
-import { FUTURE_HEADING_RE } from './lib/state.ts';
+import { detectStateRegions, stateAtLine } from './lib/state.ts';
 import { parsePhases } from './parsers/phases.ts';
 import { parseProgress } from './parsers/progress.ts';
 import {
@@ -621,12 +622,12 @@ export function runScanState(ctx: AuditCtx, prompt: string | null): string {
 
 // ─── git_inferred_freshness ───────────────────────────────────────────
 //
-// Scans ROADMAP.md for active task bullets (everything before
-// `## Future` / `## Unprocessed` / `## Execution Map`). For each task,
-// extracts a 4-word title phrase, finds the task's introduction date via
-// `git log -S`, and counts subsequent commits to any referenced file.
-// Two-commit threshold (conservative) OR one-commit with Track-ID in the
-// subject (relaxed to catch single-bundled-PR Tracks).
+// Scans ROADMAP.md for active task bullets (`in-progress` and `current-plan`
+// regions from `state.ts`, outside Markdown code fences via `markdown.ts`).
+// For each task, extracts a 4-word title phrase, finds the task's
+// introduction date via `git log -S`, and counts subsequent commits to any
+// referenced file. Two-commit threshold (conservative) OR one-commit with
+// Track-ID in the subject (relaxed to catch single-bundled-PR Tracks).
 //
 // Cost: O(active_tasks × files_per_task) git calls. Bounded — bash audit
 // is OK with this; touchfile cache (Group 4A) will further amortize.
@@ -635,21 +636,20 @@ function computeGitInferredFreshness(ctx: AuditCtx): number {
   if (ctx.paths.roadmap === null) return 0;
   if (ctx.git.toplevel() === null) return 0;
 
-  const lines = ctx.files.roadmap.split('\n');
-  let inActive = true;
+  const regions = detectStateRegions(ctx.files.roadmap);
   let curTrack = '';
   let count = 0;
 
-  for (const line of lines) {
-    if (FUTURE_HEADING_RE.test(line) || /^## (Unprocessed|Execution Map)/i.test(line)) {
-      inActive = false;
+  for (const [lineNo, line] of planningLines(ctx.files.roadmap)) {
+    const state = stateAtLine(regions, lineNo);
+    if (state !== 'in-progress' && state !== 'current-plan') {
+      curTrack = '';
       continue;
     }
-    if (/^#{2,4} Group/.test(line)) {
-      inActive = true;
+    if (/^## |^#{2,4} (?:Phase|Group)\b/.test(line)) {
+      curTrack = '';
       continue;
     }
-    if (!inActive) continue;
 
     const tm = line.match(/^#{3,5} Track ([0-9]+[A-Z](?:\.[0-9]+)?):/);
     if (tm !== null) {

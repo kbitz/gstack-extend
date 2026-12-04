@@ -72,7 +72,8 @@ export function* planningLines(
           break;
         default: {
           if (topLevel && token.type === 'heading') onHeading?.(line + 1, token as Tokens.Heading);
-          const end = advanceLine(line, token.raw.replace(/\n+$/, ''));
+          // Keep definitions visible to format checks while skipping their continuation text.
+          const end = token.type === 'def' ? line : advanceLine(line, token.raw.replace(/\n+$/, ''));
           // For example, a task checkbox and its text share one source line.
           for (let idx = Math.max(line, lastYieldedLine + 1); idx <= end; idx++) {
             lastYieldedLine = idx;
