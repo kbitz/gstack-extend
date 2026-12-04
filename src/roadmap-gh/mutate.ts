@@ -758,6 +758,7 @@ function parseRetryAfterSeconds(value: string | undefined, nowMs: number): numbe
  */
 export function parseIncludedHttpResponse(stdout: string, nowMs = Date.now()): ParsedIncludedResponse {
   let remaining = stdout;
+  let body = stdout;
   let httpStatus: number | null = null;
   let httpStatusLine: string | null = null;
   let headers: Record<string, string> = {};
@@ -789,6 +790,7 @@ export function parseIncludedHttpResponse(stdout: string, nowMs = Date.now()): P
       }
     }
     headers = parsedHeaders;
+    body = remaining;
     break;
   }
 
@@ -804,7 +806,7 @@ export function parseIncludedHttpResponse(stdout: string, nowMs = Date.now()): P
     httpStatus,
     httpStatusLine,
     headers,
-    body: remaining,
+    body,
     retryAfterSeconds: parseRetryAfterSeconds(headers['retry-after'], nowMs),
     rateLimit,
     requestId: safeRequestId(headers['x-github-request-id']),
@@ -1094,10 +1096,14 @@ function isSecondaryRateLimit(message: unknown): boolean {
   return typeof message === 'string' && SECONDARY_RATE_LIMIT_PREFIX.test(message.trim());
 }
 
+function isPrimaryRateLimit(message: unknown): boolean {
+  return typeof message === 'string' && PRIMARY_RATE_LIMIT_MESSAGE.test(message.trim());
+}
+
 function isAmbiguousAliasError(error: RawGraphQLError): boolean {
   return (validGraphQLErrorPath(error.path) && error.path.length > 1) ||
     error.type === 'RATE_LIMITED' || error.type === 'INTERNAL' || error.type === 'SERVICE_UNAVAILABLE' ||
-    isSecondaryRateLimit(error.message) ||
+    isSecondaryRateLimit(error.message) || isPrimaryRateLimit(error.message) ||
     (typeof error.message === 'string' && GITHUB_TIMEOUT_MESSAGE.test(error.message.trim()));
 }
 
@@ -1161,11 +1167,12 @@ export function sendMutationDocument(
   const httpStatus = response.httpStatus ?? extractHttpStatusFromStderr(result.stderr);
   const retryAfter = response.retryAfterSeconds;
   const positiveRetryAfter = retryAfter !== null && retryAfter > 0 ? retryAfter : null;
+  const throttlingSignal = httpStatus === 429 || (httpStatus === 403 && retryAfter !== null);
   const { errorCode = null, signal = null, exitCode } = result;
   Object.assign(evidence, {
     exitCode, errorCode, signal, httpStatus, httpStatusLine: httpStatus === null ? null : 'HTTP ' + httpStatus,
     requestId: response.requestId, rateLimit: response.rateLimit, retryAfterSeconds: response.retryAfterSeconds,
-    rateLimited: httpStatus === 429, requiredWaitSeconds: httpStatus === 429 ? positiveRetryAfter : null,
+    rateLimited: throttlingSignal, requiredWaitSeconds: throttlingSignal ? positiveRetryAfter : null,
   });
 
   if (errorCode !== null || signal !== null || exitCode === null) {
@@ -1197,9 +1204,8 @@ export function sendMutationDocument(
   const redacted = (error: RawGraphQLError, alias: string | null) =>
     redactWriteError(error, alias, evidence.requestId, httpStatus);
   const secondary = isSecondaryRateLimit(envelope.message) || errors.some((error) => isSecondaryRateLimit(error.message));
-  const primary = errors.some((error) => error.type === 'RATE_LIMITED') ||
-    ((httpStatus === 403 || httpStatus === 429) &&
-      typeof envelope.message === 'string' && PRIMARY_RATE_LIMIT_MESSAGE.test(envelope.message.trim()));
+  const primary = errors.some((error) => error.type === 'RATE_LIMITED' || isPrimaryRateLimit(error.message)) ||
+    ((httpStatus === 403 || httpStatus === 429) && isPrimaryRateLimit(envelope.message));
   if (secondary || primary) {
     evidence.rateLimited = true;
     evidence.rateLimitKind = secondary ? 'secondary' : 'primary';

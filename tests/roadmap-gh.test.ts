@@ -6556,6 +6556,9 @@ describe('Track 118A-1f (T2): mutation runner gateway, builder, transport, class
     expect(timeout.evidence.httpStatus).toBe(502);
     expect(timeout.evidence.httpStatusLine).toBe('HTTP 502');
     expect(timeout.outcomes['reopen']?.status).toBe('uncertain');
+    const incomplete = send('HTTP/1.1 200 Connection established\r\n\r\n' + rejection);
+    expect(incomplete.evidence.httpStatus).toBeNull();
+    expect(incomplete.outcomes['reopen']?.status).toBe('uncertain');
 
     const secondary = send('HTTP/2 403 Forbidden\r\nretry-after: 0\r\n\r\n' + JSON.stringify({
       message: 'You have exceeded a secondary rate limit. Please wait a few minutes before you try again. Contact support for details.',
@@ -6569,6 +6572,9 @@ describe('Track 118A-1f (T2): mutation runner gateway, builder, transport, class
       '{"data":{"m0":null},"errors":[{"path":["m0"],"message":"Too many requests"}]}');
     expect(partial.evidence.rateLimited).toBe(true);
     expect(partial.outcomes['reopen']?.status).toBe('uncertain');
+    const forbiddenWithWait = send('HTTP/2 403 Forbidden\r\nretry-after: 120\r\n\r\nPlease wait');
+    expect(forbiddenWithWait.evidence.requiredWaitSeconds).toBe(120);
+    expect(forbiddenWithWait.outcomes['reopen']?.status).toBe('uncertain');
     const restPrimary = send('HTTP/2 403 Forbidden\r\n\r\n' +
       '{"message":"API rate limit exceeded for installation ID 12345."}');
     expect(restPrimary.evidence.rateLimitKind).toBe('primary');
