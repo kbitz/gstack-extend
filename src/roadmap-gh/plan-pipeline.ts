@@ -21,8 +21,8 @@ import {
   fetchMappedIssuesByNumber,
   fetchRemotePlanState,
   missingWriteScopes,
-  parseRepoSlug,
   readPlanSource,
+  resolveRepoTarget,
   scopeFix,
   verifyFiledPointers,
   type GhRunner,
@@ -36,6 +36,7 @@ import {
   extractWorkItemMarker,
   filterPlanMembers,
   loadFilesPlan,
+  resolveTrustedLogins,
   type PlanAdopt,
   type PlanBlockerContext,
   type PlanDiff,
@@ -43,9 +44,10 @@ import {
   type PlanIgnoredMarker,
   type PlanInputBlob,
   type RemotePlanSnapshot,
+  type ResolvedTrustedLogins,
 } from './model.ts';
 
-export type TrustedLoginsSource = '--trusted-login' | 'id-map' | 'viewer-default';
+export type TrustedLoginsSource = ResolvedTrustedLogins['source'];
 
 export type ValidRepoPlanBackend = Extract<RepoPlanBackendResult, { ok: true }>;
 
@@ -123,44 +125,29 @@ export function fetchLiveSnapshot(ctx: PlanPipelineContext): LiveRemoteResult {
     return { ok: false, code: idMapRes.code, detail: idMapRes.detail, fix: idMapRes.fix };
   }
 
-  if (
-    ctx.repoSlug !== undefined &&
-    idMapRes.map.repo !== undefined &&
-    ctx.repoSlug.toLowerCase() !== idMapRes.map.repo.toLowerCase()
-  ) {
-    return {
-      ok: false,
-      code: 'repo_mismatch',
-      detail: `--repo "${ctx.repoSlug}" conflicts with ID map repo "${idMapRes.map.repo}".`,
-      fix: 'Use matching --repo and ID map repo values, or pass a repo-specific --map <path>.',
-    };
+  const repoRes = resolveRepoTarget({
+    repoSlug: ctx.repoSlug,
+    mapRepo: idMapRes.map.repo,
+    repoRoot: ctx.repoRoot,
+    gitRunner: ctx.gitRunner,
+    env: ctx.env,
+  });
+  if (!repoRes.ok) {
+    return { ok: false, code: repoRes.code, detail: repoRes.detail, fix: repoRes.fix };
   }
-
-  const slugCandidate = ctx.repoSlug ?? idMapRes.map.repo;
-  let repoRef = slugCandidate ? parseRepoSlug(slugCandidate) : null;
-  if (slugCandidate && repoRef === null) {
-    return {
-      ok: false,
-      code: 'invalid_repo',
-      detail: `Invalid repository slug "${slugCandidate}" (expected owner/repo).`,
-      fix: 'Pass --repo owner/repo.',
-    };
-  }
-  if (repoRef === null) {
-    const detected = detectRepoFromGit(ctx.repoRoot, ctx.gitRunner);
-    if (!detected.ok) {
-      return { ok: false, code: detected.code, detail: detected.detail, fix: detected.fix };
-    }
-    repoRef = detected.repo;
-  }
+  const repoRef = repoRes.repo;
 
   const mappedIssueNumbers = Object.values(idMapRes.map.items).map((item) => item.issueNumber);
-  const remoteRes = fetchRemotePlanState(ctx.ghRunner, {
-    owner: repoRef.owner,
-    name: repoRef.name,
-    projectNumber: ctx.projectNumber ?? idMapRes.map.projectNumber,
-    mappedIssueNumbers,
-  });
+  const remoteRes = fetchRemotePlanState(
+    ctx.ghRunner,
+    {
+      owner: repoRef.owner,
+      name: repoRef.name,
+      projectNumber: ctx.projectNumber ?? idMapRes.map.projectNumber,
+      mappedIssueNumbers,
+    },
+    { env: ctx.env },
+  );
   if (!remoteRes.ok) {
     return { ok: false, code: remoteRes.code, detail: remoteRes.detail, fix: remoteRes.fix };
   }
@@ -229,12 +216,11 @@ export function fetchLiveSnapshot(ctx: PlanPipelineContext): LiveRemoteResult {
     };
   }
 
-  const trustedLoginsSource: TrustedLoginsSource =
-    ctx.trustedLogins.length > 0
-      ? '--trusted-login'
-      : idMapRes.map.trustedLogins !== undefined
-        ? 'id-map'
-        : 'viewer-default';
+  const trustedLoginsSource: TrustedLoginsSource = resolveTrustedLogins(
+    ctx.trustedLogins,
+    idMapRes.map,
+    remoteRes.state.viewerLogin,
+  ).source;
 
   const filtered = filterPlanMembers(remoteRes.state, idMapRes.map, ctx.trustedLogins);
   if (!filtered.ok) {
@@ -310,13 +296,17 @@ export function buildPlanDiff(ctx: PlanPipelineContext): BuildPlanDiffResult {
     const localOnlySet = new Set(snapRes.idMap.localOnly ?? []);
     const filesItemById = new Map(filesPlanRes.plan.items.map((i) => [i.workItemId, i]));
 
-    const discRes = discoverTrustedIssues(ctx.ghRunner, {
-      owner: mirrorOwner,
-      name: mirrorName,
-      repoNodeId: snapRes.remoteState.repoNodeId,
-      trustedLogins: snapRes.snapshot.trustedLogins,
-      maxPages: ctx.discoveryPages,
-    });
+    const discRes = discoverTrustedIssues(
+      ctx.ghRunner,
+      {
+        owner: mirrorOwner,
+        name: mirrorName,
+        repoNodeId: snapRes.remoteState.repoNodeId,
+        trustedLogins: snapRes.snapshot.trustedLogins,
+        maxPages: ctx.discoveryPages,
+      },
+      { env: ctx.env },
+    );
     if (!discRes.ok) {
       if (discRes.code === 'discovery_incomplete') {
         return {
@@ -430,10 +420,10 @@ export function buildPlanDiff(ctx: PlanPipelineContext): BuildPlanDiffResult {
       }
     }
 
-    const sourceRepo = pointerTargets.length > 0 ? detectRepoFromGit(ctx.repoRoot, ctx.gitRunner) : null;
+    const sourceRepo = pointerTargets.length > 0 ? detectRepoFromGit(ctx.repoRoot, ctx.gitRunner, ctx.env) : null;
     const sourceRepoSlug = sourceRepo?.ok ? sourceRepo.repo.slug.toLowerCase() : null;
     if (sourceRepoSlug !== null) {
-      const verifiedRes = verifyFiledPointers(ctx.ghRunner, pointerTargets, { mirrorRepoSlug });
+      const verifiedRes = verifyFiledPointers(ctx.ghRunner, pointerTargets, { env: ctx.env, mirrorRepoSlug });
       if (!verifiedRes.ok) {
         return { ok: false, code: verifiedRes.code, detail: verifiedRes.detail, fix: verifiedRes.fix };
       }
@@ -502,13 +492,17 @@ export function buildPlanDiff(ctx: PlanPipelineContext): BuildPlanDiffResult {
         .filter((n) => !existingIssueNumbers.has(n));
 
       if (missingAdoptedNumbers.length > 0) {
-        const adoptedLiveRes = fetchMappedIssuesByNumber(ctx.ghRunner, {
-          owner: mirrorOwner,
-          name: mirrorName,
-          issueNumbers: missingAdoptedNumbers,
-          canonicalRepoId: snapRes.remoteState.repoNodeId,
-          canonicalRepoSlug: mirrorRepoSlug,
-        });
+        const adoptedLiveRes = fetchMappedIssuesByNumber(
+          ctx.ghRunner,
+          {
+            owner: mirrorOwner,
+            name: mirrorName,
+            issueNumbers: missingAdoptedNumbers,
+            canonicalRepoId: snapRes.remoteState.repoNodeId,
+            canonicalRepoSlug: mirrorRepoSlug,
+          },
+          { env: ctx.env },
+        );
         if (!adoptedLiveRes.ok) {
           return {
             ok: false,

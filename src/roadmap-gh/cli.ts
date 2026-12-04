@@ -98,6 +98,37 @@ type ParseArgsResult =
   | { ok: true; args: ParsedArgs }
   | { ok: false; code: string; detail: string; fix: string };
 
+function parsePositiveInt32(value: string): number | null {
+  const n = Number(value);
+  if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(n) || n > MAX_GRAPHQL_INT32) {
+    return null;
+  }
+  return n;
+}
+
+function stagingFailure(error: unknown, detail: string): CliResult {
+  if (error instanceof UnsafeStagingDirError) {
+    return {
+      exitCode: 2,
+      stdout: '',
+      stderr: formatError(
+        'unsafe_staging_dir',
+        error.message,
+        'Pass --staging-dir <path> under directories that only you or root can modify (for example a path in your home directory).',
+      ),
+    };
+  }
+  return {
+    exitCode: 2,
+    stdout: '',
+    stderr: formatError(
+      'staging_write_failed',
+      `${detail}: ${error instanceof Error ? error.message : String(error)}`,
+      'Ensure the staging directory is writable and outside the repository work tree.',
+    ),
+  };
+}
+
 function parseCliArgs(argv: string[], cwd: string): ParseArgsResult {
   let help = false;
   let subcommand: string | null = null;
@@ -140,8 +171,8 @@ function parseCliArgs(argv: string[], cwd: string): ParseArgsResult {
       i++;
       if (arg === '--repo') repoSlug = value;
       else if (arg === '--project') {
-        const n = Number(value);
-        if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(n) || n > MAX_GRAPHQL_INT32) {
+        const n = parsePositiveInt32(value);
+        if (n === null) {
           return {
             ok: false,
             code: 'invalid_usage',
@@ -151,8 +182,8 @@ function parseCliArgs(argv: string[], cwd: string): ParseArgsResult {
         }
         projectNumber = n;
       } else if (arg === '--discovery-pages') {
-        const n = Number(value);
-        if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(n) || n > MAX_GRAPHQL_INT32) {
+        const n = parsePositiveInt32(value);
+        if (n === null) {
           return {
             ok: false,
             code: 'invalid_usage',
@@ -490,26 +521,7 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
           assertSafeStagingPath(preStagingRes.path);
         }
       } catch (error) {
-        if (error instanceof UnsafeStagingDirError) {
-          return {
-            exitCode: 2,
-            stdout: '',
-            stderr: formatError(
-              'unsafe_staging_dir',
-              error.message,
-              'Pass --staging-dir <path> under directories that only you or root can modify (for example a path in your home directory).',
-            ),
-          };
-        }
-        return {
-          exitCode: 2,
-          stdout: '',
-          stderr: formatError(
-            'staging_write_failed',
-            `Failed to validate staging path ${rawExplicitStaging}: ${error instanceof Error ? error.message : String(error)}`,
-            'Ensure the staging directory is writable and outside the repository work tree.',
-          ),
-        };
+        return stagingFailure(error, `Failed to validate staging path ${rawExplicitStaging}`);
       }
     }
 
@@ -560,26 +572,7 @@ export function runCli(argv: string[], deps: CliDeps = {}): CliResult {
         },
       });
     } catch (error) {
-      if (error instanceof UnsafeStagingDirError) {
-        return {
-          exitCode: 2,
-          stdout: '',
-          stderr: formatError(
-            'unsafe_staging_dir',
-            error.message,
-            'Pass --staging-dir <path> under directories that only you or root can modify (for example a path in your home directory).',
-          ),
-        };
-      }
-      return {
-        exitCode: 2,
-        stdout: '',
-        stderr: formatError(
-          'staging_write_failed',
-          `Failed to write staging files in ${stagingRes.path}: ${error instanceof Error ? error.message : String(error)}`,
-          'Ensure the staging directory is writable and outside the repository work tree.',
-        ),
-      };
+      return stagingFailure(error, `Failed to write staging files in ${stagingRes.path}`);
     }
     if (args.json) {
       return {

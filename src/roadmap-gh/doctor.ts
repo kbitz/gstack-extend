@@ -11,11 +11,10 @@ import {
   checkMapIgnored,
   defaultGhRunner,
   defaultGitRunner,
-  detectRepoFromGit,
   fetchRemotePlanState,
   missingWriteScopes,
-  parseRepoSlug,
   readPathScopeFix,
+  resolveRepoTarget,
   scopeFix,
   tokenEnvVarName,
   type GhAuthResult,
@@ -96,7 +95,7 @@ export function runDoctor(options: RunDoctorOptions): DoctorReport {
   }
 
   // 2. gh-cli
-  const ghVer = checkGhVersion(ghRunner);
+  const ghVer = checkGhVersion(ghRunner, { env });
   if (ghVer.ok) {
     checks.push({
       name: 'gh-cli',
@@ -169,53 +168,34 @@ export function runDoctor(options: RunDoctorOptions): DoctorReport {
 
   // 5. repo
   let resolvedRepo: RepoRef | null = null;
-  const mapRepo = idMapRes.ok ? idMapRes.map.repo : undefined;
-  const candidateSlug = options.repoSlug ?? mapRepo;
-  if (
-    options.repoSlug !== undefined &&
-    mapRepo !== undefined &&
-    options.repoSlug.toLowerCase() !== mapRepo.toLowerCase()
-  ) {
+  const repoRes = resolveRepoTarget({
+    repoSlug: options.repoSlug,
+    mapRepo: idMapRes.ok ? idMapRes.map.repo : undefined,
+    repoRoot: options.repoRoot,
+    gitRunner,
+    env,
+    invalidSlugFix: 'Pass --repo owner/repo with a valid GitHub repository slug.',
+  });
+  if (repoRes.ok) {
+    resolvedRepo = repoRes.repo;
+    const sourceSuffix =
+      repoRes.source === 'repo-flag'
+        ? 'from --repo'
+        : repoRes.source === 'id-map'
+          ? 'from ID map'
+          : 'from git origin';
+    checks.push({
+      name: 'repo',
+      status: 'ok',
+      detail: `${repoRes.repo.slug} (${sourceSuffix})`,
+    });
+  } else {
     checks.push({
       name: 'repo',
       status: 'fail',
-      detail: `--repo "${options.repoSlug}" conflicts with ID map repo "${mapRepo}".`,
-      fix: 'Use matching --repo and ID map repo values, or pass a repo-specific --map <path>.',
+      detail: repoRes.detail,
+      fix: repoRes.fix,
     });
-  } else if (candidateSlug !== undefined) {
-    const parsed = parseRepoSlug(candidateSlug);
-    if (parsed !== null) {
-      resolvedRepo = parsed;
-      checks.push({
-        name: 'repo',
-        status: 'ok',
-        detail: `${parsed.slug} (${options.repoSlug ? 'from --repo' : 'from ID map'})`,
-      });
-    } else {
-      checks.push({
-        name: 'repo',
-        status: 'fail',
-        detail: `Invalid repository slug "${candidateSlug}" (expected owner/repo).`,
-        fix: 'Pass --repo owner/repo with a valid GitHub repository slug.',
-      });
-    }
-  } else {
-    const detected = detectRepoFromGit(options.repoRoot, gitRunner);
-    if (detected.ok) {
-      resolvedRepo = detected.repo;
-      checks.push({
-        name: 'repo',
-        status: 'ok',
-        detail: `${detected.repo.slug} (from git origin)`,
-      });
-    } else {
-      checks.push({
-        name: 'repo',
-        status: 'fail',
-        detail: detected.detail,
-        fix: detected.fix,
-      });
-    }
   }
 
   // 6 & 7. project + project-fields + viewerLogin
@@ -224,13 +204,17 @@ export function runDoctor(options: RunDoctorOptions): DoctorReport {
   let viewerLogin: string | null = null;
 
   if (ghAuthOk && resolvedRepo !== null) {
-    const remoteRes = fetchRemotePlanState(ghRunner, {
-      owner: resolvedRepo.owner,
-      name: resolvedRepo.name,
-      projectNumber: requestedProjectNumber,
-      mappedIssueNumbers: [],
-      includeItems: false,
-    });
+    const remoteRes = fetchRemotePlanState(
+      ghRunner,
+      {
+        owner: resolvedRepo.owner,
+        name: resolvedRepo.name,
+        projectNumber: requestedProjectNumber,
+        mappedIssueNumbers: [],
+        includeItems: false,
+      },
+      { env },
+    );
 
     if (!remoteRes.ok) {
       checks.push({
@@ -326,26 +310,23 @@ export function runDoctor(options: RunDoctorOptions): DoctorReport {
   }
 
   // 8. trusted-logins
-  const effectiveLogins =
-    options.trustedLogins && options.trustedLogins.length > 0
-      ? options.trustedLogins
-      : idMapRes.ok && idMapRes.map.trustedLogins !== undefined
-        ? idMapRes.map.trustedLogins
-        : viewerLogin
-          ? [viewerLogin]
-          : [];
+  const resolvedTrusted = resolveTrustedLogins(
+    options.trustedLogins,
+    idMapRes.ok ? idMapRes.map : {},
+    viewerLogin,
+  );
 
-  if (effectiveLogins.length > 0) {
-    const source =
-      options.trustedLogins && options.trustedLogins.length > 0
+  if (resolvedTrusted.logins.length > 0) {
+    const sourceLabel =
+      resolvedTrusted.source === '--trusted-login'
         ? '--trusted-login'
-        : idMapRes.ok && idMapRes.map.trustedLogins !== undefined
+        : resolvedTrusted.source === 'id-map'
           ? 'ID map'
           : 'authenticated viewer default';
     checks.push({
       name: 'trusted-logins',
       status: 'ok',
-      detail: `${effectiveLogins.join(', ')} (${source})`,
+      detail: `${resolvedTrusted.logins.join(', ')} (${sourceLabel})`,
     });
   } else {
     checks.push({
@@ -409,25 +390,24 @@ export function runDoctor(options: RunDoctorOptions): DoctorReport {
         fix: 'Fix the id-map, gh-auth, and project checks first.',
       });
     } else {
-      const resolved = resolveTrustedLogins(options.trustedLogins, idMapRes.map, viewerLogin);
-      if (resolved.logins.length === 0) {
+      if (resolvedTrusted.logins.length === 0) {
         checks.push({
           name: 'trusted-viewer',
           status: 'fail',
           detail: 'No trusted GitHub logins could be resolved (empty allowlist).',
           fix: `Add "${viewerLogin}" to trustedLogins in ${mapDisplayPath}, or pass --trusted-login ${viewerLogin}.`,
         });
-      } else if (resolved.logins.includes(viewerLogin.trim().toLowerCase())) {
+      } else if (resolvedTrusted.logins.includes(viewerLogin.trim().toLowerCase())) {
         checks.push({
           name: 'trusted-viewer',
           status: 'ok',
-          detail: `viewer "${viewerLogin}" is in trustedLogins (${resolved.source})`,
+          detail: `viewer "${viewerLogin}" is in trustedLogins (${resolvedTrusted.source})`,
         });
       } else {
         checks.push({
           name: 'trusted-viewer',
           status: 'fail',
-          detail: `Authenticated viewer "${viewerLogin}" is not in trustedLogins (${resolved.logins.join(', ')}) (${resolved.source})`,
+          detail: `Authenticated viewer "${viewerLogin}" is not in trustedLogins (${resolvedTrusted.logins.join(', ')}) (${resolvedTrusted.source})`,
           fix: `Add "${viewerLogin}" to trustedLogins in ${mapDisplayPath}, or pass --trusted-login ${viewerLogin}.`,
         });
       }
