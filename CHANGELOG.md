@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.147.0] - 2026-12-04
+
+### Added
+
+- `roadmap-gh` has a mutation runner for project writes that records whether each mutation was sent, its terminal status, and any throttling or cooldown evidence.
+
+### Fixed
+
+- A mutation stays unsent until local proof shows it left the machine.
+- A mutation whose HTTP response framing is incomplete is left unfinished.
+- Primary rate-limit cooldown guidance is recognized, and the terminal status and throttling evidence stay on the mutation record.
+- Ambiguous mutation evidence stays uncertain.
+
 ## [0.146.0] - 2026-12-03
 
 ### Added

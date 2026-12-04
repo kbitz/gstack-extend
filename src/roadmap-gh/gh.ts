@@ -1,9 +1,10 @@
 /**
- * gh.ts — subprocess-isolated, strictly read-only GitHub gateway for `bin/roadmap-gh`.
+ * gh.ts — subprocess-isolated GitHub read gateway and shared `gh` runner for `bin/roadmap-gh`.
  *
- * Every GitHub read goes through the `gh` CLI using the user's own authentication
- * via explicit argv arrays (never shell strings, never `--show-token`, never reading
- * `~/.config/gh/hosts.yml`, `.env`, or any token/credential file).
+ * `gh.ts` itself issues only read queries; its `gh` runner is shared with `mutate.ts`,
+ * which owns every GitHub write. Every call goes through the `gh` CLI using the user's
+ * own authentication via explicit argv arrays (never shell strings, never `--show-token`,
+ * never reading `~/.config/gh/hosts.yml`, `.env`, or any token/credential file).
  */
 
 import { spawnSync } from 'node:child_process';
@@ -15,6 +16,8 @@ import { isValidRepoSlug, MAX_GRAPHQL_INT32, repoRelativePath } from './config.t
 export type GhRunOptions = {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
+  input?: string;
+  timeoutMs?: number;
 };
 
 export type GhRunResult = {
@@ -22,6 +25,8 @@ export type GhRunResult = {
   exitCode: number | null;
   stdout: string;
   stderr: string;
+  signal?: NodeJS.Signals | null;
+  errorCode?: string | null;
 };
 
 export type GhRunner = (args: string[], options?: GhRunOptions) => GhRunResult;
@@ -369,16 +374,23 @@ export const defaultGhRunner: GhRunner = (args, options) => {
     encoding: 'utf8',
     env: buildCleanGhEnv(options?.env),
     cwd: options?.cwd,
-    timeout: 30_000,
+    input: options?.input,
+    timeout: options?.timeoutMs ?? 30_000,
     maxBuffer: 32 * 1024 * 1024,
   });
   const stderr = typeof result.stderr === 'string' ? result.stderr : '';
   const errorDetail = result.error ? result.error.message : '';
+  const errorCode =
+    result.error && typeof (result.error as NodeJS.ErrnoException).code === 'string'
+      ? (result.error as NodeJS.ErrnoException).code!
+      : null;
   return {
     ok: result.status === 0 && !result.error,
     exitCode: result.status,
     stdout: typeof result.stdout === 'string' ? result.stdout : '',
     stderr: stderr !== '' ? stderr : errorDetail,
+    signal: result.signal ?? null,
+    errorCode,
   };
 };
 

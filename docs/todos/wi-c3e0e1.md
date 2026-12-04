@@ -1,0 +1,11 @@
+### [review:files=src/roadmap-gh/gh.ts] Test gap: Prove the default read timeout reaches the subprocess
+- **ID:** wi-c3e0e1
+- **Filed by:** worker
+- **Test gap:** no demonstrated defect; filed under `test-gaps=record`
+- **Description:** Read tests leave the timeout override unset and inspection confirms the default, but no test observes the 30-second value at the spawn boundary.
+- **Hypothesis (untested):** Use controlled spawn instrumentation or a clock fixture to check that the read adapter passes 30,000 ms without delaying the real test suite.
+- **Upstream severity:** INFORMATIONAL
+- **Found in:** src/roadmap-gh/gh.ts:378
+- **Evidence:** Coverage audit C09 inspected source and existing tests at 1b2fe79. No failure was reproduced.
+- **Context:** Filed by /review-and-prep on https://github.com/kbitz/gstack-extend/pull/365 at 1b2fe79 (2026-12-03).
+- **Effort:** ? (user triages in /roadmap)

@@ -1,0 +1,260 @@
+{
+  "schema": "roadmap-gh-mutation-input-schema/v1",
+  "source": "read-only introspection",
+  "ghVersion": "2.106.0",
+  "date": "2026-12-03",
+  "mutations": {
+    "createIssue": {
+      "inputType": "CreateIssueInput",
+      "payloadType": "CreateIssuePayload"
+    },
+    "updateIssue": {
+      "inputType": "UpdateIssueInput",
+      "payloadType": "UpdateIssuePayload"
+    },
+    "closeIssue": {
+      "inputType": "CloseIssueInput",
+      "payloadType": "CloseIssuePayload"
+    },
+    "reopenIssue": {
+      "inputType": "ReopenIssueInput",
+      "payloadType": "ReopenIssuePayload"
+    },
+    "addProjectV2ItemById": {
+      "inputType": "AddProjectV2ItemByIdInput",
+      "payloadType": "AddProjectV2ItemByIdPayload"
+    },
+    "updateProjectV2ItemFieldValue": {
+      "inputType": "UpdateProjectV2ItemFieldValueInput",
+      "payloadType": "UpdateProjectV2ItemFieldValuePayload"
+    },
+    "clearProjectV2ItemFieldValue": {
+      "inputType": "ClearProjectV2ItemFieldValueInput",
+      "payloadType": "ClearProjectV2ItemFieldValuePayload"
+    },
+    "addBlockedBy": {
+      "inputType": "AddBlockedByInput",
+      "payloadType": "AddBlockedByPayload"
+    },
+    "removeBlockedBy": {
+      "inputType": "RemoveBlockedByInput",
+      "payloadType": "RemoveBlockedByPayload"
+    }
+  },
+  "inputTypes": {
+    "CreateIssueInput": {
+      "fields": [
+        "clientMutationId",
+        "repositoryId",
+        "title",
+        "body",
+        "assigneeIds",
+        "milestoneId",
+        "labelIds",
+        "projectIds",
+        "projectV2Ids",
+        "issueTemplate",
+        "issueTypeId",
+        "parentIssueId",
+        "issueFields",
+        "statusId",
+        "agentAssignment"
+      ],
+      "required": [
+        "repositoryId",
+        "title"
+      ]
+    },
+    "UpdateIssueInput": {
+      "fields": [
+        "clientMutationId",
+        "id",
+        "title",
+        "body",
+        "assigneeIds",
+        "assignees",
+        "milestoneId",
+        "labelIds",
+        "labels",
+        "state",
+        "stateInput",
+        "statusId",
+        "projectIds",
+        "issueTypeId",
+        "issueType",
+        "issueFieldUpdates",
+        "agentAssignment"
+      ],
+      "required": [
+        "id"
+      ]
+    },
+    "CloseIssueInput": {
+      "fields": [
+        "clientMutationId",
+        "issueId",
+        "stateReason",
+        "duplicateIssueId",
+        "rationale",
+        "isSuggestion",
+        "confidence"
+      ],
+      "required": [
+        "issueId"
+      ],
+      "enumFields": {
+        "stateReason": "IssueClosedStateReason"
+      }
+    },
+    "ReopenIssueInput": {
+      "fields": [
+        "clientMutationId",
+        "issueId"
+      ],
+      "required": [
+        "issueId"
+      ]
+    },
+    "AddProjectV2ItemByIdInput": {
+      "fields": [
+        "clientMutationId",
+        "projectId",
+        "contentId"
+      ],
+      "required": [
+        "projectId",
+        "contentId"
+      ]
+    },
+    "UpdateProjectV2ItemFieldValueInput": {
+      "fields": [
+        "clientMutationId",
+        "projectId",
+        "itemId",
+        "fieldId",
+        "value"
+      ],
+      "required": [
+        "projectId",
+        "itemId",
+        "fieldId",
+        "value"
+      ],
+      "nestedInputFields": {
+        "value": "ProjectV2FieldValue"
+      }
+    },
+    "ClearProjectV2ItemFieldValueInput": {
+      "fields": [
+        "clientMutationId",
+        "projectId",
+        "itemId",
+        "fieldId"
+      ],
+      "required": [
+        "projectId",
+        "itemId",
+        "fieldId"
+      ]
+    },
+    "AddBlockedByInput": {
+      "fields": [
+        "clientMutationId",
+        "issueId",
+        "blockingIssueId"
+      ],
+      "required": [
+        "issueId",
+        "blockingIssueId"
+      ]
+    },
+    "RemoveBlockedByInput": {
+      "fields": [
+        "clientMutationId",
+        "issueId",
+        "blockingIssueId"
+      ],
+      "required": [
+        "issueId",
+        "blockingIssueId"
+      ]
+    },
+    "ProjectV2FieldValue": {
+      "fields": [
+        "text",
+        "number",
+        "date",
+        "singleSelectOptionId",
+        "multiSelectOptionIds",
+        "iterationId"
+      ],
+      "required": []
+    }
+  },
+  "enums": {
+    "IssueClosedStateReason": [
+      "COMPLETED",
+      "NOT_PLANNED",
+      "DUPLICATE"
+    ]
+  },
+  "payloadTypes": {
+    "CreateIssuePayload": {
+      "fields": {
+        "clientMutationId": null,
+        "issue": ["id", "number", "title", "body", "state", "url", "updatedAt"]
+      }
+    },
+    "UpdateIssuePayload": {
+      "fields": {
+        "actor": ["login"],
+        "clientMutationId": null,
+        "issue": ["id", "number", "title", "body", "state", "url", "updatedAt"]
+      }
+    },
+    "CloseIssuePayload": {
+      "fields": {
+        "clientMutationId": null,
+        "issue": ["id", "number", "state", "updatedAt"]
+      }
+    },
+    "ReopenIssuePayload": {
+      "fields": {
+        "clientMutationId": null,
+        "issue": ["id", "number", "state", "updatedAt"]
+      }
+    },
+    "AddProjectV2ItemByIdPayload": {
+      "fields": {
+        "clientMutationId": null,
+        "item": ["id"]
+      }
+    },
+    "UpdateProjectV2ItemFieldValuePayload": {
+      "fields": {
+        "clientMutationId": null,
+        "projectV2Item": ["id"]
+      }
+    },
+    "ClearProjectV2ItemFieldValuePayload": {
+      "fields": {
+        "clientMutationId": null,
+        "projectV2Item": ["id"]
+      }
+    },
+    "AddBlockedByPayload": {
+      "fields": {
+        "blockingIssue": ["id", "number", "state"],
+        "clientMutationId": null,
+        "issue": ["id", "number", "state"]
+      }
+    },
+    "RemoveBlockedByPayload": {
+      "fields": {
+        "blockingIssue": ["id", "number", "state"],
+        "clientMutationId": null,
+        "issue": ["id", "number", "state"]
+      }
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "data": {
+    "m0": null
+  },
+  "errors": [
+    {
+      "type": "NOT_FOUND",
+      "path": ["m0"],
+      "message": "Could not resolve to an Issue with the node id 'I_missing_999'."
+    }
+  ]
+}

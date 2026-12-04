@@ -1,0 +1,10 @@
+{
+  "errors": [
+    {
+      "message": "InputObject 'CreateIssueInput' doesn't accept argument 'unknownField'",
+      "extensions": {
+        "code": "invalidInputObjectField"
+      }
+    }
+  ]
+}

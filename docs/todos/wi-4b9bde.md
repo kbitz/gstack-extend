@@ -1,0 +1,11 @@
+### [review:files=tests/fixtures/roadmap-gh/fake-github.ts|tests/roadmap-gh.test.ts] Test gap: Verify state after scripted alias and nested faults
+- **ID:** wi-4b9bde
+- **Filed by:** worker
+- **Test gap:** no demonstrated defect; filed under `test-gaps=record`
+- **Description:** Scripted outcome tests do not directly compare the fake's persisted state for an errored alias and a nested payload fault.
+- **Hypothesis (untested):** Inspect the state after each scripted fault and confirm the nested error leaves the write applied while a definite alias error leaves the target untouched.
+- **Upstream severity:** INFORMATIONAL
+- **Found in:** tests/fixtures/roadmap-gh/fake-github.ts:1409 and tests/roadmap-gh.test.ts:6891
+- **Evidence:** Coverage audit C30 inspected source and existing tests at 1b2fe79. No failure was reproduced.
+- **Context:** Filed by /review-and-prep on https://github.com/kbitz/gstack-extend/pull/365 at 1b2fe79 (2026-12-03).
+- **Effort:** ? (user triages in /roadmap)

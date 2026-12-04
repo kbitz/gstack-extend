@@ -1,0 +1,10 @@
+HTTP/2.0 403 Forbidden
+content-type: application/json; charset=utf-8
+x-github-request-id: FAKE:SEC:403B
+x-ratelimit-limit: 5000
+x-ratelimit-remaining: 4800
+x-ratelimit-used: 200
+x-ratelimit-reset: 1800000180
+x-ratelimit-resource: graphql
+
+{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again.","documentation_url":"https://docs.github.com/rest"}
