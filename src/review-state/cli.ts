@@ -2,7 +2,7 @@ import { isAbsolute, join } from 'node:path';
 import { buildHelp, executeBuild, type BuildOverride } from './build.ts';
 import { DOC_GUARD_USAGE, DocGuardUsageError, docGuardFailureFix, docGuardHelp, docGuardInternalFix, docGuardSourceHash, docGuardUsageFix, runDocGuard } from './doc-guard.ts';
 import { executeExport, EXPORT_SCHEMA } from './export.ts';
-import { FULL_REVIEW_RECORD_PREFIX, fullReviewRecordHelp, runFullReviewRecord } from './fence.ts';
+import { FULL_REVIEW_RECORD_PREFIX, fullReviewRecordHelp, runFullReviewRecord, safeFenceLabel } from './fence.ts';
 import { LANE_MAP_USAGE, laneMapHelp, laneMapSourceHash, parseLaneMapArgs, runLaneMap, type LaneMapArgumentError } from './lane-map.ts';
 import { MERGE_CHECK_USAGE, MergeCheckUsageError, mergeCheckHelp, mergeCheckInternalFix, mergeCheckSourceHash, mergeCheckUsageFix, runMergeCheck } from './merge-check.ts';
 import { executeRender, RENDER_EXAMPLES, RENDER_SCHEMA, RENDER_SHAPES } from './render.ts';
@@ -199,9 +199,27 @@ export function main(argv: string[], io: CliIo): number {
       io.stdout(fullReviewRecordHelp());
       return 0;
     }
-    const res = runFullReviewRecord(restArgs, env);
-    io.stdout(`${FULL_REVIEW_RECORD_PREFIX}${res.message}\n`);
-    return res.exitCode;
+    try {
+      const res = runFullReviewRecord(restArgs, env);
+      for (const line of res.stderr ?? []) io.stderr(`${line}\n`);
+      io.stdout(`${FULL_REVIEW_RECORD_PREFIX}${res.message}\n`);
+      return res.exitCode;
+    } catch (err) {
+      const kind = String(restArgs[3]);
+      const version = readHelperVersion(io.versionPath) ?? 'unknown';
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const frames = err instanceof Error && typeof err.stack === 'string'
+        ? err.stack.split('\n').filter((l) => /^\s*at\s/.test(l)).slice(0, 3)
+        : [];
+      const extra = frames.length > 0 ? `${frames.join('\n')}\n` : '';
+      io.stderr(
+        `ERROR FULL_REVIEW_RECORD_INTERNAL: ${safeFenceLabel(rawMsg)} (helper ${version})\n` +
+        `FIX: do not retry; hold the stage and report this ERROR line; an existing KIND.json may predate this call, so do not treat it as this write's result\n` +
+        extra,
+      );
+      io.stdout(`${FULL_REVIEW_RECORD_PREFIX}refused ${kind}: internal error\n`);
+      return 3;
+    }
   }
   let commandStr = argv[0] ?? '';
   let statePath: string | null = null;

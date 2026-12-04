@@ -8459,6 +8459,307 @@ describe('full-review-record', () => {
     expect(w.out.trim()).toBe(REFUSED_UNREADABLE);
     expect(existsSync(join(evDir, 'cycle-1-baseline.json'))).toBe(false);
   });
+
+  test('ignores inherited GIT_DIR and GIT_WORK_TREE when resolving commit trees', () => {
+    const otherRepo = join(baseTmp, `other-repo-${++dirSeq}`);
+    mkdirSync(otherRepo, { recursive: true });
+    makeEmptyRepo(otherRepo);
+    const evDir = newDir();
+    const w = runRecord('write', 'cycle-1-baseline', writeInput(baseRecord()), evDir, {
+      GIT_DIR: join(otherRepo, '.git'),
+      GIT_WORK_TREE: otherRepo,
+    });
+    expect(w.code, w.out + w.err).toBe(0);
+    expect(w.err).toBe('');
+    expect(w.out.trim()).toMatch(/^FULL_REVIEW_RECORD: written cycle-1-baseline; provenance=write-point; sha256=[0-9a-f]{64}$/);
+  });
+
+  test('commit binding refuses cycle-1 pass on another commit (write-point, late, tree-equal) and allows documented unbound recovery', () => {
+    const setupStateOnCommit = (commit: string) => {
+      const stateDir = newDir();
+      expect(callCmd(stateDir, 'start', {
+        run_id: uid(500 + dirSeq),
+        base: baseSha,
+        plan: { ref: 'plan.md', sha256: 'a'.repeat(64) },
+        policy: { value: POLICY_RUN_STATE, source: 'caller prompt' },
+        continuation: { prior_stops: 0, max: 0 },
+      }).code).toBe(0);
+      const passId = uid(600 + dirSeq);
+      const attId = uid(700 + dirSeq);
+      expect(callCmd(stateDir, 'record pass', {
+        pass_id: passId,
+        state: 'started',
+        scope: 'local',
+        cycle: 1,
+        coverage: 'full',
+        candidate: { commit, base: baseSha },
+        required_voices: ['core'],
+        started_at: '2026-11-12T00:00:00Z',
+      }).code).toBe(0);
+      expect(callCmd(stateDir, 'record pass', {
+        pass_id: passId,
+        state: 'attempt',
+        voice_id: 'core',
+        attempt_id: attId,
+        outcome: 'completed',
+        findings: [],
+      }).code).toBe(0);
+      expect(callCmd(stateDir, 'record pass', {
+        pass_id: passId,
+        state: 'voice-complete',
+        voice_id: 'core',
+        selected_attempt_id: attId,
+      }).code).toBe(0);
+      expect(callCmd(stateDir, 'record gate', {
+        gate_id: uid(800 + dirSeq),
+        name: 'probe-0123456789ab',
+        result: 'passed',
+        candidate: { commit, base: baseSha },
+      }).code).toBe(0);
+      return stateDir;
+    };
+
+    const expectedFix = 'FIX: confirm b equals the HEAD cycle 1 reviewed (its Step 3 capture, not the run state); if it does, take the Degraded path (fence-cycle-1-pass-missing) and rerun the identical write once without REVIEW_STATE_DIR; otherwise hold and report this line.';
+
+    // Write-point mismatch: pass on baseSha, record b = headSha
+    const wpDir = setupStateOnCommit(baseSha);
+    const wpInput = writeInput(baseRecord({ b: headSha }));
+    const wpRefused = runRecord('write', 'cycle-1-baseline', wpInput, wpDir, { REVIEW_STATE_DIR: wpDir });
+    expect(wpRefused.code).toBe(3);
+    expect(wpRefused.out.trim()).toBe('FULL_REVIEW_RECORD: refused cycle-1-baseline: write point not reached (cycle-1-pass)');
+    expect(wpRefused.err.trim().split('\n')).toEqual([
+      `ERROR FULL_REVIEW_RECORD_COMMIT_MISMATCH: cycle-1 pass commit ${baseSha} differs from b ${headSha}`,
+      expectedFix,
+    ]);
+    expect(existsSync(join(wpDir, 'cycle-1-baseline.json'))).toBe(false);
+
+    // Documented recovery route: identical write without REVIEW_STATE_DIR succeeds, then check before-fix -> present
+    const wpRecovered = runRecord('write', 'cycle-1-baseline', wpInput, wpDir);
+    expect(wpRecovered.code, wpRecovered.out + wpRecovered.err).toBe(0);
+    expect(wpRecovered.err).toBe('');
+    expect(wpRecovered.out.trim()).toMatch(/^FULL_REVIEW_RECORD: written cycle-1-baseline; provenance=write-point; sha256=[0-9a-f]{64}$/);
+    const wpCheck = runRecord('check', 'cycle-1-baseline', 'before-fix', wpDir);
+    expect(wpCheck.code).toBe(0);
+    expect(wpCheck.out.trim()).toBe('FULL_REVIEW_RECORD: present cycle-1-baseline; provenance=write-point; completed=true');
+
+    // Late provenance mismatch: pass on baseSha, record b = headSha
+    const lateDir = setupStateOnCommit(baseSha);
+    expect(runRecord('check', 'cycle-1-baseline', 'next-cycle', lateDir).code).toBe(1);
+    writeFileSync(join(lateDir, 'ev.txt'), `reviewed ${s1}\n`);
+    const lateRefused = runRecord('write', 'cycle-1-baseline', writeInput(baseRecord({ provenance: 'late', b: headSha, sources: ['ev.txt'] })), lateDir, { REVIEW_STATE_DIR: lateDir });
+    expect(lateRefused.code).toBe(3);
+    expect(lateRefused.out.trim()).toBe('FULL_REVIEW_RECORD: refused cycle-1-baseline: write point not reached (cycle-1-pass)');
+    expect(lateRefused.err.trim().split('\n')).toEqual([
+      `ERROR FULL_REVIEW_RECORD_COMMIT_MISMATCH: cycle-1 pass commit ${baseSha} differs from b ${headSha}`,
+      expectedFix,
+    ]);
+    expect(existsSync(join(lateDir, 'cycle-1-baseline.json'))).toBe(false);
+
+    // Tree-equal pair: pass on headSha, record b = s1 (same tree as headSha)
+    const eqDir = setupStateOnCommit(headSha);
+    const eqRefused = runRecord('write', 'cycle-1-baseline', writeInput(baseRecord({ b: s1, t: treeSha })), eqDir, { REVIEW_STATE_DIR: eqDir });
+    expect(eqRefused.code).toBe(3);
+    expect(eqRefused.out.trim()).toBe('FULL_REVIEW_RECORD: refused cycle-1-baseline: write point not reached (cycle-1-pass)');
+    expect(eqRefused.err.trim().split('\n')).toEqual([
+      `ERROR FULL_REVIEW_RECORD_COMMIT_MISMATCH: cycle-1 pass commit ${headSha} differs from b ${s1}`,
+      expectedFix,
+    ]);
+    expect(existsSync(join(eqDir, 'cycle-1-baseline.json'))).toBe(false);
+  });
+
+  test('git failure on invalid WORKSPACE keeps stdout tokens and emits one ERROR/FIX pair in write and check', () => {
+    const evDir = newDir();
+    const badWs = join(baseTmp, `not-a-repo-${++dirSeq}`);
+    mkdirSync(badWs, { recursive: true });
+    const inFile = writeInput(baseRecord());
+
+    const wBad = runCli(['full-review-record', badWs, evDir, 'write', 'cycle-1-baseline', inFile]);
+    expect(wBad.code).toBe(3);
+    expect(wBad.out.trim()).toBe('FULL_REVIEW_RECORD: invalid cycle-1-baseline: t');
+    const wLines = wBad.err.trim().split('\n');
+    expect(wLines).toHaveLength(2);
+    expect(wLines[0]).toMatch(new RegExp(`^ERROR FULL_REVIEW_RECORD_GIT: rev-parse ${headSha}\\^\\{tree\\} failed: `));
+    expect(wLines[1]).toBe("FIX: if WORKSPACE is correct and owned by the current user, the record's b names a commit missing from this repository; otherwise correct WORKSPACE. Inherited Git variables and global Git config, including safe.directory, are ignored.");
+
+    // Write valid record first, then check with invalid WORKSPACE
+    expect(runRecord('write', 'cycle-1-baseline', inFile, evDir).code).toBe(0);
+    const cBad = runCli(['full-review-record', badWs, evDir, 'check', 'cycle-1-baseline', 'before-fix']);
+    expect(cBad.code).toBe(1);
+    expect(cBad.out.trim()).toBe('FULL_REVIEW_RECORD: unreadable cycle-1-baseline: t');
+    const cLines = cBad.err.trim().split('\n');
+    expect(cLines).toHaveLength(2);
+    expect(cLines[0]).toMatch(new RegExp(`^ERROR FULL_REVIEW_RECORD_GIT: rev-parse ${headSha}\\^\\{tree\\} failed: `));
+    expect(cLines[1]).toBe(wLines[1]);
+  });
+
+  test.skipIf(typeof process.getuid === 'function' && process.getuid() === 0)('late source EACCES on file and unsearchable parent refuse as unreadable (EACCES) with ERROR/FIX', () => {
+    const evDir = newDir();
+    expect(runRecord('check', 'cycle-1-baseline', 'next-cycle', evDir).code).toBe(1);
+
+    const lockedFile = join(evDir, 'locked.txt');
+    writeFileSync(lockedFile, `reviewed ${s1}\n`);
+    chmodSync(lockedFile, 0o000);
+    try {
+      const rFile = runRecord('write', 'cycle-1-baseline', writeInput(baseRecord({ provenance: 'late', sources: ['locked.txt'] })), evDir);
+      expect(rFile.code).toBe(3);
+      expect(rFile.out.trim()).toBe('FULL_REVIEW_RECORD: refused cycle-1-baseline: source locked.txt unreadable (EACCES)');
+      const lines = rFile.err.trim().split('\n');
+      expect(lines).toHaveLength(2);
+      expect(lines[0]).toMatch(/^ERROR FULL_REVIEW_RECORD_IO: read .*: EACCES$/);
+      expect(lines[1]).toContain('FIX: no record was written; repair ');
+      expect(lines[1]).toContain('otherwise leave the miss (record-missing)');
+      expect(existsSync(join(evDir, 'cycle-1-baseline.json'))).toBe(false);
+    } finally {
+      chmodSync(lockedFile, 0o644);
+    }
+
+    const subDir = join(evDir, 'locked-dir');
+    mkdirSync(subDir, { recursive: true });
+    writeFileSync(join(subDir, 'ev.txt'), `reviewed ${s1}\n`);
+    chmodSync(subDir, 0o000);
+    try {
+      const rParent = runRecord('write', 'cycle-1-baseline', writeInput(baseRecord({ provenance: 'late', sources: ['locked-dir/ev.txt'] })), evDir);
+      expect(rParent.code).toBe(3);
+      expect(rParent.out.trim()).toBe('FULL_REVIEW_RECORD: refused cycle-1-baseline: source locked-dir/ev.txt unreadable (EACCES)');
+      const lines = rParent.err.trim().split('\n');
+      expect(lines).toHaveLength(2);
+      expect(lines[0]).toMatch(/^ERROR FULL_REVIEW_RECORD_IO: stat .*: EACCES$/);
+      expect(lines[1]).toContain('FIX: no record was written; repair ');
+      expect(existsSync(join(evDir, 'cycle-1-baseline.json'))).toBe(false);
+    } finally {
+      chmodSync(subDir, 0o755);
+    }
+
+    // Newline-named unreadable source prints JSON-quoted on one stdout line with exactly two stderr lines
+    const nlName = 'bad\nname.txt';
+    const nlFile = join(evDir, nlName);
+    writeFileSync(nlFile, `reviewed ${s1}\n`);
+    chmodSync(nlFile, 0o000);
+    try {
+      const rNl = runRecord('write', 'cycle-1-baseline', writeInput(baseRecord({ provenance: 'late', sources: [nlName] })), evDir);
+      expect(rNl.code).toBe(3);
+      expect(rNl.out.trim().split('\n')).toEqual([
+        'FULL_REVIEW_RECORD: refused cycle-1-baseline: source "bad\\nname.txt" unreadable (EACCES)',
+      ]);
+      const lines = rNl.err.trim().split('\n');
+      expect(lines).toHaveLength(2);
+      expect(lines[0]).toMatch(/^ERROR FULL_REVIEW_RECORD_IO: read ".*\\n.*": EACCES$/);
+      expect(lines[1]).toContain('FIX: no record was written; repair "');
+    } finally {
+      chmodSync(nlFile, 0o644);
+    }
+  });
+
+  test('named realpathSync refusals, ERR_* rethrow, and CLI internal error return exit 3 with structured stderr', () => {
+    const cliPath = join(REPO_ROOT, 'src/review-state/cli.ts');
+    const fencePath = join(REPO_ROOT, 'src/review-state/fence.ts');
+    const version = readHelperVersion() ?? 'unknown';
+
+    const makeLateSetup = () => {
+      const evDir = newDir();
+      expect(runRecord('check', 'cycle-1-baseline', 'next-cycle', evDir).code).toBe(1);
+      writeFileSync(join(evDir, 'ev.txt'), `reviewed ${s1}\n`);
+      const inFile = writeInput(baseRecord({ provenance: 'late', sources: ['ev.txt'] }));
+      return { evDir, inFile };
+    };
+
+    const runWithMockedRealpath = (pickTarget: (evDir: string, inFile: string) => string, errCode: string) => {
+      const { evDir, inFile } = makeLateSetup();
+      const failPath = pickTarget(evDir, inFile);
+      const res = spawnWithFileOutput(process.execPath, ['--no-env-file', '--no-install', '--config=/dev/null', '-e', `
+        import { mock } from 'bun:test';
+        import * as realFs from 'node:fs';
+        const origRealpathSync = realFs.realpathSync;
+        const failPath = ${JSON.stringify(failPath)};
+        mock.module('node:fs', () => ({
+          ...realFs,
+          realpathSync(p, ...rest) {
+            if (String(p) === failPath) {
+              const e = new Error('injected ' + ${JSON.stringify(errCode)});
+              e.code = ${JSON.stringify(errCode)};
+              throw e;
+            }
+            return origRealpathSync(p, ...rest);
+          },
+        }));
+        const { main } = await import(${JSON.stringify(cliPath)});
+        process.exit(main(${JSON.stringify(['full-review-record', repo, evDir, 'write', 'cycle-1-baseline', inFile])}, {
+          cwd: process.cwd(),
+          env: process.env,
+          stdout: (t) => process.stdout.write(t),
+          stderr: (t) => process.stderr.write(t),
+        }));
+      `], { cwd: repo, env: GIT_ENV, encoding: 'utf8' });
+      return { res, evDir, inFile };
+    };
+
+    // 1. realpathSync(DIR) errno -> evidence directory unreadable (EIO)
+    const dirCase = runWithMockedRealpath((evDir) => evDir, 'EIO');
+    expect(dirCase.res.status, dirCase.res.stderr).toBe(3);
+    expect(dirCase.res.stdout.trim()).toBe('FULL_REVIEW_RECORD: refused cycle-1-baseline: evidence directory unreadable (EIO)');
+    const dirErr = dirCase.res.stderr.trim().split('\n');
+    expect(dirErr).toHaveLength(2);
+    expect(dirErr[0]).toBe(`ERROR FULL_REVIEW_RECORD_IO: realpath ${dirCase.evDir}: EIO`);
+    expect(dirErr[1]).toContain('FIX: no record was written; repair ');
+
+    // 2. realpathSync(FILE) errno -> record file unreadable (EIO)
+    const fileCase = runWithMockedRealpath((_evDir, inFile) => inFile, 'EIO');
+    expect(fileCase.res.status, fileCase.res.stderr).toBe(3);
+    expect(fileCase.res.stdout.trim()).toBe('FULL_REVIEW_RECORD: refused cycle-1-baseline: record file unreadable (EIO)');
+    const fileErr = fileCase.res.stderr.trim().split('\n');
+    expect(fileErr).toHaveLength(2);
+    expect(fileErr[0]).toBe(`ERROR FULL_REVIEW_RECORD_IO: realpath ${fileCase.inFile}: EIO`);
+    expect(fileErr[1]).toContain('FIX: no record was written; repair ');
+
+    // 3. Node ERR_* error is rethrown by fence and becomes CLI internal error (exit 3)
+    const errStarCase = runWithMockedRealpath((_evDir, inFile) => inFile, 'ERR_INVALID_ARG_TYPE');
+    expect(errStarCase.res.status, errStarCase.res.stderr).toBe(3);
+    expect(errStarCase.res.stdout.trim()).toBe('FULL_REVIEW_RECORD: refused cycle-1-baseline: internal error');
+    expect(errStarCase.res.stderr).toContain(`ERROR FULL_REVIEW_RECORD_INTERNAL: "injected ERR_INVALID_ARG_TYPE" (helper ${version})`);
+    expect(errStarCase.res.stderr).toContain('FIX: do not retry; hold the stage and report this ERROR line; an existing KIND.json may predate this call, so do not treat it as this write\'s result');
+
+    // 4. Mocked runFullReviewRecord throwing plain Error -> CLI internal error
+    const evDir = newDir();
+    const inFile = writeInput(baseRecord());
+    const cliErr = spawnWithFileOutput(process.execPath, ['-e', `
+      import { mock } from 'bun:test';
+      const real = await import(${JSON.stringify(fencePath)});
+      mock.module(${JSON.stringify(fencePath)}, () => ({
+        ...real,
+        runFullReviewRecord() { throw new Error('boom\\nline2'); },
+      }));
+      const { main } = await import(${JSON.stringify(cliPath)});
+      process.exit(main(${JSON.stringify(['full-review-record', repo, evDir, 'write', 'cycle-1-baseline', inFile])}, {
+        cwd: process.cwd(),
+        env: process.env,
+        stdout: (t) => process.stdout.write(t),
+        stderr: (t) => process.stderr.write(t),
+      }));
+    `], { cwd: repo, env: GIT_ENV, encoding: 'utf8' });
+    expect(cliErr.status, cliErr.stderr).toBe(3);
+    expect(cliErr.stdout.trim()).toBe('FULL_REVIEW_RECORD: refused cycle-1-baseline: internal error');
+    const cliErrLines = cliErr.stderr.trim().split('\n');
+    expect(cliErrLines[0]).toBe(`ERROR FULL_REVIEW_RECORD_INTERNAL: "boom\\nline2" (helper ${version})`);
+    expect(cliErrLines[1]).toBe('FIX: do not retry; hold the stage and report this ERROR line; an existing KIND.json may predate this call, so do not treat it as this write\'s result');
+    expect(cliErrLines.length).toBeGreaterThanOrEqual(3);
+  });
+
+  test('full-review-record --help documents b binding, new refusals, and keeps exit legend', () => {
+    const help = runCli(['full-review-record', '--help']);
+    expect(help.code).toBe(0);
+    for (const phrase of [
+      "on the record's b commit",
+      'write point not reached (cycle-1-pass)',
+      'ERROR FULL_REVIEW_RECORD_COMMIT_MISMATCH',
+      'source <src> unreadable (<code>)',
+      'evidence directory unreadable (<code>)',
+      'record file unreadable (<code>)',
+      'internal error',
+      'Exit codes: 0 written|present · 1 missing|missed|unreadable · 2 exists · 3 invalid|refused',
+    ]) {
+      expect(help.out).toContain(phrase);
+    }
+  });
 });
 
 describe('finish outcome escalated (H-G refresh escalation)', () => {

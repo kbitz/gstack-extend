@@ -2,7 +2,8 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { validateStoredState } from './state.ts';
+import { truncate80, validateStoredState } from './state.ts';
+import { cleanGitEnv } from './store.ts';
 
 export const FULL_REVIEW_RECORD_PREFIX = 'FULL_REVIEW_RECORD: ' as const;
 export const CYCLE_1_BASELINE_KIND = 'cycle-1-baseline' as const;
@@ -17,12 +18,23 @@ export const RECORD_MISS_SCHEMA = 'review-and-prep-record-miss/v1' as const;
 export type FullReviewRecordResult = {
   message: string;
   exitCode: 0 | 1 | 2 | 3;
+  stderr?: string[];
 };
+
+export function safeFenceLabel(value: string): string {
+  return /^[A-Za-z0-9._/-]+$/.test(value) ? value : JSON.stringify(truncate80(value));
+}
+
+function systemErrno(err: unknown): string | null {
+  const code = (err as NodeJS.ErrnoException | undefined)?.code;
+  return typeof code === 'string' && /^E[A-Z0-9]+$/.test(code) ? code : null;
+}
 
 class FenceExit {
   constructor(
     readonly message: string,
     readonly exitCode: 0 | 1 | 2 | 3,
+    readonly stderr?: string[],
   ) {}
 }
 
@@ -47,8 +59,11 @@ Files in DIR:
 
 Environment:
   REVIEW_STATE_DIR  When set on a cycle-1-baseline write, reads REVIEW_STATE_DIR/review-run-state.json
-                    through validateStoredState and requires the cycle-1 local full pass, a recorded
-                    result for each required voice, and each probe-<id> gate on that pass's candidate commit.
+                    through validateStoredState and requires the first cycle-1 local full pass in record
+                    order on the record's b commit, a recorded result for each required voice, and each
+                    probe-<id> gate on that pass's candidate commit. write point not reached (cycle-1-pass)
+                    also covers a first cycle-1 pass on another commit (preceded on stderr by
+                    ERROR FULL_REVIEW_RECORD_COMMIT_MISMATCH and FIX lines).
 
 Output (one line on stdout; this line is not a review-state result envelope):
   FULL_REVIEW_RECORD: written <kind>; provenance=<write-point|late>; sha256=<64 hex>
@@ -60,6 +75,10 @@ Output (one line on stdout; this line is not a review-state result envelope):
   FULL_REVIEW_RECORD: exists <kind>
   FULL_REVIEW_RECORD: invalid <kind>: <kind|action|boundary|json|field|record write (code)>
   FULL_REVIEW_RECORD: refused <kind>: <reason>
+  FULL_REVIEW_RECORD: refused <kind>: source <src> unreadable (<code>)        (stderr ERROR/FIX: repair path and rerun, or leave record-missing)
+  FULL_REVIEW_RECORD: refused <kind>: evidence directory unreadable (<code>)  (stderr ERROR/FIX: repair path and rerun, or leave record-missing)
+  FULL_REVIEW_RECORD: refused <kind>: record file unreadable (<code>)         (stderr ERROR/FIX: repair path and rerun, or leave record-missing)
+  FULL_REVIEW_RECORD: refused <kind>: internal error                          (stderr ERROR/FIX: do not retry; hold and report)
 
 Exit codes: 0 written|present · 1 missing|missed|unreadable · 2 exists · 3 invalid|refused
 Docs: skills/review-and-prep.md (### Record cycle 1's full-review baseline), docs/designs/review-run-state.md D8
@@ -68,20 +87,40 @@ Docs: skills/review-and-prep.md (### Record cycle 1's full-review baseline), doc
 
 export function runFullReviewRecord(args: readonly string[], env: NodeJS.ProcessEnv): FullReviewRecordResult {
   const [ws, evDir, action, kind, arg] = args;
-  function out(msg: string, code: 0 | 1 | 2 | 3): never {
-    throw new FenceExit(msg, code);
+  function out(msg: string, code: 0 | 1 | 2 | 3, stderr?: string[]): never {
+    throw new FenceExit(msg, code, stderr);
   }
+  const ioStderr = (operation: string, targetPath: string, code: string): string[] => {
+    const p = safeFenceLabel(targetPath);
+    return [
+      `ERROR FULL_REVIEW_RECORD_IO: ${operation} ${p}: ${code}`,
+      `FIX: no record was written; repair ${p} and rerun the identical write at this same checkpoint before any reader or probe starts; otherwise leave the miss (record-missing)`,
+    ];
+  };
   const hex40 = (s: unknown): s is string => typeof s === 'string' && /^[0-9a-f]{40}$/.test(s);
   const hex64 = (s: unknown): s is string => typeof s === 'string' && /^[0-9a-f]{64}$/.test(s);
   const sha256 = (buf: Buffer | string): string => createHash('sha256').update(buf).digest('hex');
-  const gitTree = (rev: string): string | null => {
+  let gitStderr: string[] | undefined;
+  const gitTree = (rev: string, field: 'b' | 'snapshot'): string | null => {
     try {
       return execFileSync('git', ['-C', ws!, 'rev-parse', `${rev}^{tree}`], {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
-        env,
+        env: cleanGitEnv(env),
       }).trim();
-    } catch {
+    } catch (err) {
+      const rawStderr = typeof (err as any)?.stderr === 'string'
+        ? (err as any).stderr
+        : Buffer.isBuffer((err as any)?.stderr)
+          ? (err as any).stderr.toString('utf8')
+          : '';
+      const firstLine =
+        rawStderr.split(/\r?\n/).find((l: string) => l.trim().length > 0)?.trim() ??
+        (err instanceof Error ? err.message : String(err));
+      gitStderr = [
+        `ERROR FULL_REVIEW_RECORD_GIT: rev-parse ${rev}^{tree} failed: ${safeFenceLabel(firstLine)}`,
+        `FIX: if WORKSPACE is correct and owned by the current user, the record's ${field} names a commit missing from this repository; otherwise correct WORKSPACE. Inherited Git variables and global Git config, including safe.directory, are ignored.`,
+      ];
       return null;
     }
   };
@@ -149,9 +188,10 @@ export function runFullReviewRecord(args: readonly string[], env: NodeJS.Process
         ) return 'review_read_row';
         if (r.completed !== 'true' && (typeof r.cause !== 'string' || !r.cause)) return 'cause';
         if (r.snapshot !== null) {
-          const bt = gitTree(r.b);
-          const st = gitTree(r.snapshot);
+          gitStderr = undefined;
+          const bt = gitTree(r.b, 'b');
           if (bt !== r.t) return 't';
+          const st = gitTree(r.snapshot, 'snapshot');
           if (!st || (st === r.t) !== r.snapshot_tree_equals_t) return 'snapshot_tree_equals_t';
         }
       } else {
@@ -183,8 +223,9 @@ export function runFullReviewRecord(args: readonly string[], env: NodeJS.Process
       } catch {
         out(`invalid ${kind}: json`, 3);
       }
+      gitStderr = undefined;
       const bad = validate(r, 'write');
-      if (bad) out(`invalid ${kind}: ${bad}`, 3);
+      if (bad) out(`invalid ${kind}: ${bad}`, 3, gitStderr);
       const stateDir = env.REVIEW_STATE_DIR;
       if (isBase && typeof stateDir === 'string' && stateDir.length > 0) {
         const statePath = path.join(stateDir, 'review-run-state.json');
@@ -202,6 +243,12 @@ export function runFullReviewRecord(args: readonly string[], env: NodeJS.Process
         const pass = st.passes.find((x) => x.scope === 'local' && x.cycle === 1 && x.coverage === 'full');
         if (!pass) {
           out(`refused ${kind}: write point not reached (cycle-1-pass)`, 3);
+        }
+        if (pass.candidate.commit !== r.b) {
+          out(`refused ${kind}: write point not reached (cycle-1-pass)`, 3, [
+            `ERROR FULL_REVIEW_RECORD_COMMIT_MISMATCH: cycle-1 pass commit ${pass.candidate.commit} differs from b ${r.b}`,
+            'FIX: confirm b equals the HEAD cycle 1 reviewed (its Step 3 capture, not the run state); if it does, take the Degraded path (fence-cycle-1-pass-missing) and rerun the identical write once without REVIEW_STATE_DIR; otherwise hold and report this line.',
+          ]);
         }
         for (const vid of pass.required_voices) {
           const v = pass.voices.find((x) => x.voice_id === vid);
@@ -233,28 +280,82 @@ export function runFullReviewRecord(args: readonly string[], env: NodeJS.Process
         }
         const snap = isBase ? r.snapshot : r.cycle_2_snapshot;
         if (!hex40(snap)) out(`refused ${kind}: snapshot required`, 3);
-        const evRoot = fs.existsSync(evDir!) ? fs.realpathSync(evDir!) : path.resolve(evDir!);
+        let evRoot: string;
+        try {
+          evRoot = fs.realpathSync(evDir!);
+        } catch (err) {
+          const code = systemErrno(err);
+          if (code === 'ENOENT') {
+            evRoot = path.resolve(evDir!);
+          } else if (code) {
+            out(`refused ${kind}: evidence directory unreadable (${code})`, 3, ioStderr('realpath', evDir!, code));
+          } else {
+            throw err;
+          }
+        }
+        let recFileReal: string;
+        try {
+          recFileReal = fs.realpathSync(arg!);
+        } catch (err) {
+          const code = systemErrno(err);
+          if (code) {
+            out(`refused ${kind}: record file unreadable (${code})`, 3, ioStderr('realpath', arg!, code));
+          }
+          throw err;
+        }
         const sources: Array<{ path: string; sha256: string }> = [];
         for (const src of r.sources as string[]) {
+          const srcLabel = safeFenceLabel(src);
           const abs = path.resolve(evRoot, src);
           const rel = path.relative(evRoot, abs);
           if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
-            out(`refused ${kind}: source ${src} outside the evidence directory`, 3);
+            out(`refused ${kind}: source ${srcLabel} outside the evidence directory`, 3);
           }
-          if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
-            out(`refused ${kind}: source ${src} missing`, 3);
+          let st: fs.Stats | undefined;
+          try {
+            st = fs.statSync(abs, { throwIfNoEntry: false });
+          } catch (err) {
+            const code = systemErrno(err);
+            if (code === 'ENOTDIR') {
+              out(`refused ${kind}: source ${srcLabel} missing`, 3);
+            }
+            if (code) {
+              out(`refused ${kind}: source ${srcLabel} unreadable (${code})`, 3, ioStderr('stat', abs, code));
+            }
+            throw err;
           }
-          const real = fs.realpathSync(abs);
+          if (!st || !st.isFile()) {
+            out(`refused ${kind}: source ${srcLabel} missing`, 3);
+          }
+          let real: string;
+          try {
+            real = fs.realpathSync(abs);
+          } catch (err) {
+            const code = systemErrno(err);
+            if (code) {
+              out(`refused ${kind}: source ${srcLabel} unreadable (${code})`, 3, ioStderr('realpath', abs, code));
+            }
+            throw err;
+          }
           const realRel = path.relative(evRoot, real);
           if (!realRel || realRel === '..' || realRel.startsWith(`..${path.sep}`) || path.isAbsolute(realRel)) {
-            out(`refused ${kind}: source ${src} outside the evidence directory`, 3);
+            out(`refused ${kind}: source ${srcLabel} outside the evidence directory`, 3);
           }
-          if (real === fs.realpathSync(arg!) || /^cycle-1-(baseline|fix-review)(\.missed)?\.json$/.test(path.basename(real))) {
-            out(`refused ${kind}: source ${src} is not review evidence`, 3);
+          if (real === recFileReal || /^cycle-1-(baseline|fix-review)(\.missed)?\.json$/.test(path.basename(real))) {
+            out(`refused ${kind}: source ${srcLabel} is not review evidence`, 3);
           }
-          const buf = fs.readFileSync(real);
+          let buf: Buffer;
+          try {
+            buf = fs.readFileSync(real);
+          } catch (err) {
+            const code = systemErrno(err);
+            if (code) {
+              out(`refused ${kind}: source ${srcLabel} unreadable (${code})`, 3, ioStderr('read', real, code));
+            }
+            throw err;
+          }
           if (!buf.toString('utf8').includes(snap)) {
-            out(`refused ${kind}: source ${src} does not name the snapshot`, 3);
+            out(`refused ${kind}: source ${srcLabel} does not name the snapshot`, 3);
           }
           sources.push({ path: src, sha256: sha256(buf) });
         }
@@ -282,8 +383,9 @@ export function runFullReviewRecord(args: readonly string[], env: NodeJS.Process
         } catch {
           out(`unreadable ${kind}: json`, 1);
         }
+        gitStderr = undefined;
         const bad = validate(r, 'check');
-        if (bad) out(`unreadable ${kind}: ${bad}`, 1);
+        if (bad) out(`unreadable ${kind}: ${bad}`, 1, gitStderr);
         const tail = isBase ? `completed=${r.completed}` : `fix-reviewed=${r.fix_reviewed}`;
         out(`present ${kind}; provenance=${r.provenance}; ${tail}`, 0);
       }
@@ -308,7 +410,9 @@ export function runFullReviewRecord(args: readonly string[], env: NodeJS.Process
     }
   } catch (err) {
     if (err instanceof FenceExit) {
-      return { message: err.message, exitCode: err.exitCode };
+      return err.stderr && err.stderr.length > 0
+        ? { message: err.message, exitCode: err.exitCode, stderr: err.stderr }
+        : { message: err.message, exitCode: err.exitCode };
     }
     throw err;
   }
