@@ -1167,6 +1167,54 @@ export function validateStoredState(raw: unknown, statePath: string = 'review-ru
         }
       }
     }
+    const lifecycle = (path: string, expected: string) => {
+      v.push({ path, rule: 'invalid-lifecycle', expected });
+    };
+    if (Array.isArray(root.segments) && root.segments.length > 0) {
+      const lastIdx = root.segments.length - 1;
+      const lastSeg = root.segments[lastIdx];
+      if (isObj(lastSeg) && lastSeg.end !== undefined) {
+        if (root.finish === null && lastSeg.end === 'finished') {
+          lifecycle(`segments[${lastIdx}].end`, 'non-finished-while-open');
+        } else if (isObj(root.finish) && lastSeg.end !== 'finished') {
+          lifecycle(`segments[${lastIdx}].end`, 'finished-when-run-finished');
+        }
+      }
+      for (let i = 0; i < lastIdx; i++) {
+        const seg = root.segments[i];
+        if (isObj(seg) && seg.end === null) {
+          lifecycle(`segments[${i}].end`, 'closed-non-final-segment');
+        }
+      }
+      for (let i = 0; i < root.segments.length; i++) {
+        const seg = root.segments[i];
+        if (isObj(seg) && seg.end !== undefined && seg.ended_at !== undefined && (seg.end === null) !== (seg.ended_at === null)) {
+          lifecycle(`segments[${i}].ended_at`, 'paired-with-end');
+        }
+      }
+    }
+    if (Array.isArray(root.passes)) {
+      for (let i = 0; i < root.passes.length; i++) {
+        const p = root.passes[i];
+        if (!isObj(p) || !Array.isArray(p.voices)) continue;
+        for (let j = 0; j < p.voices.length; j++) {
+          const vo = p.voices[j];
+          if (isObj(vo) && vo.selected_attempt_id !== null && vo.selected_attempt_id !== undefined && vo.not_applicable !== null && vo.not_applicable !== undefined) {
+            lifecycle(`passes[${i}].voices[${j}].not_applicable`, 'mutually-exclusive-with-selected_attempt_id');
+          }
+        }
+      }
+      for (let i = 0; i < root.passes.length; i++) {
+        const p = root.passes[i];
+        if (isObj(p) && p.state === 'completed' && p.completed_recorded_at === null) {
+          lifecycle(`passes[${i}].completed_recorded_at`, 'iso-timestamp-when-completed');
+        }
+      }
+    }
+    if (isObj(root.finish) && root.finish.outcome === 'stopped') {
+      if (root.finish.delta_base === null) lifecycle('finish.delta_base', 'hex40-when-stopped');
+      if (root.finish.stop_count === null) lifecycle('finish.stop_count', 'positive-int-when-stopped');
+    }
   }
   if (v.length) {
     const msg = truncate80(`${v[0]!.rule} at ${v[0]!.path}`);

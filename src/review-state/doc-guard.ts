@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, lstatSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, join, resolve } from 'node:path';
-import { createMergeCheckGitRunner, displayPath, mergeCheckDiffArgs, nulPaths, repoPath, spawnCause, type GitRunner } from './merge-check.ts';
+import { createMergeCheckGitRunner, displayPath, evidenceDirectoryState, isAbsoluteNulFree, mergeCheckDiffArgs, nulPaths, readRegularInput, repoPath, spawnCause, type GitRunner } from './merge-check.ts';
 import { isObj, truncate80 } from './state.ts';
 
 export const DOC_GUARD_USAGE = 'bin/review-state doc-guard --merge SHA --base-tip SHA --head SHA --evidence DIR --audit-id ID --doc-roots FILE --snapshot FILE --contracts FILE (--product-spec PATH | --no-product-spec)';
@@ -97,7 +97,7 @@ function parseArgs(argv: string[]) {
     return value;
   }
   const fullSha = (flag: string) => take(flag, (s) => shaPattern.test(s), 'a full lowercase 40- or 64-hex SHA');
-  const absolute = (flag: string) => take(flag, (s) => isAbsolute(s) && !s.includes('\0'), 'an absolute path');
+  const absolute = (flag: string) => take(flag, isAbsoluteNulFree, 'an absolute path');
   return {
     merge: fullSha('--merge'), baseTip: fullSha('--base-tip'), head: fullSha('--head'),
     evidence: resolve(absolute('--evidence')), docRoots: absolute('--doc-roots'), snapshot: absolute('--snapshot'),
@@ -143,16 +143,6 @@ const sha256 = (bytes: Buffer): string => createHash('sha256').update(bytes).dig
 const raw = (path: string): string => Buffer.from(path, 'utf8').toString('latin1');
 const errCode = (err: unknown): string | undefined => (err as NodeJS.ErrnoException)?.code;
 const isTextPath = (path: string): boolean => repoPath(path) && !invalidTextPath.test(path);
-
-function readInput(path: string): Buffer {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
-  try {
-    if (!fstatSync(fd).isFile()) throw new Error('expected a regular file');
-    return readFileSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-}
 
 function readRoots(bytes: Buffer): string[] | null {
   const roots = new Set<string>();
@@ -263,9 +253,9 @@ export function runDocGuard(argv: string[], options: { cwd: string; env: NodeJS.
 
   function preflight() {
     try {
-      const stat = lstatSync(evidence, { throwIfNoEntry: false });
-      if (stat?.isSymbolicLink()) throw commandFailure('evidence', 'symlink');
-      if (!stat?.isDirectory()) throw commandFailure('evidence', 'missing');
+      const state = evidenceDirectoryState(evidence);
+      if (state === 'symlink') throw commandFailure('evidence', 'symlink');
+      if (state === 'missing') throw commandFailure('evidence', 'missing');
       if (evidenceFiles.some((file) => lstatSync(join(evidence, file), { throwIfNoEntry: false }))) {
         throw commandFailure('evidence', 'exists');
       }
@@ -277,7 +267,7 @@ export function runDocGuard(argv: string[], options: { cwd: string; env: NodeJS.
 
   function auditInput(step: 'doc-roots' | 'snapshot', path: string): Buffer {
     try {
-      return readInput(path);
+      return readRegularInput(path);
     } catch (err) {
       throw auditDecline(step + (errCode(err) === 'ENOENT' ? ' missing' : ' unreadable'));
     }
@@ -400,7 +390,7 @@ export function runDocGuard(argv: string[], options: { cwd: string; env: NodeJS.
     const isDoc = (path: string) => documentationPath(path, roots, docs, spec);
     let contractBytes: Buffer;
     try {
-      contractBytes = readInput(contracts);
+      contractBytes = readRegularInput(contracts);
     } catch (err) {
       throw commandFailure('contracts', errCode(err) === 'ENOENT' ? 'missing' : 'unreadable');
     }
