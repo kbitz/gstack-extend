@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.147.3] - 2026-12-04
+
+### Fixed
+
+- The expected-setup-skills test helper now exports the `ExpectedSetupSkill` type.
+
 ## [0.147.2] - 2026-12-04
 
 ### Fixed
