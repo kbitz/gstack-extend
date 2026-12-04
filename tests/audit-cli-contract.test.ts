@@ -24,7 +24,7 @@
 
 import { afterAll, describe, expect, test } from 'bun:test';
 import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 import { GIT_ENV, makeBaseTmp, makeEmptyRepo } from './helpers/fixture-repo.ts';
@@ -511,5 +511,256 @@ describe('per-record intake audit', () => {
     expect(todoFormat).toContain('- (none)');
     expect(section(audit.stdout, 'WORK_ITEM_IDS')).toContain('STATUS: pass');
     expect(section(audit.stdout, 'UNPROCESSED')).toContain('INTAKE_FILES: 2');
+  });
+});
+
+describe('--scan-state git_inferred_freshness state-region scoping', () => {
+  function makeCommitter(repo: string) {
+    let epoch = Date.UTC(2026, 0, 1, 0, 0, 0) / 1000;
+    return (files: Record<string, string>, message: string): void => {
+      epoch += 60;
+      const iso = new Date(epoch * 1000).toISOString();
+      for (const [relPath, content] of Object.entries(files)) {
+        const fullPath = join(repo, relPath);
+        mkdirSync(dirname(fullPath), { recursive: true });
+        writeFileSync(fullPath, content);
+      }
+      const env = { ...GIT_ENV, GIT_AUTHOR_DATE: iso, GIT_COMMITTER_DATE: iso };
+      const add = spawnSync('git', ['-C', repo, 'add', '-A'], { encoding: 'utf8', env });
+      if (add.status !== 0) {
+        throw new Error(`git add failed (${add.status}): ${add.stderr}`);
+      }
+      const commit = spawnSync('git', ['-C', repo, 'commit', '-m', message, '--quiet'], {
+        encoding: 'utf8',
+        env,
+      });
+      if (commit.status !== 0) {
+        throw new Error(`git commit failed (${commit.status}): ${commit.stderr}`);
+      }
+    };
+  }
+
+  function scanFreshness(repo: string): number {
+    const r = run(['--scan-state', repo]);
+    expect(r.exitCode).toBe(0);
+    expect(r.stderr).toBe('');
+    const parsed = JSON.parse(r.stdout) as { signals: { git_inferred_freshness: number } };
+    return parsed.signals.git_inferred_freshness;
+  }
+
+  test('ignores inline ## Shipped groups directly after ## Current Plan and rogue ### Group under ## Future/## Shipped', () => {
+    const repoDirect = makeEmptyRepo(baseTmp);
+    const commitDirect = makeCommitter(repoDirect);
+    commitDirect(
+      {
+        'docs/ROADMAP.md': [
+          '# Roadmap',
+          '',
+          '## Current Plan',
+          '',
+          '## Shipped',
+          '',
+          '### Group 1: Inline shipped group',
+          '',
+          '#### Track 1A: Shipped directly after current plan',
+          '- **Alpha beta gamma delta** _[src/shipped-direct.ts]_',
+          '',
+        ].join('\n'),
+      },
+      'seed roadmap with inline shipped group',
+    );
+    commitDirect({ 'src/shipped-direct.ts': 'export const a = 1;\n' }, 'feat: Track 1A first touch');
+    commitDirect({ 'src/shipped-direct.ts': 'export const a = 2;\n' }, 'feat: second touch');
+    expect(scanFreshness(repoDirect)).toBe(0);
+
+    const repoFuture = makeEmptyRepo(baseTmp);
+    const commitFuture = makeCommitter(repoFuture);
+    commitFuture(
+      {
+        'docs/ROADMAP.md': [
+          '# Roadmap',
+          '',
+          '## Current Plan',
+          '',
+          '## Future',
+          '',
+          '### Group 2: Rogue future group',
+          '',
+          '#### Track 2A: Deferred work item',
+          '- **Epsilon zeta eta theta** `src/future-rogue.ts`',
+          '',
+          '## Shipped',
+          '',
+          '### Group 3: Rogue shipped group',
+          '',
+          '#### Track 3A: Completed work item',
+          '- **Iota kappa lambda mu** _[src/shipped-rogue.ts]_',
+          '',
+        ].join('\n'),
+      },
+      'seed roadmap with rogue groups in future and shipped',
+    );
+    commitFuture({ 'src/future-rogue.ts': 'export const f = 1;\n' }, 'feat: Track 2A touch 1');
+    commitFuture({ 'src/future-rogue.ts': 'export const f = 2;\n' }, 'feat: future touch 2');
+    commitFuture({ 'src/shipped-rogue.ts': 'export const s = 1;\n' }, 'feat: Track 3A touch 1');
+    commitFuture({ 'src/shipped-rogue.ts': 'export const s = 2;\n' }, 'feat: shipped touch 2');
+    expect(scanFreshness(repoFuture)).toBe(0);
+  });
+
+  test('ignores Markdown code fences in ## Current Plan and fenced ## Current Plan inside ## Shipped', () => {
+    const repo = makeEmptyRepo(baseTmp);
+    const commit = makeCommitter(repo);
+    commit(
+      {
+        'docs/ROADMAP.md': [
+          '# Roadmap',
+          '',
+          '## Current Plan',
+          '',
+          '```md',
+          '### Group 1: Fenced backtick group',
+          '#### Track 1A: Backtick example',
+          '- **Fenced backtick example task** _[src/fenced-bt.ts]_',
+          '```',
+          '',
+          '~~~md',
+          '### Group 2: Fenced tilde group',
+          '#### Track 2A: Tilde example',
+          '- **Fenced tilde example task** `src/fenced-tilde.ts`',
+          '~~~',
+          '',
+          '## Shipped',
+          '',
+          '```md',
+          '## Current Plan',
+          '### Group 3: Fenced current plan',
+          '#### Track 3A: Shipped fence example',
+          '- **Fenced shipped current plan** _[src/fenced-shipped.ts]_',
+          '```',
+          '',
+        ].join('\n'),
+      },
+      'seed roadmap with fenced examples',
+    );
+    commit({ 'src/fenced-bt.ts': 'export const b = 1;\n' }, 'feat: Track 1A bt 1');
+    commit({ 'src/fenced-bt.ts': 'export const b = 2;\n' }, 'feat: bt 2');
+    commit({ 'src/fenced-tilde.ts': 'export const t = 1;\n' }, 'feat: Track 2A tilde 1');
+    commit({ 'src/fenced-tilde.ts': 'export const t = 2;\n' }, 'feat: tilde 2');
+    commit({ 'src/fenced-shipped.ts': 'export const s = 1;\n' }, 'feat: Track 3A shipped 1');
+    commit({ 'src/fenced-shipped.ts': 'export const s = 2;\n' }, 'feat: shipped 2');
+    expect(scanFreshness(repo)).toBe(0);
+  });
+
+  test('fires on real active lines in ## In Progress and ## Current Plan without clobbering curTrack across fences', () => {
+    const repo = makeEmptyRepo(baseTmp);
+    const commit = makeCommitter(repo);
+    commit(
+      {
+        'docs/ROADMAP.md': [
+          '# Roadmap',
+          '',
+          '## In Progress',
+          '',
+          '### Group 1: Active work',
+          '',
+          '#### Track 1A: Two-commit threshold',
+          '- **Active in progress task** _[src/active-ip.ts]_',
+          '',
+          '## Current Plan',
+          '',
+          '### Group 2: Planned work',
+          '',
+          '#### Track 2B: Track-ID threshold',
+          '',
+          '```md',
+          '#### Track 9Z: Distractor inside fence',
+          '- **Fenced decoy inside active** _[src/fenced-decoy.ts]_',
+          '```',
+          '',
+          '- **Active current plan task** `src/active-cp.ts`',
+          '',
+          '## Shipped',
+          '',
+          '### Group 3: Shipped decoy',
+          '',
+          '#### Track 3C: Shipped decoy track',
+          '- **Shipped decoy task bullet** _[src/shipped-decoy.ts]_',
+          '',
+        ].join('\n'),
+      },
+      'seed roadmap with active tasks and decoys',
+    );
+    commit({ 'src/active-ip.ts': 'export const ip = 1;\n' }, 'feat: first ip change');
+    commit({ 'src/active-ip.ts': 'export const ip = 2;\n' }, 'feat: second ip change');
+    commit({ 'src/active-cp.ts': 'export const cp = 1;\n' }, 'feat: land Track 2B work');
+    commit({ 'src/fenced-decoy.ts': 'export const fd = 1;\n' }, 'feat: Track 9Z decoy 1');
+    commit({ 'src/fenced-decoy.ts': 'export const fd = 2;\n' }, 'feat: decoy 2');
+    commit({ 'src/shipped-decoy.ts': 'export const sd = 1;\n' }, 'feat: Track 3C decoy 1');
+    commit({ 'src/shipped-decoy.ts': 'export const sd = 2;\n' }, 'feat: decoy 2');
+    expect(scanFreshness(repo)).toBe(2);
+  });
+
+  test('ignores non-active regions, v1 roadmaps, and resets curTrack across group boundaries', () => {
+    const repo = makeEmptyRepo(baseTmp);
+    const commit = makeCommitter(repo);
+    commit(
+      {
+        'docs/ROADMAP.md': [
+          '# Roadmap',
+          '',
+          '- **Preamble before state heading** _[src/preamble.ts]_',
+          '',
+          '## Current Plan',
+          '',
+          '### Group 1: First group',
+          '',
+          '#### Track 1A: Earlier track',
+          '',
+          '### Group 2: Second group resets curTrack',
+          '',
+          '- **Ungrouped bullet after reset** _[src/group-reset.ts]_',
+          '',
+          '## Unprocessed',
+          '',
+          '### Group 3: Unprocessed group',
+          '- **Unprocessed region task bullet** _[src/unprocessed.ts]_',
+          '',
+          '## Execution Map',
+          '',
+          '### Group 4: Execution map group',
+          '- **Execution map task bullet** _[src/exec-map.ts]_',
+          '',
+        ].join('\n'),
+      },
+      'seed roadmap with non-active regions and group boundary',
+    );
+    commit({ 'src/preamble.ts': 'export const p = 1;\n' }, 'feat: preamble 1');
+    commit({ 'src/preamble.ts': 'export const p = 2;\n' }, 'feat: preamble 2');
+    commit({ 'src/group-reset.ts': 'export const g = 1;\n' }, 'feat: Track 1A should not match across group');
+    commit({ 'src/unprocessed.ts': 'export const u = 1;\n' }, 'feat: unprocessed 1');
+    commit({ 'src/unprocessed.ts': 'export const u = 2;\n' }, 'feat: unprocessed 2');
+    commit({ 'src/exec-map.ts': 'export const e = 1;\n' }, 'feat: exec-map 1');
+    commit({ 'src/exec-map.ts': 'export const e = 2;\n' }, 'feat: exec-map 2');
+    expect(scanFreshness(repo)).toBe(0);
+
+    const repoV1 = makeEmptyRepo(baseTmp);
+    const commitV1 = makeCommitter(repoV1);
+    commitV1(
+      {
+        'docs/ROADMAP.md': [
+          '# Roadmap',
+          '',
+          '### Group 1: Legacy v1 group',
+          '',
+          '#### Track 1A: Legacy v1 track',
+          '- **Legacy v1 task bullet** _[src/v1.ts]_',
+          '',
+        ].join('\n'),
+      },
+      'seed v1 roadmap without state headings',
+    );
+    commitV1({ 'src/v1.ts': 'export const v = 1;\n' }, 'feat: Track 1A v1 1');
+    commitV1({ 'src/v1.ts': 'export const v = 2;\n' }, 'feat: v1 2');
+    expect(scanFreshness(repoV1)).toBe(0);
   });
 });
