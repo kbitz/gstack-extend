@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.147.2] - 2026-12-04
+
+### Fixed
+
+- `gstack-extend-telemetry` `start`, `finish`, `metrics begin`, and `derive` now strip inherited repository-routing `GIT_*` environment variables (such as `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, and `GIT_COMMON_DIR`) so telemetry and workflow metrics bind to the active checkout instead of an outer hook or worktree repository.
+- Telemetry and workflow metrics now resolve the active checkout when a Git hook or wrapper supplies inherited repository-routing variables.
+
 ## [0.147.1] - 2026-12-04
 
 ### Fixed
