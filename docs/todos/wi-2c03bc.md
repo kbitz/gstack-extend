@@ -1,0 +1,11 @@
+### [review:files=src/roadmap-gh/mutate.ts] Test gap: Exercise interim HTTP framing and date-form cooldowns
+- **ID:** wi-2c03bc
+- **Filed by:** worker
+- **Test gap:** no demonstrated defect; filed under `test-gaps=record`
+- **Description:** The suite verifies incomplete preambles and numeric cooldowns. Final headers following an interim response and date-form or out-of-range Retry-After need direct cases.
+- **Hypothesis (untested):** With a fixed clock, check date-form and invalid cooldown values and verify that a final response's headers are selected after an interim block.
+- **Upstream severity:** INFORMATIONAL
+- **Found in:** src/roadmap-gh/mutate.ts:732
+- **Evidence:** Coverage audit C15 inspected source and existing tests at 1b2fe79. No failure was reproduced.
+- **Context:** Filed by /review-and-prep on https://github.com/kbitz/gstack-extend/pull/365 at 1b2fe79 (2026-12-03).
+- **Effort:** ? (user triages in /roadmap)

@@ -1,0 +1,11 @@
+### [review:files=tests/fixtures/roadmap-gh/fake-github.ts] Test gap: Exercise malformed stdin declarations in the mutation fake
+- **ID:** wi-ee90de
+- **Filed by:** worker
+- **Test gap:** no demonstrated defect; filed under `test-gaps=record`
+- **Description:** Schema-name checks already exercise rejection before state changes. Further GraphQL syntax and nullable-declaration boundaries in the fake lack their own assertions.
+- **Hypothesis (untested):** Check the fake's intended declaration boundary, then exercise malformed documents and assert they neither mutate state nor consume a scripted reply.
+- **Upstream severity:** INFORMATIONAL
+- **Found in:** tests/fixtures/roadmap-gh/fake-github.ts:338
+- **Evidence:** Coverage audit C28 inspected source and existing tests at 1b2fe79. No failure was reproduced.
+- **Context:** Filed by /review-and-prep on https://github.com/kbitz/gstack-extend/pull/365 at 1b2fe79 (2026-12-03).
+- **Effort:** ? (user triages in /roadmap)
