@@ -8693,7 +8693,7 @@ describe('full-review-record', () => {
       return { res, evDir, inFile };
     };
 
-    // 1. realpathSync(DIR) errno -> evidence directory unreadable (EIO)
+    // 1. realpathSync(DIR) errno -> evidence directory unreadable (EIO and ENOENT)
     const dirCase = runWithMockedRealpath((evDir) => evDir, 'EIO');
     expect(dirCase.res.status, dirCase.res.stderr).toBe(3);
     expect(dirCase.res.stdout.trim()).toBe('FULL_REVIEW_RECORD: refused cycle-1-baseline: evidence directory unreadable (EIO)');
@@ -8701,6 +8701,22 @@ describe('full-review-record', () => {
     expect(dirErr).toHaveLength(2);
     expect(dirErr[0]).toBe(`ERROR FULL_REVIEW_RECORD_IO: realpath ${dirCase.evDir}: EIO`);
     expect(dirErr[1]).toContain('FIX: no record was written; repair ');
+
+    const dirEnoent = runWithMockedRealpath((evDir) => evDir, 'ENOENT');
+    expect(dirEnoent.res.status, dirEnoent.res.stderr).toBe(3);
+    expect(dirEnoent.res.stdout.trim()).toBe('FULL_REVIEW_RECORD: refused cycle-1-baseline: evidence directory unreadable (ENOENT)');
+    const dirEnoentErr = dirEnoent.res.stderr.trim().split('\n');
+    expect(dirEnoentErr).toHaveLength(2);
+    expect(dirEnoentErr[0]).toBe(`ERROR FULL_REVIEW_RECORD_IO: realpath ${dirEnoent.evDir}: ENOENT`);
+    expect(dirEnoentErr[1]).toContain('FIX: no record was written; repair ');
+
+    // 1b. NUL byte in late sources is refused as sources required, not internal error
+    const nulDir = newDir();
+    expect(runRecord('check', 'cycle-1-baseline', 'next-cycle', nulDir).code).toBe(1);
+    const nulRes = runRecord('write', 'cycle-1-baseline', writeInput(baseRecord({ provenance: 'late', sources: ['ev\0.txt'] })), nulDir);
+    expect(nulRes.code).toBe(3);
+    expect(nulRes.out.trim()).toBe('FULL_REVIEW_RECORD: refused cycle-1-baseline: sources required');
+    expect(nulRes.err).toBe('');
 
     // 2. realpathSync(FILE) errno -> record file unreadable (EIO)
     const fileCase = runWithMockedRealpath((_evDir, inFile) => inFile, 'EIO');

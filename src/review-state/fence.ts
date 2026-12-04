@@ -275,7 +275,7 @@ export function runFullReviewRecord(args: readonly string[], env: NodeJS.Process
         ) {
           out(`refused ${kind}: requires next-cycle miss record`, 3);
         }
-        if (!Array.isArray(r.sources) || r.sources.length === 0 || !r.sources.every((s: unknown) => typeof s === 'string' && s)) {
+        if (!Array.isArray(r.sources) || r.sources.length === 0 || !r.sources.every((s: unknown) => typeof s === 'string' && s && !s.includes('\0'))) {
           out(`refused ${kind}: sources required`, 3);
         }
         const snap = isBase ? r.snapshot : r.cycle_2_snapshot;
@@ -285,13 +285,10 @@ export function runFullReviewRecord(args: readonly string[], env: NodeJS.Process
           evRoot = fs.realpathSync(evDir!);
         } catch (err) {
           const code = systemErrno(err);
-          if (code === 'ENOENT') {
-            evRoot = path.resolve(evDir!);
-          } else if (code) {
+          if (code) {
             out(`refused ${kind}: evidence directory unreadable (${code})`, 3, ioStderr('realpath', evDir!, code));
-          } else {
-            throw err;
           }
+          throw err;
         }
         let recFileReal: string;
         try {
