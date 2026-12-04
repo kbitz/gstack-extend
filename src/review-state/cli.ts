@@ -150,12 +150,15 @@ function runMergeCheckCommand(argv: string[], io: CliIo, env: NodeJS.ProcessEnv)
     const res = runMergeCheck(argv, { cwd: io.cwd, env });
     io.stdout(`${JSON.stringify(res)}\n`);
     if (res.result !== 'command-failed') return 0;
+    const evidenceFix = res.context.startsWith('merge-check evidence ')
+      ? 'Stage inputs.txt, forward.nul and reverse.nul in a fresh, writable real directory (not a symbolic link). '
+      : '';
     const inspect = res.stderr_file ? `See ${res.stderr_file} in --evidence. ` : '';
     const exit128 = res.context.endsWith(' exit 128') ? 'Exit 128 usually means a wrong working directory, an unknown SHA or shallow history. ' : '';
     const route = res.retry === 'after-fix'
       ? 'In /review-and-prep, correct the input and retry once in a fresh evidence directory, or decline as command-failed.'
       : 'In /review-and-prep, decline this merge as command-failed without retrying.';
-    io.stderr(`ERROR MERGE_CHECK_COMMAND_FAILED: ${res.context}\nFIX: ${inspect}${exit128}${route}\n`);
+    io.stderr(`ERROR MERGE_CHECK_COMMAND_FAILED: ${res.context}\nFIX: ${evidenceFix}${inspect}${exit128}${route}\n`);
     return 1;
   } catch (err) {
     if (err instanceof MergeCheckUsageError) {

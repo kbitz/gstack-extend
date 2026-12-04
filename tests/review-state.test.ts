@@ -11,7 +11,7 @@ import { docGuardCaptureNames, docGuardFailureContexts, docGuardFailureFix, docG
 import { EXPORT_SCHEMA, NAMESPACE, projectState, uuidv5, type ReviewStateExport } from '../src/review-state/export.ts';
 import { allocateExclusiveFile, FIELD_FMT, isFreshForBinding, makeCtx, RENDER_EXAMPLES, RENDER_SCHEMA, RENDER_SHAPES, renderDelegationPolicyLine, tilde, unresolvedFindings, wirePart, type RenderCtx } from '../src/review-state/render.ts';
 import { isReadDecline, LANE_MAP_CAUSES, LANE_MAP_FLAGS, LANE_MAP_KEYS, LANE_MAP_USAGE, runLaneMap } from '../src/review-state/lane-map.ts';
-import { createMergeCheckGitRunner, mergeCheckInternalFix, mergeCheckUsageFix, runMergeCheck, type GitRunner } from '../src/review-state/merge-check.ts';
+import { createMergeCheckGitRunner, MergeCheckUsageError, mergeCheckInternalFix, mergeCheckUsageFix, runMergeCheck, type GitRunner } from '../src/review-state/merge-check.ts';
 import { SHOW_SCHEMA } from '../src/review-state/show.ts';
 import { ADDITIVE_V1_DEFAULTS, applyCommand, DELEGATE_RUNNER_EXTRA_KEYS, HEX40_RE, REASON_TABLE, REQUEST_EXAMPLES, REQUEST_SHAPES, serializeState, STATE_KEYS, validateStoredState, writerOrderKnown, WTREE_RE, type CommandName, type DelegationPolicy, type EnvChecker, type GitInfo, type ReviewRunState } from '../src/review-state/state.ts';
 import { classifyLockHolder, readHelperVersion, readLocalBootId, readLocalPidNs } from '../src/review-state/store.ts';
@@ -10598,6 +10598,108 @@ describe('review-state merge-check', () => {
       'Docs: docs/workflow-handoffs.md#doc-audit-named-risk']) expect(help.stdout).toContain(phrase);
     const mainHelp = spawnWithFileOutput(BIN_PATH, ['--help'], { env: GIT_ENV, encoding: 'utf8' });
     expect(mainHelp.stdout).toMatch(/Utilities \(not run-state calls\):[\s\S]*merge-check --merge SHA/);
+  });
+
+  test('does not block on a FIFO even under a simulated stat-then-open race', () => {
+    const merge = sharedEdits();
+    const { dir, args } = attempt(merge);
+    const fifoPath = join(dir, 'forward.nul');
+    unlinkSync(fifoPath);
+    expect(spawnSync('mkfifo', [fifoPath], { env: GIT_ENV }).status).toBe(0);
+    const modulePath = join(REPO_ROOT, 'src/review-state/merge-check.ts');
+    try {
+      const res = spawnSync(process.execPath, ['--no-env-file', '--no-install', '--config=/dev/null', '-e', `
+        import { mock } from 'bun:test';
+        import * as realFs from 'node:fs';
+        const origStatSync = realFs.statSync;
+        const fifoPath = ${JSON.stringify(fifoPath)};
+        mock.module('node:fs', () => ({
+          ...realFs,
+          statSync(p, ...rest) {
+            if (String(p) === fifoPath) {
+              return { isFile: () => true, isDirectory: () => false };
+            }
+            return origStatSync(p, ...rest);
+          },
+        }));
+        const { runMergeCheck } = await import(${JSON.stringify(modulePath)});
+        const out = runMergeCheck(${JSON.stringify(args)}, { cwd: process.cwd(), env: process.env });
+        process.stdout.write(JSON.stringify(out) + '\\n');
+      `], { cwd: merge.cwd, env: GIT_ENV, encoding: 'utf8', timeout: 20_000, killSignal: 'SIGKILL' });
+      expect(res.error).toBeUndefined();
+      expect(res.status, res.stderr).toBe(0);
+      expect(JSON.parse(res.stdout)).toMatchObject({
+        ...failed('forward unreadable', 'after-fix', 'partial'),
+        detail: 'not-regular-file',
+      });
+    } finally {
+      try { unlinkSync(fifoPath); } catch {}
+    }
+  });
+
+  test('refuses symlinked --evidence (plain, trailing slash, broken target), NUL paths, FIFO forward.nul, and documents help/FIX/detail', () => {
+    const merge = sharedEdits();
+    const { dir: targetDir, args } = attempt(merge);
+    const beforeFiles = readdirSync(targetDir).sort();
+
+    // Plain symlinked --evidence
+    const linkPath = join(baseTmp, `mc-link-${++dirSeq}`);
+    symlinkSync(targetDir, linkPath);
+    const withEvidence = (ev: string) => [...args.slice(0, 7), ev, '--no-product-spec'];
+    const plain = cli(merge, withEvidence(linkPath));
+    expect(plain.status).toBe(1);
+    expect(plain.json).toMatchObject(failed('evidence symlink', 'after-fix', 'none'));
+    expect(plain.stderr).toContain('Stage inputs.txt, forward.nul and reverse.nul in a fresh, writable real directory (not a symbolic link).');
+    expect(plain.stderr).toContain('In /review-and-prep, correct the input and retry once in a fresh evidence directory, or decline as command-failed.');
+    expect(readdirSync(targetDir).sort()).toEqual(beforeFiles);
+
+    // Trailing-slash symlinked --evidence
+    const trailing = run(merge, withEvidence(`${linkPath}/`));
+    expect(trailing).toMatchObject(failed('evidence symlink', 'after-fix', 'none'));
+    expect(readdirSync(targetDir).sort()).toEqual(beforeFiles);
+
+    // Symlink to missing target reports symlink, not missing
+    const brokenLink = join(baseTmp, `mc-broken-${++dirSeq}`);
+    symlinkSync(join(baseTmp, `missing-target-${++dirSeq}`), brokenLink);
+    expect(run(merge, withEvidence(brokenLink))).toMatchObject(failed('evidence symlink', 'after-fix', 'none'));
+
+    // NUL byte in --evidence throws MergeCheckUsageError
+    expect(() => runMergeCheck(withEvidence(`${targetDir}\0bad`), { cwd: merge.cwd, env: GIT_ENV })).toThrow(MergeCheckUsageError);
+
+    // Non-regular inputs.txt gives evidence unreadable with detail
+    const dirInputs = attempt(merge);
+    unlinkSync(join(dirInputs.dir, 'inputs.txt'));
+    mkdirSync(join(dirInputs.dir, 'inputs.txt'));
+    expect(run(merge, dirInputs.args)).toMatchObject({
+      ...failed('evidence unreadable', 'after-fix', 'none'),
+      detail: 'not-regular-file',
+    });
+
+    // Plain FIFO forward.nul in a deadline-bound subprocess gives forward unreadable with detail
+    const fifoAttempt = attempt(merge);
+    const fifoPath = join(fifoAttempt.dir, 'forward.nul');
+    unlinkSync(fifoPath);
+    expect(spawnSync('mkfifo', [fifoPath], { env: GIT_ENV }).status).toBe(0);
+    try {
+      const fifoRes = spawnSync(BIN_PATH, ['merge-check', ...fifoAttempt.args], {
+        cwd: merge.cwd, env: GIT_ENV, encoding: 'utf8', timeout: 10_000, killSignal: 'SIGKILL',
+      });
+      expect(fifoRes.error).toBeUndefined();
+      expect(fifoRes.status, fifoRes.stderr).toBe(1);
+      expect(JSON.parse(fifoRes.stdout)).toMatchObject({
+        ...failed('forward unreadable', 'after-fix', 'partial'),
+        detail: 'not-regular-file',
+      });
+    } finally {
+      try { unlinkSync(fifoPath); } catch {}
+    }
+
+    // --help documents symlink, detail, and real-directory note
+    const help = spawnWithFileOutput(BIN_PATH, ['merge-check', '--help'], { env: GIT_ENV, encoding: 'utf8' });
+    expect(help.status).toBe(0);
+    expect(help.stdout).toContain('evidence missing|symlink|inputs-missing|unreadable|exists');
+    expect(help.stdout).toContain('(a real directory, not a symbolic link)');
+    expect(help.stdout).toContain('command-failed: context, retry, side_effects, stderr_file when a Git capture failed, detail');
   });
 });
 
