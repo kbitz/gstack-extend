@@ -2393,6 +2393,19 @@ describe('review-and-prep delegate, red-team, fold, and overlap', () => {
     expect(overlapSection).toContain('`specialists=fold set` or `delegate= set`');
   });
 
+  // Value: protects=an empty kept delegate list skips config and receipt processing while continuations retain the exact policy line; fails_when=raw delegate= presence starts delegation or adds status rows; why_new=shown disagreement between the activation, policy and receipt instructions; seam=none; no_claim=installed-agent execution
+  test('an empty kept delegate list skips delegation and keeps the original policy binding', () => {
+    const activation = skillSection(prep, H_DELEGATE_PARTS).replace(/\s+/g, ' ');
+    expect(activation).toContain('When no delegate parts are kept, skip this section and leave the `Review delegates:` line unread.');
+    expect(activation).toContain('before deciding delegation in Step 1 when at least one delegate part is kept');
+
+    const policyValues = REF_POLICY_VALUES.replace(/\s+/g, ' ');
+    expect(policyValues).toContain('Copy the original `Review policy:` line unchanged into each continuation and apply the drop rule again there.');
+
+    const delegationRow = REF_RECEIPT_POLICY_ROWS.split('\n').find((line) => line.includes('the `delegation:` status line'));
+    expect(delegationRow).toContain('when at least one `delegate=` part is kept');
+  });
+
   // Value: protects=overlap activation paragraph and the three Review overlap receipt templates; fails_when=an overlap anchor or receipt template drifts; why_new=Track 69A contracts; seam=none
   test('first-cycle=overlap activation and receipt templates are locked', () => {
     expect(checkOverlapAnchorsLock(prep)).toEqual([]);

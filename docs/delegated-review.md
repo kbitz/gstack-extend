@@ -354,17 +354,16 @@ subagent with the same output contract.
 
 ## With `specialists=fold`
 
-`specialists=fold` folds the first full-scope cycle into the main review pass:
-the main pass reads the selected specialists' checklists itself and no
-specialist is dispatched, to a subagent or to a delegate (see
+`specialists=fold` folds the first full-scope cycle into the main review pass.
+The main pass applies the selected specialist checklists itself (see
 [the fold record](acceptance/review-fold.md)). Only `red-team` may be delegated
 beside `specialists=fold`: when a policy line carries both `specialists=fold`
 and `delegate=`, `delegate=` keeps only `red-team`, and every other named part
 reads as `none supplied`, is dropped for the invocation and any relayed
 continuation, and is recorded in the receipt as
 `Delegate parts dropped: <part>[,<part>...] (specialists=fold delegates only red-team)`.
-Under that rule a specialist part is never reviewed twice (once folded and once
-delegated) and never left unreviewed. The delegated red team starts only after
+Each continuation receives the original `Review policy:` line unchanged and
+applies the drop rule again. The delegated red team starts only after
 the folded host pass records its findings (passed via `--caught`), so it runs
 in series after the host pass and adds its own wall time to the cycle. A caller
 that sends both values first probes
@@ -380,9 +379,11 @@ dropping non-`red-team` parts, is not read.
 
 - The receipt records `delegation: active (parts=<list>; config=<sha256>; tools=<part>[,<part>...])`
   when any check row carries `"access":"tools"`, `delegation: active (parts=<list>; config=<sha256>)`
-  otherwise, or `delegation: inactive — <reason>`, one `specialists-dispatched:` line when the
-  section is active (`waived`, `met`, `not declared` or `unmet`), one
-  `adversarial-pass:` line while `delegate=adversarial` is active (`waived`,
+  otherwise, or `delegation: inactive — <reason>`, when at least one
+  `delegate=` part is kept. The receipt records one `specialists-dispatched:`
+  line when delegation or the fold is active (`waived`, `met`, `not declared`
+  or `unmet`). The active fold owns that line for the invocation. The receipt
+  also records one `adversarial-pass:` line while `delegate=adversarial` is active (`waived`,
   `met`, `not declared` or `unmet`), one `Red team:` line when the policy
   carries `red-team=ensure` or `delegate=` names `red-team`, and one
   `Delegated part:` line per delegated part for each review cycle that ran it,

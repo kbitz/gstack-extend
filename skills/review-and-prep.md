@@ -561,7 +561,7 @@ Validate opt-ins: `full-suite=external` pauses; `final` runs targeted lanes befo
 - `grep -F 'blocking=shown' "<installed skill dir>/SKILL.md"`
 - `grep -F 'repair-review=behavior-changing' "<installed skill dir>/SKILL.md"`
 - `grep -F 'repair-cycles=light' "<installed skill dir>/SKILL.md"`
-Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-policy-values --expect 1d202bd4d9244a81` before applying opt-in policy values when a valid Review policy line contains a key covered in this section.
+Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-policy-values --expect 118d5f8cca02e676` before applying opt-in policy values when a valid Review policy line contains a key covered in this section.
 
 - `run-state=record` (its only value) is accepted and changes nothing: recording is the default. Every invocation records its run state through the
   experimental `bin/review-state` helper as
@@ -791,8 +791,13 @@ each cycle as `full` or `delta from <snapshot>` and put
 
 ### Delegate named specialist parts
 
-**Activation (`delegate`).** Apply this section only when the review policy
-carries that value, a `Review delegates:` line is present, and the installed `/review` read in Step 1
+When no delegate parts are kept, skip this section and leave the
+`Review delegates:` line unread. Otherwise use only the kept parts throughout
+this section, including in the run-state delegation line.
+
+**Activation (`delegate`).** Apply this section only when at least one
+delegate part is kept after policy validation, a `Review delegates:` line is
+present, and the installed `/review` read in Step 1
 still contains, byte for byte,
 `Combine core, specialist, Step 4.7 QA, Step 4.8 adversarial and VALID & ACTIONABLE review bot findings.`
 `For every combined finding, including core, specialist, exploratory QA, adversarial and valid actionable Greptile findings, check:`
@@ -836,9 +841,9 @@ and, where that `/review` contains any line of the next list, it still contains 
 and `an Agent dispatch for the adversarial pass, its prompt including` or ``a `spawn_agent` (`task_name: adversarial`), its prompt including``
 Check each with `grep -F`.
 
-A missing `Review delegates:` line, root, contract or helper keeps delegation inactive. Record `delegation: inactive — <reason>` and use host review. Before applying a delegate finding, validate any tools-mode reproduction in a disposable copy under the provider command allowlist. A delegate that changes the worktree stops the run before any commit.
+With at least one kept part, a missing `Review delegates:` line, root, contract or helper keeps delegation inactive. Record `delegation: inactive — <reason>` and use host review. Before applying a delegate finding, validate any tools-mode reproduction in a disposable copy under the provider command allowlist. A delegate that changes the worktree stops the run before any commit.
 
-Run `~/.gstack-extend/bin/preamble review-and-prep --ref delegate-specialist-parts --expect 3184446747266272` before deciding delegation in Step 1 when the review policy carries `delegate=<part>` and the delegate helper and contract are available.
+Run `~/.gstack-extend/bin/preamble review-and-prep --ref delegate-specialist-parts --expect 297f238d886b97cb` before deciding delegation in Step 1 when at least one delegate part is kept and the delegate helper and contract are available.
 
 ### Run a red team where /review has none
 
@@ -869,7 +874,7 @@ delta-cycle skip (`skipped — light default repair cycle`) and the bounded-wait
 host rule (`skipped — bounded-wait host, cycle 1 only`) apply to this step
 exactly as they do to the Red Team.
 
-Run `~/.gstack-extend/bin/preamble review-and-prep --ref delegate-red-team-and-fold --expect a537cab5ce2fb978` before deciding or reporting Red Team applicability when `red-team=ensure` or `delegate=` names `red-team`.
+Run `~/.gstack-extend/bin/preamble review-and-prep --ref delegate-red-team-and-fold --expect ca87047b5baf65fb` before deciding or reporting Red Team applicability when `red-team=ensure` or `delegate=` names `red-team`.
 
 ### Fold specialist checklists into cycle 1
 
@@ -906,7 +911,7 @@ Check each with `grep -F`.
 
 On anchor drift record `Review arm: dispatch — anchor changed (<which>)` and use upstream dispatch. Where declared, waive `specialists-dispatched` once per applied fold with `gstack-skill-contract waive specialists-dispatched --reason "<why>"`. Keep its outcome and history.
 
-Run `~/.gstack-extend/bin/preamble review-and-prep --ref delegate-red-team-and-fold --expect a537cab5ce2fb978` before folding specialist checklists when the review policy carries `specialists=fold` and the activation anchors match.
+Run `~/.gstack-extend/bin/preamble review-and-prep --ref delegate-red-team-and-fold --expect ca87047b5baf65fb` before folding specialist checklists when the review policy carries `specialists=fold` and the activation anchors match.
 
 ### Overlap independent first-cycle reviewers
 
@@ -924,7 +929,7 @@ Check each with `grep -F`.
 
 Check the activation anchors and policy exclusions first. When overlap cannot apply, record `Review overlap: sequential — <reason>` and run upstream order.
 
-Run `~/.gstack-extend/bin/preamble review-and-prep --ref delegate-red-team-and-fold --expect a537cab5ce2fb978` before overlapping cycle-1 reviewers when the review policy carries `first-cycle=overlap` and the activation anchors match.
+Run `~/.gstack-extend/bin/preamble review-and-prep --ref delegate-red-team-and-fold --expect ca87047b5baf65fb` before overlapping cycle-1 reviewers when the review policy carries `first-cycle=overlap` and the activation anchors match.
 
 ### Reopen review only for behavior-changing repairs
 
@@ -2088,7 +2093,7 @@ this receipt-line table (templates live in each row's producing section):
 | `Auto-chosen (veto by replying on this PR):` | each auto-chosen fix-scope option (**Take recommended fix-scope options without asking**) | yes | yes | yes |
 Persist a required pause or stop checkpoint before reading optional receipt rows. If the read fails, preserve that hold and the known compact status. Include applicable policy rows and policy values, including settled status when produced without a policy. An unverified gate stays unverified.
 
-Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-receipt-policy-rows --expect a304e0338ad87b74` before assembling receipt rows when a policy or the settled-context step produced them.
+Run `~/.gstack-extend/bin/preamble review-and-prep --ref conditional-receipt-policy-rows --expect 067c0cb319097042` before assembling receipt rows when a policy or the settled-context step produced them.
 
 For each test run, include a `Test selection:` line from
 the runner's or pregate's selection report when one is printed: the lanes or

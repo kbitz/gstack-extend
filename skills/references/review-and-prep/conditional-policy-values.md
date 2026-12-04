@@ -132,14 +132,16 @@
   anchors still match; otherwise cycle 1 dispatches specialists as today and the
   receipt says so. With `delegate=` on the same line, the line still parses:
   `delegate=` keeps only `red-team`, and every other named delegable part reads
-  as `none supplied` and is dropped for this invocation and any continuation
-  that relays the line, so no part is reviewed twice or not at all. When at
-  least one part was dropped, record
+  as `none supplied` for delegation. Validate the complete policy before
+  dropping parts. Copy the original `Review policy:` line unchanged into each
+  continuation and apply the drop rule again there. When at least one part was
+  dropped, record
   `Delegate parts dropped: <part>[,<part>...] (specialists=fold delegates only red-team)`
   at every receipt site. **Delegate named specialist parts** then runs on the
   kept list exactly as without the fold; when nothing is kept, it records
-  nothing and the `Review delegates:` line is not read. A caller that sends
-  both first checks the **Published capability commands** entry for
+  nothing and the `Review delegates:` line is not read. Omit
+  `--delegation-line` from run-state recording when nothing is kept. A caller
+  that sends both first checks the **Published capability commands** entry for
   `specialists=fold; delegate=red-team` and otherwise drops `delegate=` and
   keeps its other keys, because an older installation reads a line carrying
   both as `Review policy: none supplied` with the reason `specialists=fold
