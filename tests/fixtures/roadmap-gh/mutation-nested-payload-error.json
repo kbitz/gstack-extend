@@ -1,0 +1,16 @@
+{
+  "data": {
+    "m0": {
+      "issue": {
+        "id": "I_kwDOFake_example_101"
+      }
+    }
+  },
+  "errors": [
+    {
+      "type": "UNPROCESSABLE",
+      "path": ["m0", "issue"],
+      "message": "Nested payload error after partial write."
+    }
+  ]
+}

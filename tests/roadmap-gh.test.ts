@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
@@ -43,6 +43,7 @@ import {
   assertReadOnlyGraphQL,
   checkGhAuth,
   checkMapIgnored,
+  defaultGhRunner,
   defaultGitRunner,
   detectRepoFromGit,
   discoverTrustedIssues,
@@ -87,7 +88,21 @@ import {
   writeStagingFiles,
   type RemotePlanSnapshot,
 } from '../src/roadmap-gh/model.ts';
+import {
+  ALLOWED_MUTATION_NAMES,
+  assertAllowlistedMutationDocument,
+  buildMutationDocument,
+  MUTATION_GH_ARGV,
+  MUTATION_TABLE,
+  MUTATION_TIMEOUT_MS,
+  parseIncludedHttpResponse,
+  SECONDARY_RATE_LIMIT_MIN_WAIT_SECONDS,
+  sendMutationDocument,
+  type BuiltMutationDocument,
+  type MutationRequest,
+} from '../src/roadmap-gh/mutate.ts';
 import { buildPlanDiff } from '../src/roadmap-gh/plan-pipeline.ts';
+import { createFakeGitHub, type FakeGitHubRequest, type FakeIssueState } from './fixtures/roadmap-gh/fake-github.ts';
 import { makeBaseTmp } from './helpers/fixture-repo.ts';
 import { runBin } from './helpers/run-bin.ts';
 
@@ -2718,418 +2733,8 @@ describe('Track 116C read-path fixes', () => {
 
 
 // ─── Track 118A-1a: Stateful read-side fake GitHub harness & tests ──────
-
-type FakeIssueState = {
-  id: string;
-  number: number;
-  repoSlug: string;
-  repoId: string;
-  title: string;
-  body: string;
-  state: 'OPEN' | 'CLOSED';
-  url: string;
-  authorLogin: string;
-  createdAt: string;
-  updatedAt: string;
-  blockedBy: number[];
-  inProject: boolean;
-  projectItemId: string | null;
-  groupOptionId: string | null;
-  groupOptionName: string | null;
-  seq: number | null;
-};
-
-type FakeGitHubRequest = {
-  args: string[];
-  opName: string | null;
-  query: string | null;
-  vars: Record<string, string>;
-};
-
-function createFakeGitHub(opts?: {
-  repoSlug?: string;
-  repoId?: string;
-  visibility?: 'PRIVATE' | 'PUBLIC' | 'INTERNAL';
-  viewerLogin?: string;
-  projectNumber?: number;
-  groupOptions?: Array<{ id: string; name: string }>;
-  discoveryPageSize?: number;
-  authStatus?: string;
-}) {
-  const repoSlug = opts?.repoSlug ?? 'example-org/example-repo';
-  const repoId = opts?.repoId ?? 'R_kgDOFakeRepo01';
-  let visibility: string = opts?.visibility ?? 'PRIVATE';
-  let viewerLogin = opts?.viewerLogin ?? 'example-maintainer';
-  let discoveryPageSize = opts?.discoveryPageSize ?? 50;
-  const projectNumber = opts?.projectNumber ?? 1;
-  const projectId = 'PVT_kwDOFakeProj01';
-  const groupFieldId = 'PVTSSF_lADOFakeGroup';
-  const seqFieldId = 'PVTF_lADOFakeSeq';
-  const groupOptions: Array<{ id: string; name: string }> = opts?.groupOptions
-    ? opts.groupOptions.map((o) => ({ ...o }))
-    : [
-        { id: 'opt_group_1', name: 'Group 1: Core foundation' },
-        { id: 'opt_group_2', name: 'Group 2: Follow-up polish' },
-      ];
-
-  const issuesByRepo = new Map<string, Map<number, FakeIssueState>>();
-  const ensureRepo = (slug: string) => {
-    const key = slug.toLowerCase();
-    let m = issuesByRepo.get(key);
-    if (!m) {
-      m = new Map();
-      issuesByRepo.set(key, m);
-    }
-    return m;
-  };
-  ensureRepo(repoSlug);
-
-  let nextNumber = 100;
-  let nextItemIdx = 1;
-  const requests: FakeGitHubRequest[] = [];
-
-  const createIssue = (input: {
-    repo?: string;
-    number?: number;
-    id?: string;
-    title: string;
-    body?: string;
-    state?: 'OPEN' | 'CLOSED';
-    authorLogin?: string;
-    createdAt?: string;
-    updatedAt?: string;
-    blockedBy?: number[];
-    inProject?: boolean;
-    groupOptionName?: string | null;
-    seq?: number | null;
-  }): FakeIssueState => {
-    const targetRepo = input.repo ?? repoSlug;
-    const store = ensureRepo(targetRepo);
-    const num = input.number ?? ++nextNumber;
-    if (num >= nextNumber) nextNumber = num;
-    const isPrimary = targetRepo.toLowerCase() === repoSlug.toLowerCase();
-    const targetRepoId = isPrimary ? repoId : `R_kgDO_${targetRepo.replace(/[^A-Za-z0-9]/g, '_')}`;
-    const inProject = input.inProject ?? false;
-    const matchedOpt =
-      input.groupOptionName !== undefined && input.groupOptionName !== null
-        ? groupOptions.find((o) => o.name === input.groupOptionName) ?? null
-        : null;
-    const rec: FakeIssueState = {
-      id: input.id ?? `I_kwDOFake_${targetRepo.replace('/', '_')}_${num}`,
-      number: num,
-      repoSlug: targetRepo,
-      repoId: targetRepoId,
-      title: input.title,
-      body: input.body ?? '',
-      state: input.state ?? 'OPEN',
-      url: `https://github.com/${targetRepo}/issues/${num}`,
-      authorLogin: input.authorLogin ?? viewerLogin,
-      createdAt: input.createdAt ?? `2026-01-${String(Math.min(28, 1 + (num % 27))).padStart(2, '0')}T12:00:00Z`,
-      updatedAt: input.updatedAt ?? `2026-01-${String(Math.min(28, 1 + (num % 27))).padStart(2, '0')}T12:05:00Z`,
-      blockedBy: input.blockedBy ? [...input.blockedBy] : [],
-      inProject,
-      projectItemId: inProject ? `PVTI_Fake_${nextItemIdx++}` : null,
-      groupOptionId: matchedOpt?.id ?? null,
-      groupOptionName: matchedOpt?.name ?? null,
-      seq: input.seq ?? null,
-    };
-    store.set(num, rec);
-    return rec;
-  };
-
-  const editIssue = (
-    number: number,
-    patch: Partial<Pick<FakeIssueState, 'title' | 'body' | 'state' | 'authorLogin' | 'updatedAt' | 'blockedBy' | 'inProject' | 'groupOptionName' | 'seq'>>,
-    repo = repoSlug,
-  ) => {
-    const rec = ensureRepo(repo).get(number);
-    if (!rec) throw new Error(`FakeGitHub: issue #${number} not found in ${repo}`);
-    if (patch.title !== undefined) rec.title = patch.title;
-    if (patch.body !== undefined) rec.body = patch.body;
-    if (patch.state !== undefined) rec.state = patch.state;
-    if (patch.authorLogin !== undefined) rec.authorLogin = patch.authorLogin;
-    if (patch.updatedAt !== undefined) rec.updatedAt = patch.updatedAt;
-    if (patch.blockedBy !== undefined) rec.blockedBy = [...patch.blockedBy];
-    if (patch.inProject !== undefined) {
-      rec.inProject = patch.inProject;
-      if (rec.inProject && rec.projectItemId === null) rec.projectItemId = `PVTI_Fake_${nextItemIdx++}`;
-      if (!rec.inProject) rec.projectItemId = null;
-    }
-    if (patch.groupOptionName !== undefined) {
-      const opt = patch.groupOptionName !== null ? groupOptions.find((o) => o.name === patch.groupOptionName) ?? null : null;
-      rec.groupOptionId = opt?.id ?? null;
-      rec.groupOptionName = opt?.name ?? null;
-    }
-    if (patch.seq !== undefined) rec.seq = patch.seq;
-    return rec;
-  };
-
-  const addGroupOption = (name: string, id?: string) => {
-    const opt = { id: id ?? `opt_group_${groupOptions.length + 1}`, name };
-    groupOptions.push(opt);
-    return opt;
-  };
-
-  const setVisibility = (v: 'PRIVATE' | 'PUBLIC' | 'INTERNAL') => {
-    visibility = v;
-  };
-
-  const setViewerLogin = (login: string) => {
-    viewerLogin = login;
-  };
-
-  const setDiscoveryPageSize = (n: number) => {
-    discoveryPageSize = n;
-  };
-
-  const serializeIssueNode = (rec: FakeIssueState) => {
-    const repoMap = ensureRepo(rec.repoSlug);
-    return {
-      id: rec.id,
-      number: rec.number,
-      title: rec.title,
-      body: rec.body,
-      state: rec.state,
-      url: rec.url,
-      createdAt: rec.createdAt,
-      updatedAt: rec.updatedAt,
-      repository: { id: rec.repoId, nameWithOwner: rec.repoSlug },
-      author: { login: rec.authorLogin },
-      blockedBy: {
-        pageInfo: { hasNextPage: rec.blockedBy.length > 50 },
-        nodes: rec.blockedBy
-          .slice(0, 50)
-          .map((bn) => repoMap.get(bn))
-          .filter((b): b is FakeIssueState => b !== undefined)
-          .map((b) => ({
-            id: b.id,
-            number: b.number,
-            state: b.state,
-            repository: { id: b.repoId, nameWithOwner: b.repoSlug },
-          })),
-      },
-    };
-  };
-
-  const buildProjectPayload = () => ({
-    id: projectId,
-    number: projectNumber,
-    title: 'Fake Roadmap',
-    url: `https://github.com/orgs/example-org/projects/${projectNumber}`,
-    closed: false,
-    fields: {
-      pageInfo: { hasNextPage: false },
-      nodes: [
-        { id: 'PVTF_lADOFakeTitle', name: 'Title', dataType: 'TITLE' },
-        { id: groupFieldId, name: 'Group', dataType: 'SINGLE_SELECT', options: groupOptions.map((o) => ({ ...o })) },
-        { id: seqFieldId, name: 'Seq', dataType: 'NUMBER' },
-        { id: 'PVTF_lADOFakeDueDate', name: 'Due Date', dataType: 'DATE' },
-      ],
-    },
-  });
-
-  const ghRunner: GhRunner = (args) => {
-    if (args[0] === '--version') {
-      requests.push({ args, opName: null, query: null, vars: {} });
-      return { ok: true, exitCode: 0, stdout: 'gh version 2.65.0\n', stderr: '' };
-    }
-    if (args[0] === 'auth' && args[1] === 'status') {
-      requests.push({ args, opName: null, query: null, vars: {} });
-      return { ok: true, exitCode: 0, stdout: opts?.authStatus ?? AUTH_STATUS_WRITE_TXT, stderr: '' };
-    }
-    if (args[0] === 'api' && args[1] === 'graphql') {
-      const vars: Record<string, string> = {};
-      let query = '';
-      for (let i = 0; i < args.length; i++) {
-        if ((args[i] === '-f' || args[i] === '-F') && args[i + 1]) {
-          const kv = args[i + 1]!;
-          const eq = kv.indexOf('=');
-          if (eq !== -1) {
-            const k = kv.slice(0, eq);
-            const v = kv.slice(eq + 1);
-            if (k === 'query') query = v;
-            else vars[k] = v;
-          }
-          i++;
-        }
-      }
-
-      // Refuse any mutation document by failing the test immediately.
-      const guard = assertReadOnlyGraphQL(query);
-      if (!guard.ok) {
-        throw new Error(`FakeGitHub refused non-read-only GraphQL document: ${guard.detail}`);
-      }
-
-      const opName = extractGraphQLOperationName(query);
-      requests.push({ args, opName, query, vars });
-
-      if (opName === 'RoadmapGhRepoProjects') {
-        return {
-          ok: true,
-          exitCode: 0,
-          stdout: JSON.stringify({
-            data: {
-              viewer: { login: viewerLogin },
-              repository: {
-                id: repoId,
-                nameWithOwner: repoSlug,
-                visibility,
-                projectsV2: { pageInfo: { hasNextPage: false }, nodes: [buildProjectPayload()] },
-              },
-            },
-          }),
-          stderr: '',
-        };
-      }
-
-      if (opName === 'RoadmapGhRepoProjectByNumber') {
-        const reqNum = Number(vars.projectNumber);
-        return {
-          ok: true,
-          exitCode: 0,
-          stdout: JSON.stringify({
-            data: {
-              viewer: { login: viewerLogin },
-              repository: {
-                id: repoId,
-                nameWithOwner: repoSlug,
-                visibility,
-                projectV2: reqNum === projectNumber ? buildProjectPayload() : null,
-              },
-            },
-          }),
-          stderr: '',
-        };
-      }
-
-      if (opName === 'RoadmapGhProjectItems') {
-        const primaryIssues = [...ensureRepo(repoSlug).values()]
-          .filter((i) => i.inProject)
-          .sort((a, b) => a.number - b.number);
-        const nodes = primaryIssues.map((rec) => {
-          const fieldNodes: Array<Record<string, unknown>> = [];
-          if (rec.groupOptionId && rec.groupOptionName) {
-            fieldNodes.push({
-              optionId: rec.groupOptionId,
-              name: rec.groupOptionName,
-              field: { id: groupFieldId, name: 'Group' },
-              creator: { login: rec.authorLogin },
-            });
-          }
-          if (rec.seq !== null) {
-            fieldNodes.push({
-              number: rec.seq,
-              field: { id: seqFieldId, name: 'Seq' },
-              creator: { login: rec.authorLogin },
-            });
-          }
-          return {
-            id: rec.projectItemId!,
-            fieldValues: { pageInfo: { hasNextPage: false }, nodes: fieldNodes },
-            content: serializeIssueNode(rec),
-          };
-        });
-        return {
-          ok: true,
-          exitCode: 0,
-          stdout: JSON.stringify({
-            data: {
-              node: {
-                items: {
-                  pageInfo: { hasNextPage: false, endCursor: null },
-                  nodes,
-                },
-              },
-            },
-          }),
-          stderr: '',
-        };
-      }
-
-      if (opName === 'RoadmapGhMappedIssues' || opName === 'RoadmapGhVerifyPointers') {
-        const targetSlug = `${vars.owner}/${vars.name}`;
-        const repoMap = ensureRepo(targetSlug);
-        const repoData: Record<string, unknown> = {};
-        const errors: Array<{ type: string; path: string[]; message: string }> = [];
-        const aliasRe = /(issue_\d+):\s*issue\(number:\s*(\d+)\)/g;
-        let m: RegExpExecArray | null;
-        while ((m = aliasRe.exec(query)) !== null) {
-          const alias = m[1]!;
-          const num = Number(m[2]!);
-          const found = repoMap.get(num);
-          if (found) {
-            repoData[alias] = serializeIssueNode(found);
-          } else {
-            repoData[alias] = null;
-            errors.push({
-              type: 'NOT_FOUND',
-              path: ['repository', alias],
-              message: `Could not resolve to an Issue with the number of ${num}.`,
-            });
-          }
-        }
-        const payload = errors.length > 0 ? { data: { repository: repoData }, errors } : { data: { repository: repoData } };
-        return {
-          ok: errors.length === 0,
-          exitCode: errors.length === 0 ? 0 : 1,
-          stdout: JSON.stringify(payload),
-          stderr: '',
-        };
-      }
-
-      if (opName === 'RoadmapGhDiscoveryIssues') {
-        const targetSlug = `${vars.owner}/${vars.name}`;
-        const createdBy = (vars.createdBy ?? '').toLowerCase();
-        const matching = [...ensureRepo(targetSlug).values()]
-          .filter((i) => i.authorLogin.toLowerCase() === createdBy)
-          .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.number - a.number);
-        const startOffset = vars.cursor ? Number(vars.cursor.replace(/^disc:/, '')) : 0;
-        const page = matching.slice(startOffset, startOffset + discoveryPageSize);
-        const nextOffset = startOffset + page.length;
-        const hasNextPage = nextOffset < matching.length;
-        return {
-          ok: true,
-          exitCode: 0,
-          stdout: JSON.stringify({
-            data: {
-              repository: {
-                issues: {
-                  pageInfo: {
-                    hasNextPage,
-                    endCursor: hasNextPage ? `disc:${nextOffset}` : null,
-                  },
-                  nodes: page.map((rec) => serializeIssueNode(rec)),
-                },
-              },
-            },
-          }),
-          stderr: '',
-        };
-      }
-    }
-
-    return { ok: false, exitCode: 1, stdout: '', stderr: `FakeGitHub: unexpected gh call: ${args.join(' ')}` };
-  };
-
-  const gitRunner: GitRunner = () => ({
-    ok: true,
-    exitCode: 0,
-    stdout: `https://github.com/${repoSlug}.git\n`,
-    stderr: '',
-  });
-
-  return {
-    ghRunner,
-    gitRunner,
-    requests,
-    createIssue,
-    editIssue,
-    addGroupOption,
-    setVisibility,
-    setViewerLogin,
-    setDiscoveryPageSize,
-  };
-}
+// FakeIssueState, FakeGitHubRequest, and createFakeGitHub live in
+// tests/fixtures/roadmap-gh/fake-github.ts.
 
 describe('Track 118A-1a: mirror-mode planner, discovery, backend, and redaction', () => {
   const setupRepo = (opts: {
@@ -6480,5 +6085,931 @@ describe('Track 118A-1e: map writer, trust pinning and lock path', () => {
     expect(result.code).toBe('invalid_lock_path');
     expect(result.source).toBe('HOME');
     expect(readdirSync(external)).toEqual([]);
+  });
+});
+
+// ─── Track 118A-1f: Mutation harness self-tests & mutation runner tests ─
+
+const FAKE_GH_DIR = join(FIXTURES, 'fake-gh');
+const MUTATION_SCHEMA_FIXTURE = JSON.parse(
+  readFileSync(join(FIXTURES, 'mutation-input-schema.json'), 'utf8'),
+) as {
+  schema: string;
+  source: string;
+  ghVersion: string;
+  date: string;
+  mutations: Record<string, { inputType: string; payloadType: string }>;
+  inputTypes: Record<
+    string,
+    {
+      fields: string[];
+      required: string[];
+      enumFields?: Record<string, string>;
+      nestedInputFields?: Record<string, string>;
+    }
+  >;
+  enums: Record<string, string[]>;
+  payloadTypes: Record<string, { fields: Record<string, string[] | null> }>;
+};
+
+const FIXTURE_TIMEOUT_502_GRAPHQL = readFileSync(join(FIXTURES, 'mutation-timeout-502-graphql.json'), 'utf8');
+const FIXTURE_TIMEOUT_502_REST = readFileSync(join(FIXTURES, 'mutation-timeout-502-rest.json'), 'utf8');
+const FIXTURE_SECONDARY_403_RETRY = readFileSync(
+  join(FIXTURES, 'mutation-secondary-limit-403-retry-after.txt'),
+  'utf8',
+);
+const FIXTURE_SECONDARY_403_NO_RETRY = readFileSync(
+  join(FIXTURES, 'mutation-secondary-limit-403-no-retry-after.txt'),
+  'utf8',
+);
+const FIXTURE_RATE_LIMITED = readFileSync(join(FIXTURES, 'mutation-rate-limited.json'), 'utf8');
+const FIXTURE_VALIDATION_ERROR = readFileSync(join(FIXTURES, 'mutation-validation-error.json'), 'utf8');
+const FIXTURE_ALIAS_ERROR = readFileSync(join(FIXTURES, 'mutation-alias-error.json'), 'utf8');
+const FIXTURE_NESTED_PAYLOAD_ERROR = readFileSync(join(FIXTURES, 'mutation-nested-payload-error.json'), 'utf8');
+
+function collectAllStrings(value: unknown, out: string[] = []): string[] {
+  if (typeof value === 'string') {
+    out.push(value);
+  } else if (Array.isArray(value)) {
+    for (const item of value) collectAllStrings(item, out);
+  } else if (typeof value === 'object' && value !== null) {
+    for (const v of Object.values(value)) collectAllStrings(v, out);
+  }
+  return out;
+}
+
+describe('Track 118A-1f (T1): fake GitHub mutation harness & fake gh executable', () => {
+  test('all nine allowlisted mutations apply to fake state and return success evidence', () => {
+    const fake = createFakeGitHub();
+    const repoId = fake.getRepoId();
+    const projectId = fake.getProjectId();
+    const groupFieldId = fake.getGroupFieldId();
+    const seqFieldId = fake.getSeqFieldId();
+
+    // 1. createIssue (two issues so we can test blockedBy)
+    const createBuilt = buildMutationDocument([
+      { key: 'c1', kind: 'create', input: { repositoryId: repoId, title: 'Track 1A: First', body: '<!-- wi-aaaaaa -->' } },
+      { key: 'c2', kind: 'create', input: { repositoryId: repoId, title: 'Track 1B: Second', body: '<!-- wi-bbbbbb -->' } },
+    ]);
+    expect(createBuilt.ok).toBe(true);
+    if (!createBuilt.ok) return;
+    const createRes = sendMutationDocument(createBuilt.document, fake.ghRunner);
+    expect(createRes.refused).toBe(false);
+    expect(createRes.outcomes['c1']?.status).toBe('done');
+    expect(createRes.outcomes['c2']?.status).toBe('done');
+    if (createRes.outcomes['c1']?.status !== 'done' || createRes.outcomes['c1'].evidence.kind !== 'create') return;
+    if (createRes.outcomes['c2']?.status !== 'done' || createRes.outcomes['c2'].evidence.kind !== 'create') return;
+    const id1 = createRes.outcomes['c1'].evidence.issueId;
+    const num1 = createRes.outcomes['c1'].evidence.issueNumber;
+    const id2 = createRes.outcomes['c2'].evidence.issueId;
+    const num2 = createRes.outcomes['c2'].evidence.issueNumber;
+    expect(fake.getIssue(num1)?.title).toBe('Track 1A: First');
+
+    // 2. addProjectV2ItemById
+    const addProjBuilt = buildMutationDocument([
+      { key: 'p1', kind: 'project-add', input: { projectId, contentId: id1 } },
+    ]);
+    expect(addProjBuilt.ok).toBe(true);
+    if (!addProjBuilt.ok) return;
+    const addProjRes = sendMutationDocument(addProjBuilt.document, fake.ghRunner);
+    expect(addProjRes.outcomes['p1']?.status).toBe('done');
+    if (addProjRes.outcomes['p1']?.status !== 'done' || addProjRes.outcomes['p1'].evidence.kind !== 'project-item') return;
+    const itemId1 = addProjRes.outcomes['p1'].evidence.projectItemId;
+    expect(fake.getIssue(num1)?.inProject).toBe(true);
+    expect(fake.getIssue(num1)?.projectItemId).toBe(itemId1);
+
+    // 3 & 4. updateProjectV2ItemFieldValue (Group + Seq) and clearProjectV2ItemFieldValue
+    const fieldSetBuilt = buildMutationDocument([
+      {
+        key: 'fg',
+        kind: 'field-set',
+        input: { projectId, itemId: itemId1, fieldId: groupFieldId, value: { singleSelectOptionId: 'opt_group_1' } },
+      },
+      {
+        key: 'fs',
+        kind: 'field-set',
+        input: { projectId, itemId: itemId1, fieldId: seqFieldId, value: { number: 3 } },
+      },
+    ]);
+    expect(fieldSetBuilt.ok).toBe(true);
+    if (!fieldSetBuilt.ok) return;
+    const fieldSetRes = sendMutationDocument(fieldSetBuilt.document, fake.ghRunner);
+    expect(fieldSetRes.outcomes['fg']?.status).toBe('done');
+    expect(fieldSetRes.outcomes['fs']?.status).toBe('done');
+    expect(fake.getIssue(num1)?.groupOptionId).toBe('opt_group_1');
+    expect(fake.getIssue(num1)?.seq).toBe(3);
+
+    const fieldClearBuilt = buildMutationDocument([
+      { key: 'fc', kind: 'field-clear', input: { projectId, itemId: itemId1, fieldId: seqFieldId } },
+    ]);
+    expect(fieldClearBuilt.ok).toBe(true);
+    if (!fieldClearBuilt.ok) return;
+    const fieldClearRes = sendMutationDocument(fieldClearBuilt.document, fake.ghRunner);
+    expect(fieldClearRes.outcomes['fc']?.status).toBe('done');
+    expect(fake.getIssue(num1)?.seq).toBeNull();
+
+    // 5 & 6. addBlockedBy and removeBlockedBy
+    const blockAddBuilt = buildMutationDocument([
+      { key: 'ba', kind: 'blocked-by-add', input: { issueId: id2, blockingIssueId: id1 } },
+    ]);
+    expect(blockAddBuilt.ok).toBe(true);
+    if (!blockAddBuilt.ok) return;
+    const blockAddRes = sendMutationDocument(blockAddBuilt.document, fake.ghRunner);
+    expect(blockAddRes.outcomes['ba']?.status).toBe('done');
+    expect(fake.getIssue(num2)?.blockedBy).toEqual([num1]);
+
+    const blockRemBuilt = buildMutationDocument([
+      { key: 'br', kind: 'blocked-by-remove', input: { issueId: id2, blockingIssueId: id1 } },
+    ]);
+    expect(blockRemBuilt.ok).toBe(true);
+    if (!blockRemBuilt.ok) return;
+    const blockRemRes = sendMutationDocument(blockRemBuilt.document, fake.ghRunner);
+    expect(blockRemRes.outcomes['br']?.status).toBe('done');
+    expect(fake.getIssue(num2)?.blockedBy).toEqual([]);
+
+    // 7, 8, 9. updateIssue, closeIssue, reopenIssue
+    const lifecycleBuilt = buildMutationDocument([
+      { key: 'u1', kind: 'update', input: { id: id1, title: 'Track 1A: Renamed', body: '<!-- wi-aaaaaa -->\nUpdated' } },
+      { key: 'cl1', kind: 'close', input: { issueId: id1, stateReason: 'COMPLETED' } },
+      { key: 're1', kind: 'reopen', input: { issueId: id1 } },
+    ]);
+    expect(lifecycleBuilt.ok).toBe(true);
+    if (!lifecycleBuilt.ok) return;
+    const lifecycleRes = sendMutationDocument(lifecycleBuilt.document, fake.ghRunner);
+    expect(lifecycleRes.outcomes['u1']?.status).toBe('done');
+    expect(lifecycleRes.outcomes['cl1']?.status).toBe('done');
+    expect(lifecycleRes.outcomes['re1']?.status).toBe('done');
+    expect(fake.getIssue(num1)?.title).toBe('Track 1A: Renamed');
+    expect(fake.getIssue(num1)?.state).toBe('OPEN');
+  });
+
+  test('rejects documents with input or payload fields missing from schema fixture before changing state', () => {
+    const fake = createFakeGitHub();
+    const issue = fake.createIssue({ title: 'Existing', inProject: true });
+    const beforeState = JSON.stringify(fake.listIssues());
+
+    const sendRaw = (query: string, variables: Record<string, unknown>) =>
+      fake.ghRunner([...MUTATION_GH_ARGV], { input: JSON.stringify({ query, variables }) });
+
+    // 1. Unknown top-level input field
+    const badTop = sendRaw(
+      'mutation BadTop($input_0: CreateIssueInput!) { m0: createIssue(input: $input_0) { issue { id number } } }',
+      { input_0: { repositoryId: fake.getRepoId(), title: 'Nope', unknownTopField: 'bad' } },
+    );
+    expect(badTop.ok).toBe(false);
+    expect(badTop.stdout).toContain('invalidInputObjectField');
+
+    // 2. Unknown nested ProjectV2FieldValue field
+    const badNested = sendRaw(
+      'mutation BadNested($input_0: UpdateProjectV2ItemFieldValueInput!) { m0: updateProjectV2ItemFieldValue(input: $input_0) { projectV2Item { id } } }',
+      {
+        input_0: {
+          projectId: fake.getProjectId(),
+          itemId: issue.projectItemId!,
+          fieldId: fake.getSeqFieldId(),
+          value: { bogusNested: 123 },
+        },
+      },
+    );
+    expect(badNested.ok).toBe(false);
+    expect(badNested.stdout).toContain('invalidInputObjectField');
+
+    // 3. Invalid CloseIssueInput.stateReason enum value
+    const badEnum = sendRaw(
+      'mutation BadEnum($input_0: CloseIssueInput!) { m0: closeIssue(input: $input_0) { issue { id } } }',
+      { input_0: { issueId: issue.id, stateReason: 'INVALID_REASON' } },
+    );
+    expect(badEnum.ok).toBe(false);
+    expect(badEnum.stdout).toContain('variableMismatch');
+
+    // 4. Unknown payload selection field
+    const badPayload = sendRaw(
+      'mutation BadPayload($input_0: ReopenIssueInput!) { m0: reopenIssue(input: $input_0) { nonexistentField { id } } }',
+      { input_0: { issueId: issue.id } },
+    );
+    expect(badPayload.ok).toBe(false);
+    expect(badPayload.stdout).toContain('undefinedField');
+
+    // State must be completely untouched after all four rejected documents.
+    expect(JSON.stringify(fake.listIssues())).toBe(beforeState);
+  });
+
+  test('blocked-by add bumps updatedAt on both issues and autoAddToProject adds created issues', () => {
+    const fake = createFakeGitHub({ autoAddToProject: true });
+    const builtCreate = buildMutationDocument([
+      { key: 'c1', kind: 'create', input: { repositoryId: fake.getRepoId(), title: 'Auto 1' } },
+      { key: 'c2', kind: 'create', input: { repositoryId: fake.getRepoId(), title: 'Auto 2' } },
+    ]);
+    expect(builtCreate.ok).toBe(true);
+    if (!builtCreate.ok) return;
+    const createRes = sendMutationDocument(builtCreate.document, fake.ghRunner);
+    expect(createRes.outcomes['c1']?.status).toBe('done');
+    expect(createRes.outcomes['c2']?.status).toBe('done');
+    if (createRes.outcomes['c1']?.status !== 'done' || createRes.outcomes['c1'].evidence.kind !== 'create') return;
+    if (createRes.outcomes['c2']?.status !== 'done' || createRes.outcomes['c2'].evidence.kind !== 'create') return;
+
+    const i1 = fake.getIssue(createRes.outcomes['c1'].evidence.issueNumber)!;
+    const i2 = fake.getIssue(createRes.outcomes['c2'].evidence.issueNumber)!;
+    expect(i1.inProject).toBe(true);
+    expect(i1.projectItemId).toBeTruthy();
+    expect(i2.inProject).toBe(true);
+
+    const before1 = i1.updatedAt;
+    const before2 = i2.updatedAt;
+
+    const builtBlock = buildMutationDocument([
+      { key: 'b1', kind: 'blocked-by-add', input: { issueId: i2.id, blockingIssueId: i1.id } },
+    ]);
+    expect(builtBlock.ok).toBe(true);
+    if (!builtBlock.ok) return;
+    const blockRes = sendMutationDocument(builtBlock.document, fake.ghRunner);
+    expect(blockRes.outcomes['b1']?.status).toBe('done');
+
+    const after1 = fake.getIssue(i1.number)!.updatedAt;
+    const after2 = fake.getIssue(i2.number)!.updatedAt;
+    expect(after1 > before1).toBe(true);
+    expect(after2 > before2).toBe(true);
+  });
+
+  test('mutation sent through -f query= still throws', () => {
+    const fake = createFakeGitHub();
+    expect(() =>
+      fake.ghRunner([
+        'api',
+        'graphql',
+        '-f',
+        'query=mutation M { createIssue(input: { repositoryId: "R_1", title: "x" }) { issue { id } } }',
+      ]),
+    ).toThrow(/refused non-read-only/);
+  });
+
+  test('fake gh executable persists state across two subprocess invocations', () => {
+    const stateDir = freshDir('fake-gh-persist');
+    const stateFile = join(stateDir, 'state.json');
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      PATH: `${FAKE_GH_DIR}:${process.env.PATH ?? ''}`,
+      FAKE_GH_STATE_FILE: stateFile,
+    };
+
+    const doc1 = buildMutationDocument([
+      { key: 'c1', kind: 'create', input: { repositoryId: 'R_kgDOFakeRepo01', title: 'Persisted Issue' } },
+    ]);
+    expect(doc1.ok).toBe(true);
+    if (!doc1.ok) return;
+    const r1 = sendMutationDocument(doc1.document, defaultGhRunner, { env });
+    expect(r1.outcomes['c1']?.status).toBe('done');
+    if (r1.outcomes['c1']?.status !== 'done' || r1.outcomes['c1'].evidence.kind !== 'create') return;
+    const createdId = r1.outcomes['c1'].evidence.issueId;
+    const createdNumber = r1.outcomes['c1'].evidence.issueNumber;
+
+    // Second invocation updates the issue created in the first invocation.
+    const doc2 = buildMutationDocument([
+      { key: 'u1', kind: 'update', input: { id: createdId, title: 'Persisted Issue Renamed' } },
+    ]);
+    expect(doc2.ok).toBe(true);
+    if (!doc2.ok) return;
+    const r2 = sendMutationDocument(doc2.document, defaultGhRunner, { env });
+    expect(r2.outcomes['u1']?.status).toBe('done');
+
+    const persisted = JSON.parse(readFileSync(stateFile, 'utf8')) as {
+      issues: Array<{ number: number; title: string }>;
+    };
+    expect(persisted.issues.find((i) => i.number === createdNumber)?.title).toBe('Persisted Issue Renamed');
+  });
+
+  test('fake gh paused on a named mutation writes ready marker after applying and SIGTERM leaves state applied', async () => {
+    const stateDir = freshDir('fake-gh-pause');
+    const stateFile = join(stateDir, 'state.json');
+    const readyMarker = join(stateDir, 'ready.marker');
+
+    const doc = buildMutationDocument([
+      { key: 'c1', kind: 'create', input: { repositoryId: 'R_kgDOFakeRepo01', title: 'Paused Create' } },
+    ]);
+    expect(doc.ok).toBe(true);
+    if (!doc.ok) return;
+
+    const child = spawn(join(FAKE_GH_DIR, 'gh'), [...MUTATION_GH_ARGV], {
+      env: {
+        ...process.env,
+        FAKE_GH_STATE_FILE: stateFile,
+        FAKE_GH_PAUSE_ON_MUTATION: 'createIssue',
+        FAKE_GH_READY_MARKER: readyMarker,
+      },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    child.stdin.end(JSON.stringify({ query: doc.document.query, variables: doc.document.variables }));
+
+    try {
+      const deadline = Date.now() + 15_000;
+      while (!existsSync(readyMarker) && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      expect(existsSync(readyMarker)).toBe(true);
+      expect(readFileSync(readyMarker, 'utf8')).toContain('paused:createIssue:');
+
+      const exitPromise = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolveExit) => {
+        child.once('exit', (code, signal) => resolveExit({ code, signal }));
+      });
+      child.kill('SIGTERM');
+      const exitInfo = await exitPromise;
+      expect(exitInfo.signal === 'SIGTERM' || exitInfo.code !== 0).toBe(true);
+
+      const persisted = JSON.parse(readFileSync(stateFile, 'utf8')) as {
+        issues: Array<{ title: string }>;
+      };
+      expect(persisted.issues.some((i) => i.title === 'Paused Create')).toBe(true);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill('SIGKILL');
+      }
+    }
+  });
+});
+
+describe('Track 118A-1f (T2): mutation runner gateway, builder, transport, classification, and redaction', () => {
+  test('read path runs with no input and default 30 s timeout', () => {
+    const seenOpts: Array<{ input?: string; timeoutMs?: number } | undefined> = [];
+    const recordingRunner: GhRunner = (args, options) => {
+      seenOpts.push(options ? { input: options.input, timeoutMs: options.timeoutMs } : undefined);
+      return makeFixtureGhRunner()(args, options);
+    };
+    const res = runGraphQLRead(recordingRunner, 'query RoadmapGhPing { __typename }', {});
+    expect(res.ok).toBe(false); // fixture runner doesn't serve Ping, we only check options passed
+    expect(seenOpts.length).toBe(1);
+    expect(seenOpts[0]?.input).toBeUndefined();
+    expect(seenOpts[0]?.timeoutMs).toBeUndefined();
+  });
+
+  test('allowlist and schema fixture both read MUTATION_TABLE and every entry matches mutation-input-schema.json', () => {
+    expect(MUTATION_SCHEMA_FIXTURE.schema).toBe('roadmap-gh-mutation-input-schema/v1');
+    expect(MUTATION_SCHEMA_FIXTURE.ghVersion).toMatch(/^\d+\.\d+\.\d+/);
+    expect(MUTATION_SCHEMA_FIXTURE.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(['read-only introspection', 'published reference']).toContain(MUTATION_SCHEMA_FIXTURE.source);
+
+    const tableEntries = Object.values(MUTATION_TABLE);
+    expect(tableEntries.length).toBe(9);
+    expect(ALLOWED_MUTATION_NAMES.size).toBe(9);
+
+    for (const entry of tableEntries) {
+      expect(ALLOWED_MUTATION_NAMES.has(entry.mutationName)).toBe(true);
+      const schemaMut = MUTATION_SCHEMA_FIXTURE.mutations[entry.mutationName];
+      expect(schemaMut, `missing mutation ${entry.mutationName} in schema fixture`).toBeDefined();
+      expect(schemaMut!.inputType).toBe(entry.inputType);
+      expect(schemaMut!.payloadType).toBe(entry.payloadType);
+
+      const schemaInput = MUTATION_SCHEMA_FIXTURE.inputTypes[entry.inputType];
+      expect(schemaInput, `missing inputType ${entry.inputType}`).toBeDefined();
+      const allowedInputFields = new Set(schemaInput!.fields);
+      for (const fieldName of Object.keys(entry.inputFields)) {
+        expect(allowedInputFields.has(fieldName), `input field ${entry.inputType}.${fieldName}`).toBe(true);
+      }
+
+      const schemaPayload = MUTATION_SCHEMA_FIXTURE.payloadTypes[entry.payloadType];
+      expect(schemaPayload, `missing payloadType ${entry.payloadType}`).toBeDefined();
+      for (const [selName, subfields] of Object.entries(entry.payloadFields)) {
+        const allowedSubs = schemaPayload!.fields[selName];
+        expect(allowedSubs, `payload field ${entry.payloadType}.${selName}`).toBeDefined();
+        for (const sub of subfields) {
+          expect(allowedSubs!.includes(sub), `payload subfield ${entry.payloadType}.${selName}.${sub}`).toBe(true);
+        }
+      }
+    }
+  });
+
+  test('document naming a mutation field outside MUTATION_TABLE is refused before gh runs', () => {
+    let runnerCalls = 0;
+    const spyRunner: GhRunner = () => {
+      runnerCalls++;
+      return { ok: true, exitCode: 0, stdout: '{}', stderr: '' };
+    };
+    const forged: BuiltMutationDocument = {
+      operationName: 'Forged',
+      query: 'mutation Forged($input_0: DeleteIssueInput!) { m0: deleteIssue(input: $input_0) { clientMutationId } }',
+      variables: { input_0: { issueId: 'I_1' } },
+      aliasToKey: { m0: 'k0' },
+      entries: [{ alias: 'm0', key: 'k0', kind: 'close', mutationName: 'deleteIssue', variableName: 'input_0' }],
+    };
+    expect(assertAllowlistedMutationDocument(forged.query).ok).toBe(false);
+    const res = sendMutationDocument(forged, spyRunner);
+    expect(res.refused).toBe(true);
+    expect(res.outcomes['k0']?.status).toBe('not_sent');
+    expect(runnerCalls).toBe(0);
+  });
+
+  test('title containing GraphQL syntax reaches gh only as a variable value', () => {
+    const fake = createFakeGitHub();
+    const adversarialTitle = 'Track 1A: "bad" } m9: deleteIssue(input: {issueId: "I_1"}) { clientMutationId }';
+    const built = buildMutationDocument([
+      { key: 'c1', kind: 'create', input: { repositoryId: fake.getRepoId(), title: adversarialTitle } },
+    ]);
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    expect(built.document.query).not.toContain('deleteIssue');
+    expect(built.document.query).not.toContain('Track 1A');
+    const res = sendMutationDocument(built.document, fake.ghRunner);
+    expect(res.outcomes['c1']?.status).toBe('done');
+    expect(fake.mutationRequests.length).toBe(1);
+    expect(fake.mutationRequests[0]!.query).not.toContain('deleteIssue');
+    expect((fake.mutationRequests[0]!.variables.input_0 as { title: string }).title).toBe(adversarialTitle);
+  });
+
+  test('static import check: no module under src/ imports mutate.ts yet', () => {
+    const srcRoot = join(ROOT, 'src');
+    const tsFiles: string[] = [];
+    for (const entry of readdirSync(srcRoot, { withFileTypes: true, recursive: true })) {
+      if (!entry.isDirectory() && entry.name.endsWith('.ts')) {
+        tsFiles.push(join(entry.parentPath, entry.name));
+      }
+    }
+    const transpiler = new Bun.Transpiler({ loader: 'ts' });
+    const typeOnlyRe =
+      /^[ \t]*(?:import|export)\s+type\s+(?:\{[^}]*\}|\*\s+as\s+\w+|\w+)\s*from\s*['"]([^'"]+)['"]/gm;
+    const dynamicRe = /\b(?:import|require)\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+
+    for (const filePath of tsFiles) {
+      if (filePath === join(ROOT, 'src', 'roadmap-gh', 'mutate.ts')) continue;
+      const source = readFileSync(filePath, 'utf8').replace(/^#![^\n]*\n/, '');
+      const specifiers = transpiler.scanImports(source).map(({ path }) => path);
+      for (const [, spec] of source.matchAll(typeOnlyRe)) specifiers.push(spec!);
+      for (const [, spec] of source.matchAll(dynamicRe)) specifiers.push(spec!);
+      for (const spec of specifiers) {
+        const referencesMutate = /(?:^|\/)mutate(?:\.ts)?$/.test(spec);
+        expect(referencesMutate, `${relative(ROOT, filePath)} must not import mutate.ts (${spec})`).toBe(false);
+      }
+    }
+  });
+
+  test('pull, plan, doctor, and backend against the fake record zero mutation documents', () => {
+    const fake = createFakeGitHub();
+    fake.createIssue({
+      number: 101,
+      title: 'Track 1A: Existing',
+      body: '<!-- wi-a1b2c3 -->',
+      inProject: true,
+      groupOptionName: 'Group 1: Core foundation',
+      seq: 1,
+    });
+    const repo = freshDir('1f-readonly-cmds');
+    mkdirSync(join(repo, 'docs'), { recursive: true });
+    mkdirSync(join(repo, '.gstack'), { recursive: true });
+    writeFileSync(
+      join(repo, 'docs', 'ROADMAP.md'),
+      [
+        '<!-- roadmap:plan_backend=mirror -->',
+        '# Roadmap',
+        '',
+        '## Current Plan',
+        '',
+        '### Group 1: Core foundation',
+        '',
+        '- **Track 1A:** Existing `wi-a1b2c3`',
+        '',
+      ].join('\n'),
+    );
+    writeFileSync(
+      join(repo, '.gstack', 'roadmap-gh-map.json'),
+      serializeIdMap({
+        schema: ID_MAP_SCHEMA,
+        repo: 'example-org/example-repo',
+        projectNumber: 1,
+        trustedLogins: ['example-maintainer'],
+        items: { 'wi-a1b2c3': { issueNumber: 101, kind: 'track' } },
+      }),
+    );
+
+    const deps = { ghRunner: fake.ghRunner, gitRunner: fake.gitRunner };
+    expect(runCli(['backend', repo], deps).exitCode).toBe(0);
+    expect(runCli(['doctor', repo], deps).exitCode).toBe(0);
+    expect(runCli(['pull', repo], deps).exitCode).toBe(0);
+    expect(runCli(['plan', repo], deps).exitCode).toBe(0);
+    expect(fake.mutationRequests).toEqual([]);
+  });
+
+  test('document builder enforces stable aliases, max 20 mutations, max 5 creates, and variable type validation', () => {
+    // Stable aliases
+    const stable = buildMutationDocument([
+      { key: 'k-alpha', kind: 'reopen', input: { issueId: 'I_1' } },
+      { key: 'k-beta', kind: 'close', input: { issueId: 'I_2' } },
+    ]);
+    expect(stable.ok).toBe(true);
+    if (!stable.ok) return;
+    expect(stable.document.aliasToKey).toEqual({ m0: 'k-alpha', m1: 'k-beta' });
+    expect(stable.document.entries.map((e) => e.alias)).toEqual(['m0', 'm1']);
+
+    // 20 mutations allowed, 21 refused
+    const twenty: MutationRequest[] = Array.from({ length: 20 }, (_, idx) => ({
+      key: `op-${idx}`,
+      kind: 'reopen' as const,
+      input: { issueId: `I_${idx}` },
+    }));
+    expect(buildMutationDocument(twenty).ok).toBe(true);
+
+    const twentyOne: MutationRequest[] = [
+      ...twenty,
+      { key: 'op-20', kind: 'reopen', input: { issueId: 'I_20' } },
+    ];
+    const tooMany = buildMutationDocument(twentyOne);
+    expect(tooMany.ok).toBe(false);
+    if (!tooMany.ok) expect(tooMany.code).toBe('too_many_mutations');
+
+    // 5 creates allowed, 6 creates refused
+    const fiveCreates: MutationRequest[] = Array.from({ length: 5 }, (_, idx) => ({
+      key: `c-${idx}`,
+      kind: 'create' as const,
+      input: { repositoryId: 'R_1', title: `Title ${idx}` },
+    }));
+    expect(buildMutationDocument(fiveCreates).ok).toBe(true);
+
+    const sixCreates: MutationRequest[] = [
+      ...fiveCreates,
+      { key: 'c-5', kind: 'create', input: { repositoryId: 'R_1', title: 'Title 5' } },
+    ];
+    const tooManyCreates = buildMutationDocument(sixCreates);
+    expect(tooManyCreates.ok).toBe(false);
+    if (!tooManyCreates.ok) expect(tooManyCreates.code).toBe('too_many_creates');
+
+    // Wrong variable type refused
+    const wrongType = buildMutationDocument([
+      { key: 'bad-type', kind: 'create', input: { repositoryId: 'R_1', title: 12345 as unknown as string } },
+    ]);
+    expect(wrongType.ok).toBe(false);
+    if (!wrongType.ok) expect(wrongType.code).toBe('invalid_variable_type');
+
+    // Unknown kind refused
+    const unknownKind = buildMutationDocument([
+      { key: 'bad-kind', kind: 'delete' as unknown as 'close', input: { issueId: 'I_1' } },
+    ]);
+    expect(unknownKind.ok).toBe(false);
+    if (!unknownKind.ok) expect(unknownKind.code).toBe('unknown_mutation_kind');
+  });
+
+  test('transport sends exact argv without -f/-F, body on stdin, timeoutMs=MUTATION_TIMEOUT_MS, and preserves @/etc/hostname via defaultGhRunner', () => {
+    expect(MUTATION_TIMEOUT_MS).toBe(120_000);
+    expect([...MUTATION_GH_ARGV]).toEqual([
+      'api',
+      'graphql',
+      '--hostname',
+      'github.com',
+      '--include',
+      '--input',
+      '-',
+    ]);
+
+    const recordedCalls: Array<{ args: string[]; input?: string; timeoutMs?: number }> = [];
+    const fake = createFakeGitHub();
+    const recordingRunner: GhRunner = (args, options) => {
+      recordedCalls.push({ args: [...args], input: options?.input, timeoutMs: options?.timeoutMs });
+      return fake.ghRunner(args, options);
+    };
+
+    const built = buildMutationDocument([
+      { key: 'c1', kind: 'create', input: { repositoryId: fake.getRepoId(), title: 'Normal Title' } },
+    ]);
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    sendMutationDocument(built.document, recordingRunner);
+
+    expect(recordedCalls.length).toBe(1);
+    expect(recordedCalls[0]!.args).toEqual([...MUTATION_GH_ARGV]);
+    expect(recordedCalls[0]!.args).not.toContain('-f');
+    expect(recordedCalls[0]!.args).not.toContain('-F');
+    expect(recordedCalls[0]!.timeoutMs).toBe(MUTATION_TIMEOUT_MS);
+    expect(JSON.parse(recordedCalls[0]!.input!)).toEqual({
+      query: built.document.query,
+      variables: built.document.variables,
+    });
+
+    // End-to-end through real defaultGhRunner + fake gh on PATH with @/etc/hostname
+    const stateDir = freshDir('fake-gh-atfile');
+    const stateFile = join(stateDir, 'state.json');
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      PATH: `${FAKE_GH_DIR}:${process.env.PATH ?? ''}`,
+      FAKE_GH_STATE_FILE: stateFile,
+    };
+    const atTitle = '@/etc/hostname should not be read as a file';
+    const atBuilt = buildMutationDocument([
+      { key: 'at1', kind: 'create', input: { repositoryId: 'R_kgDOFakeRepo01', title: atTitle } },
+    ]);
+    expect(atBuilt.ok).toBe(true);
+    if (!atBuilt.ok) return;
+    const atRes = sendMutationDocument(atBuilt.document, defaultGhRunner, { env });
+    expect(atRes.outcomes['at1']?.status).toBe('done');
+    const persisted = JSON.parse(readFileSync(stateFile, 'utf8')) as {
+      issues: Array<{ title: string }>;
+    };
+    expect(persisted.issues.some((i) => i.title === atTitle)).toBe(true);
+  });
+
+  test('classification covers alias error, nested error, missing evidence, 502 timeouts, non-object data, unscoped error, and pre-execution rejections', () => {
+    const fake = createFakeGitHub();
+    const built = buildMutationDocument([
+      { key: 'op0', kind: 'reopen', input: { issueId: 'I_missing_999' } },
+    ]);
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+
+    // 1. Alias error with no data -> failed
+    fake.scriptNextMutationResponse({
+      mode: 'raw',
+      ok: false,
+      exitCode: 1,
+      httpStatus: 200,
+      httpStatusText: 'OK',
+      body: FIXTURE_ALIAS_ERROR,
+    });
+    const aliasErrRes = sendMutationDocument(built.document, fake.ghRunner);
+    expect(aliasErrRes.outcomes['op0']?.status).toBe('failed');
+
+    // 2. Alias with both data and nested payload error -> uncertain
+    fake.scriptNextMutationResponse({
+      mode: 'raw',
+      ok: false,
+      exitCode: 1,
+      httpStatus: 200,
+      httpStatusText: 'OK',
+      body: FIXTURE_NESTED_PAYLOAD_ERROR,
+    });
+    const nestedErrRes = sendMutationDocument(built.document, fake.ghRunner);
+    expect(nestedErrRes.outcomes['op0']?.status).toBe('uncertain');
+
+    // 3. Alias with data lacking success evidence -> uncertain
+    fake.scriptNextMutationResponse({
+      mode: 'alias-override',
+      overrides: { m0: { kind: 'missing-evidence', data: { issue: {} } } },
+    });
+    const missingEvRes = sendMutationDocument(built.document, fake.ghRunner);
+    expect(missingEvRes.outcomes['op0']?.status).toBe('uncertain');
+
+    // 4. Both observed HTTP 502 timeout bodies -> uncertain (never not_sent)
+    for (const timeoutBody of [FIXTURE_TIMEOUT_502_GRAPHQL, FIXTURE_TIMEOUT_502_REST]) {
+      fake.scriptNextMutationResponse({
+        mode: 'raw',
+        ok: false,
+        exitCode: 1,
+        httpStatus: 502,
+        httpStatusText: 'Bad Gateway',
+        body: timeoutBody,
+        stderr: 'gh: Something went wrong while executing your query. (HTTP 502)\n',
+      });
+      const res502 = sendMutationDocument(built.document, fake.ghRunner);
+      expect(res502.outcomes['op0']?.status).toBe('uncertain');
+      expect(res502.evidence.httpStatus).toBe(502);
+    }
+
+    // 5. data null, data absent (unknown error), data string, non-GraphQL JSON, non-JSON, unscoped error -> uncertain
+    const uncertainBodies = [
+      JSON.stringify({ data: null, errors: [{ message: 'Transient failure' }] }),
+      JSON.stringify({ errors: [{ message: 'Unrecognized server error' }] }),
+      JSON.stringify({ data: 'unexpected-string' }),
+      JSON.stringify({ message: 'Non-GraphQL JSON object' }),
+      '<html>502 Bad Gateway</html>',
+      JSON.stringify({ data: { m0: { issue: { id: 'I_1' } } }, errors: [{ message: 'Unscoped error' }] }),
+    ];
+    for (const body of uncertainBodies) {
+      fake.scriptNextMutationResponse({
+        mode: 'raw',
+        ok: false,
+        exitCode: 1,
+        httpStatus: 200,
+        httpStatusText: 'OK',
+        body,
+      });
+      const r = sendMutationDocument(built.document, fake.ghRunner);
+      expect(r.outcomes['op0']?.status).toBe('uncertain');
+    }
+
+    // 6. Top-level RATE_LIMITED with no data -> not_sent + rateLimited
+    fake.scriptNextMutationResponse({
+      mode: 'raw',
+      ok: false,
+      exitCode: 1,
+      httpStatus: 200,
+      httpStatusText: 'OK',
+      body: FIXTURE_RATE_LIMITED,
+    });
+    const rlRes = sendMutationDocument(built.document, fake.ghRunner);
+    expect(rlRes.outcomes['op0']?.status).toBe('not_sent');
+    expect(rlRes.evidence.rateLimited).toBe(true);
+    expect(rlRes.evidence.rateLimitKind).toBe('primary');
+
+    // 7. Allowlisted pre-execution validation error without path -> not_sent
+    fake.scriptNextMutationResponse({
+      mode: 'raw',
+      ok: false,
+      exitCode: 1,
+      httpStatus: 200,
+      httpStatusText: 'OK',
+      body: FIXTURE_VALIDATION_ERROR,
+    });
+    const valRes = sendMutationDocument(built.document, fake.ghRunner);
+    expect(valRes.outcomes['op0']?.status).toBe('not_sent');
+    expect(valRes.evidence.rateLimited).toBe(false);
+
+    // 8. REST-shaped secondary-limit 403 -> not_sent + rateLimited
+    fake.scriptNextMutationResponse({
+      mode: 'raw',
+      ok: false,
+      exitCode: 1,
+      rawStdout: FIXTURE_SECONDARY_403_RETRY,
+      stderr: 'gh: You have exceeded a secondary rate limit (HTTP 403)\n',
+    });
+    const secRes = sendMutationDocument(built.document, fake.ghRunner);
+    expect(secRes.outcomes['op0']?.status).toBe('not_sent');
+    expect(secRes.evidence.rateLimited).toBe(true);
+    expect(secRes.evidence.rateLimitKind).toBe('secondary');
+    expect(secRes.evidence.requiredWaitSeconds).toBe(120);
+  });
+
+  test('spawn timeout is classified uncertain from errorCode/signal even when stderr has text, including through defaultGhRunner', () => {
+    const built = buildMutationDocument([
+      { key: 'c1', kind: 'create', input: { repositoryId: 'R_kgDOFakeRepo01', title: 'Timeout Test' } },
+    ]);
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+
+    // In-process synthetic ETIMEDOUT with stderr text
+    const fake = createFakeGitHub();
+    fake.scriptNextMutationResponse({
+      mode: 'raw',
+      ok: false,
+      exitCode: null,
+      signal: 'SIGTERM',
+      errorCode: 'ETIMEDOUT',
+      body: FIXTURE_RATE_LIMITED,
+      stderr: 'gh: timed out waiting for response',
+    });
+    const synthetic = sendMutationDocument(built.document, fake.ghRunner);
+    expect(synthetic.outcomes['c1']?.status).toBe('uncertain');
+    expect(synthetic.evidence.errorCode).toBe('ETIMEDOUT');
+    expect(synthetic.evidence.signal).toBe('SIGTERM');
+
+    // Real defaultGhRunner against paused fake gh with short timeoutMs
+    const stateDir = freshDir('fake-gh-timeout');
+    const stateFile = join(stateDir, 'state.json');
+    const readyMarker = join(stateDir, 'ready.marker');
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      PATH: `${FAKE_GH_DIR}:${process.env.PATH ?? ''}`,
+      FAKE_GH_STATE_FILE: stateFile,
+      FAKE_GH_PAUSE_ON_MUTATION: 'createIssue',
+      FAKE_GH_READY_MARKER: readyMarker,
+    };
+    const realTimeout = sendMutationDocument(built.document, defaultGhRunner, {
+      env,
+      timeoutMs: 1_500,
+    });
+    expect(realTimeout.outcomes['c1']?.status).toBe('uncertain');
+    expect(realTimeout.evidence.errorCode === 'ETIMEDOUT' || realTimeout.evidence.signal !== null).toBe(true);
+  });
+
+  test('rate-limit evidence parses --include headers, retry-after, secondary 60s floor, and never retries or sleeps', () => {
+    // Proxy preamble + final response parsing
+    const parsed = parseIncludedHttpResponse(
+      [
+        'HTTP/1.1 200 Connection established',
+        '',
+        'HTTP/2.0 403 Forbidden',
+        'retry-after: 120',
+        'x-ratelimit-limit: 5000',
+        'x-ratelimit-remaining: 4800',
+        'x-ratelimit-used: 200',
+        'x-ratelimit-reset: 1800000120',
+        'x-ratelimit-resource: graphql',
+        'x-github-request-id: FAKE:PROXY:1',
+        '',
+        '{"message":"You have exceeded a secondary rate limit."}',
+      ].join('\r\n'),
+    );
+    expect(parsed.httpStatus).toBe(403);
+    expect(parsed.retryAfterSeconds).toBe(120);
+    expect(parsed.rateLimit).toEqual({
+      limit: 5000,
+      remaining: 4800,
+      used: 200,
+      reset: 1800000120,
+      resource: 'graphql',
+    });
+    expect(parsed.requestId).toBe('FAKE:PROXY:1');
+
+    const built = buildMutationDocument([
+      { key: 'op0', kind: 'reopen', input: { issueId: 'I_1' } },
+    ]);
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+
+    // 403 with retry-after: 120 -> 120s wait, exactly one runner call
+    let callCount = 0;
+    const runnerWithRetryAfter: GhRunner = () => {
+      callCount++;
+      return {
+        ok: false,
+        exitCode: 1,
+        stdout: FIXTURE_SECONDARY_403_RETRY,
+        stderr: 'gh: HTTP 403\n',
+      };
+    };
+    const r120 = sendMutationDocument(built.document, runnerWithRetryAfter);
+    expect(callCount).toBe(1);
+    expect(r120.evidence.rateLimited).toBe(true);
+    expect(r120.evidence.requiredWaitSeconds).toBe(120);
+    expect(r120.evidence.rateLimit.limit).toBe(5000);
+    expect(r120.evidence.rateLimit.remaining).toBe(4800);
+
+    // Secondary limit without retry-after -> at least 60s wait, exactly one runner call
+    callCount = 0;
+    const runnerNoRetryAfter: GhRunner = () => {
+      callCount++;
+      return {
+        ok: false,
+        exitCode: 1,
+        stdout: FIXTURE_SECONDARY_403_NO_RETRY,
+        stderr: 'gh: HTTP 403\n',
+      };
+    };
+    const r60 = sendMutationDocument(built.document, runnerNoRetryAfter);
+    expect(callCount).toBe(1);
+    expect(r60.evidence.rateLimited).toBe(true);
+    expect(r60.evidence.requiredWaitSeconds).toBeGreaterThanOrEqual(SECONDARY_RATE_LIMIT_MIN_WAIT_SECONDS);
+    expect(r60.evidence.requiredWaitSeconds).toBe(60);
+  });
+
+  test('redaction strips private canaries (quote, backslash, newline; JSON-escaped, truncated, multi-line) from all returned strings', () => {
+    const canaryCore = 'SECRET_CANARY_Z9Q';
+    const canaryLine = `Private "quoted" \\backslash\\ ${canaryCore}`;
+    const fullCanary = `${canaryLine}\nsecond line with ${canaryCore}_TAIL`;
+
+    const built = buildMutationDocument([
+      { key: 'c1', kind: 'create', input: { repositoryId: 'R_kgDOFakeRepo01', title: canaryLine, body: fullCanary } },
+    ]);
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+
+    const fake = createFakeGitHub();
+    const jsonEscapedCanary = JSON.stringify(fullCanary);
+    const truncatedCanary = canaryLine.slice(0, 28);
+
+    // Echo canary in GraphQL error message (JSON-escaped, truncated, multi-line) AND in stderr
+    fake.scriptNextMutationResponse({
+      mode: 'raw',
+      ok: false,
+      exitCode: 1,
+      httpStatus: 422,
+      httpStatusText: 'Unprocessable Entity',
+      headers: { 'x-github-request-id': 'FAKE:REDACT:1' },
+      body: JSON.stringify({
+        data: { m0: null },
+        errors: [
+          {
+            type: 'UNPROCESSABLE',
+            path: ['m0'],
+            extensions: { code: 'INVALID_TITLE' },
+            message: `Validation failed for ${jsonEscapedCanary} and ${truncatedCanary} and ${fullCanary}`,
+          },
+        ],
+      }),
+      stderr: `gh: Validation failed: ${canaryLine} (HTTP 422)\nline2: ${fullCanary}\n`,
+    });
+
+    const res = sendMutationDocument(built.document, fake.ghRunner);
+    expect(res.outcomes['c1']?.status).toBe('failed');
+    if (res.outcomes['c1']?.status !== 'failed') return;
+
+    // Structured fields are preserved
+    expect(res.outcomes['c1'].error.type).toBe('UNPROCESSABLE');
+    expect(res.outcomes['c1'].error.extensionCode).toBe('INVALID_TITLE');
+    expect(res.outcomes['c1'].error.path).toEqual(['m0']);
+    expect(res.outcomes['c1'].error.alias).toBe('m0');
+    expect(res.outcomes['c1'].error.requestId).toBe('FAKE:REDACT:1');
+    expect(res.outcomes['c1'].diagnostic).toContain('UNPROCESSABLE');
+    expect(res.outcomes['c1'].diagnostic).toContain('INVALID_TITLE');
+    expect(res.outcomes['c1'].diagnostic).toContain('FAKE:REDACT:1');
+
+    // No returned string anywhere in result contains any form of the canary
+    const allStrings = collectAllStrings(res);
+    expect(allStrings.length).toBeGreaterThan(0);
+    for (const s of allStrings) {
+      expect(s).not.toContain(canaryCore);
+      expect(s).not.toContain('Private');
+      expect(s).not.toContain('quoted');
+      expect(s).not.toContain('backslash');
+    }
+
+    // Non-JSON stderr with canary: only HTTP status line is kept
+    fake.scriptNextMutationResponse({
+      mode: 'raw',
+      ok: false,
+      exitCode: 1,
+      rawStdout: `broken ${fullCanary}`,
+      stderr: `gh: failure echoing ${canaryLine} (HTTP 502)\n`,
+    });
+    const resStderr = sendMutationDocument(built.document, fake.ghRunner);
+    expect(resStderr.outcomes['c1']?.status).toBe('uncertain');
+    expect(resStderr.evidence.httpStatusLine).toBe('HTTP 502');
+    for (const s of collectAllStrings(resStderr)) {
+      expect(s).not.toContain(canaryCore);
+      expect(s).not.toContain('Private');
+    }
   });
 });
