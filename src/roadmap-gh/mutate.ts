@@ -828,7 +828,7 @@ const SECONDARY_RATE_LIMIT_MESSAGE =
   /^(?:You have exceeded a secondary rate limit(?:\.?|\. Please wait a few minutes before you try again\.?)|You have triggered an abuse detection mechanism\.?)$/i;
 const SECONDARY_RATE_LIMIT_PREFIX =
   /^(?:You have exceeded a secondary rate limit|You have triggered an abuse detection mechanism)\b/i;
-const PRIMARY_RATE_LIMIT_MESSAGE = /^API rate limit (?:already )?exceeded(?: for (?:user|installation) ID \d+)?\.?$/i;
+const PRIMARY_RATE_LIMIT_PREFIX = /^API rate limit (?:already )?exceeded\b/i;
 const GITHUB_TIMEOUT_MESSAGE = /^Something went wrong while executing your query\b/i;
 
 const SAFE_GRAPHQL_MESSAGE_PATTERNS: readonly RegExp[] = [
@@ -1056,7 +1056,7 @@ function isSecondaryRateLimit(message: unknown): boolean {
 }
 
 function isPrimaryRateLimit(message: unknown): boolean {
-  return typeof message === 'string' && PRIMARY_RATE_LIMIT_MESSAGE.test(message.trim());
+  return typeof message === 'string' && PRIMARY_RATE_LIMIT_PREFIX.test(message.trim());
 }
 
 function isAmbiguousAliasError(error: RawGraphQLError): boolean {

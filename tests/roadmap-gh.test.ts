@@ -6580,6 +6580,11 @@ describe('Track 118A-1f (T2): mutation runner gateway, builder, transport, class
       '{"message":"API rate limit exceeded for installation ID 12345."}');
     expect(restPrimary.evidence.rateLimitKind).toBe('primary');
     expect(restPrimary.outcomes['reopen']?.status).toBe('uncertain');
+    const primaryWithGuidance = send('HTTP/2 403 Forbidden\r\n\r\n' +
+      '{"message":"API rate limit exceeded. Contact support for details."}');
+    expect(primaryWithGuidance.evidence.rateLimitKind).toBe('primary');
+    expect(primaryWithGuidance.outcomes['reopen']?.status).toBe('uncertain');
+    expect(JSON.stringify(primaryWithGuidance)).not.toContain('Contact support');
   });
 
   test('read path runs with no input and default 30 s timeout', () => {
