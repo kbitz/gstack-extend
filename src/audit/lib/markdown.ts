@@ -66,6 +66,7 @@ export function* planningLines(
         case 'blockquote':
           yield* walk((token as Tokens.Blockquote).tokens, line);
           break;
+        case 'def': // A multiline link reference title can contain heading- or task-shaped text.
         case 'code':
         case 'html':
         case 'space':

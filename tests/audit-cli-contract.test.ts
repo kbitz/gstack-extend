@@ -651,6 +651,35 @@ describe('--scan-state git_inferred_freshness state-region scoping', () => {
     expect(scanFreshness(repo)).toBe(0);
   });
 
+  test('ignores heading and task shapes in a multiline link reference title', () => {
+    const repo = makeEmptyRepo(baseTmp);
+    const commit = makeCommitter(repo);
+    commit(
+      {
+        'docs/ROADMAP.md': [
+          '# Roadmap',
+          '',
+          '## Current Plan',
+          '',
+          '[guide]: https://example.org/docs "A multiline title',
+          '## Shipped',
+          '- **Reference title is prose** _[src/decoy.ts]_',
+          'ending on its own line"',
+          '',
+          '### Group 1: Active work',
+          '',
+          '#### Track 1A: Real task',
+          '- **Verify active roadmap task** _[src/active.ts]_',
+          '',
+        ].join('\n'),
+      },
+      'seed roadmap with a multiline link reference title',
+    );
+    commit({ 'src/active.ts': 'export const a = 1;\n', 'src/decoy.ts': 'export const d = 1;\n' }, 'feat: first touch');
+    commit({ 'src/active.ts': 'export const a = 2;\n', 'src/decoy.ts': 'export const d = 2;\n' }, 'feat: second touch');
+    expect(scanFreshness(repo)).toBe(1);
+  });
+
   test('fires on real active lines in ## In Progress and ## Current Plan without clobbering curTrack across fences', () => {
     const repo = makeEmptyRepo(baseTmp);
     const commit = makeCommitter(repo);
@@ -693,8 +722,8 @@ describe('--scan-state git_inferred_freshness state-region scoping', () => {
     commit({ 'src/active-ip.ts': 'export const ip = 1;\n' }, 'feat: first ip change');
     commit({ 'src/active-ip.ts': 'export const ip = 2;\n' }, 'feat: second ip change');
     commit({ 'src/active-cp.ts': 'export const cp = 1;\n' }, 'feat: land Track 2B work');
-    commit({ 'src/fenced-decoy.ts': 'export const fd = 1;\n' }, 'feat: Track 9Z decoy 1');
-    commit({ 'src/fenced-decoy.ts': 'export const fd = 2;\n' }, 'feat: decoy 2');
+    // Keep the decoy below both thresholds so it cannot cancel a lost active signal.
+    commit({ 'src/fenced-decoy.ts': 'export const fd = 1;\n' }, 'feat: touch fenced decoy');
     commit({ 'src/shipped-decoy.ts': 'export const sd = 1;\n' }, 'feat: Track 3C decoy 1');
     commit({ 'src/shipped-decoy.ts': 'export const sd = 2;\n' }, 'feat: decoy 2');
     expect(scanFreshness(repo)).toBe(2);
