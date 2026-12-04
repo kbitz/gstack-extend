@@ -1093,8 +1093,14 @@ export function sendMutationDocument(
   }
 
   const errors: RawGraphQLError[] = Array.isArray(envelope.errors) ? envelope.errors : [];
+  const errorAlias = (error: RawGraphQLError): string | null => {
+    if (!validGraphQLErrorPath(error.path)) return null;
+    const root = error.path[0];
+    return typeof root === 'string' && Object.hasOwn(doc.aliasToKey, root) ? root : null;
+  };
   const redacted = (error: RawGraphQLError, alias: string | null) =>
     redactWriteError(error, alias, evidence.requestId, httpStatus);
+  const redactBatchErrors = () => errors.map((error) => redacted(error, errorAlias(error)));
   const secondary = isSecondaryRateLimit(envelope.message) || errors.some((error) => isSecondaryRateLimit(error.message));
   const primary = errors.some((error) => error.type === 'RATE_LIMITED' || isPrimaryRateLimit(error.message)) ||
     ((httpStatus === 403 || httpStatus === 429) && isPrimaryRateLimit(envelope.message));
@@ -1106,7 +1112,7 @@ export function sendMutationDocument(
   }
 
   if (!isPlainObject(envelope.data)) {
-    const safeErrors = errors.map((error) => redacted(error, null));
+    const safeErrors = redactBatchErrors();
     return uniform('uncertain', 'missing_or_invalid_data', safeErrors.length ? { errors: safeErrors } : undefined);
   }
 
@@ -1120,9 +1126,9 @@ export function sendMutationDocument(
   const errorsByAlias = new Map<string, RawGraphQLError[]>();
   const safeErrors: RedactedWriteError[] = [];
   for (const error of errors) {
-    const alias = validGraphQLErrorPath(error.path) ? error.path[0] : null;
-    if (typeof alias !== 'string' || !Object.hasOwn(doc.aliasToKey, alias)) {
-      return uniform('uncertain', 'unscoped_graphql_error', { errors: errors.map((e) => redacted(e, null)) });
+    const alias = errorAlias(error);
+    if (alias === null) {
+      return uniform('uncertain', 'unscoped_graphql_error', { errors: redactBatchErrors() });
     }
     const scoped = errorsByAlias.get(alias) ?? [];
     scoped.push(error);

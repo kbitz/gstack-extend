@@ -7622,11 +7622,12 @@ describe('Track 119A: harden roadmap-gh contracts, auth-env threading and state-
     test(`T2.1 writeIdMap refuses a mismatched ${field} without changing map bytes`, () => {
       const repo = freshDir('t119a-idmap-mismatch');
       mkdirSync(join(repo, '.gstack'));
-      const mapPath = join(repo, '.gstack', 'roadmap-gh-map.json');
+      const mapPath = join(realpathSync(repo), '.gstack', 'roadmap-gh-map.json');
+      const recordedRepo = 'Example-Org/Example-Repo';
+      const recordedProject = 1;
       const initialMap = {
         schema: ID_MAP_SCHEMA,
-        repo: 'Example-Org/Example-Repo',
-        projectNumber: 1,
+        ...(field === 'repo' ? { repo: recordedRepo } : { projectNumber: recordedProject }),
         trustedLogins: ['example-maintainer'],
         items: {},
       } satisfies SyncIdMap;
@@ -7637,8 +7638,8 @@ describe('Track 119A: harden roadmap-gh contracts, auth-env threading and state-
       if (!prepared.ok) return;
 
       const update = {
-        repo: field === 'repo' ? 'other-org/other-repo' : initialMap.repo,
-        projectNumber: field === 'projectNumber' ? 2 : initialMap.projectNumber,
+        repo: field === 'repo' ? 'other-org/other-repo' : recordedRepo,
+        projectNumber: field === 'projectNumber' ? 2 : recordedProject,
         trustedLogins: initialMap.trustedLogins,
         items: { 'wi-aaaaaa': { issueNumber: 10, kind: 'track' as const } },
       };
@@ -7646,10 +7647,10 @@ describe('Track 119A: harden roadmap-gh contracts, auth-env threading and state-
       expect(mismatch).toMatchObject({
         ok: false,
         code: 'invalid_update',
-        path: realpathSync(mapPath),
+        path: mapPath,
         detail: field === 'repo'
-          ? `Update repo "${update.repo}" conflicts with recorded ID map repo "${initialMap.repo}" in ${realpathSync(mapPath)}.`
-          : `Update projectNumber ${update.projectNumber} conflicts with recorded ID map projectNumber ${initialMap.projectNumber} in ${realpathSync(mapPath)}.`,
+          ? `Update repo "${update.repo}" conflicts with recorded ID map repo "${recordedRepo}" in ${mapPath}.`
+          : `Update projectNumber ${update.projectNumber} conflicts with recorded ID map projectNumber ${recordedProject} in ${mapPath}.`,
       });
       expect(readFileSync(mapPath, 'utf8')).toBe(initialBytes);
     });
@@ -7767,42 +7768,57 @@ describe('Track 119A: harden roadmap-gh contracts, auth-env threading and state-
     }
   });
 
-  const lexerCases: Array<{ name: string; doc: string; lexOk: boolean; expectedError?: string }> = [
-    { name: 'comment hiding mutation', doc: '# mutation { x }\nquery { viewer { login } }', lexOk: true },
-    { name: 'block string with escaped triple quotes', doc: 'query { f(a: """hello \\""" world""") }', lexOk: true },
-    { name: 'unterminated block string', doc: 'query { f(a: """unterminated) }', lexOk: false, expectedError: 'Unterminated GraphQL block string literal.' },
-    { name: 'escaped quote in string', doc: 'query { f(a: "hello \\"world\\"") }', lexOk: true },
-    { name: 'trailing backslash in string', doc: 'query { f(a: "abc\\', lexOk: false, expectedError: 'Unterminated GraphQL string literal.' },
-    { name: 'backslash plus LF in string', doc: 'query { f(a: "abc\\\n") }', lexOk: false, expectedError: 'Unterminated GraphQL string literal.' },
-    { name: 'backslash plus CR in string', doc: 'query { f(a: "abc\\\r") }', lexOk: false, expectedError: 'Unterminated GraphQL string literal.' },
-    { name: 'raw LF in string', doc: 'query { f(a: "abc\n") }', lexOk: false, expectedError: 'Unterminated GraphQL string literal.' },
-    { name: 'BOM prefix', doc: '\ufeffquery { viewer { login } }', lexOk: true },
-    { name: 'numbers with exponents', doc: 'query { f(a: -12.34e+5, b: 1E-2) }', lexOk: true },
+  const escapedBlockLiteral = '"""hello \\""" world"""';
+  const escapedQuoteLiteral = '"hello \\"world\\""';
+  const lexerCases: Array<{
+    name: string;
+    doc: string;
+    expectedError?: string;
+    literalTokens?: Array<{ kind: 'number' | 'string'; value: string }>;
+  }> = [
+    { name: 'comment hiding mutation', doc: '# mutation { x }\nquery { viewer { login } }' },
+    {
+      name: 'block string with escaped triple quotes',
+      doc: `query { f(a: ${escapedBlockLiteral}) }`,
+      literalTokens: [{ kind: 'string', value: escapedBlockLiteral }],
+    },
+    { name: 'unterminated block string', doc: 'query { f(a: """unterminated) }', expectedError: 'Unterminated GraphQL block string literal.' },
+    {
+      name: 'escaped quote in string',
+      doc: `query { f(a: ${escapedQuoteLiteral}) }`,
+      literalTokens: [{ kind: 'string', value: escapedQuoteLiteral }],
+    },
+    { name: 'trailing backslash in string', doc: 'query { f(a: "abc\\', expectedError: 'Unterminated GraphQL string literal.' },
+    { name: 'backslash plus LF in string', doc: 'query { f(a: "abc\\\n") }', expectedError: 'Unterminated GraphQL string literal.' },
+    { name: 'backslash plus CR in string', doc: 'query { f(a: "abc\\\r") }', expectedError: 'Unterminated GraphQL string literal.' },
+    { name: 'raw LF in string', doc: 'query { f(a: "abc\n") }', expectedError: 'Unterminated GraphQL string literal.' },
+    { name: 'BOM prefix', doc: '\ufeffquery { viewer { login } }' },
+    {
+      name: 'numbers with exponents',
+      doc: 'query { f(a: -12.34e+5, b: 1E-2) }',
+      literalTokens: [{ kind: 'number', value: '-12.34e+5' }, { kind: 'number', value: '1E-2' }],
+    },
   ];
 
-  for (const { name, doc, lexOk, expectedError } of lexerCases) {
+  for (const { name, doc, expectedError, literalTokens = [] } of lexerCases) {
     test(`T2.3 shared GraphQL lexer: ${name}`, async () => {
       const readRes = assertReadOnlyGraphQL(doc);
       const mutRes = assertAllowlistedMutationDocument(doc);
-      if (lexOk) {
-        expect(readRes).toEqual({ ok: true });
-        expect(mutRes).toEqual({ ok: false, detail: 'document must start with a single mutation operation' });
-      } else {
-        expect(readRes).toEqual({ ok: false, detail: expectedError });
-        expect(mutRes).toEqual(readRes);
-      }
       const { lexGraphQL } = await import('../src/roadmap-gh/gh.ts');
-      const lexRes = lexGraphQL?.(doc);
-      if (!lexOk) {
-        expect(lexRes).toEqual(readRes);
+      if (expectedError !== undefined) {
+        const refused = { ok: false as const, detail: expectedError };
+        expect(readRes).toEqual(refused);
+        expect(mutRes).toEqual(refused);
+        expect(lexGraphQL?.(doc)).toEqual(refused);
         return;
       }
-      expect(lexRes?.ok).toBe(true);
-      if (lexRes?.ok && name === 'numbers with exponents') {
-        expect(lexRes.tokens.filter((token) => token.kind === 'number')).toEqual([
-          { kind: 'number', value: '-12.34e+5' },
-          { kind: 'number', value: '1E-2' },
-        ]);
+
+      expect(readRes).toEqual({ ok: true });
+      expect(mutRes).toEqual({ ok: false, detail: 'document must start with a single mutation operation' });
+      const lexed = lexGraphQL?.(doc);
+      expect(lexed?.ok).toBe(true);
+      if (lexed?.ok) {
+        expect(lexed.tokens.filter((token) => token.kind === 'string' || token.kind === 'number')).toEqual(literalTokens);
       }
     });
   }
@@ -7898,28 +7914,34 @@ describe('Track 119A: harden roadmap-gh contracts, auth-env threading and state-
     expect(diagnostic).not.toContain('alias=');
   });
 
-  test('T2.4 an unscoped mutation error names its path without assigning an alias', () => {
-    const built = buildMutationDocument([
-      { key: 'c1', kind: 'update', input: { id: 'I_Fixture', title: 'New title' } },
-    ]);
-    expect(built.ok).toBe(true);
-    if (!built.ok) return;
-    const fake = createFakeGitHub();
-    fake.scriptNextMutationResponse({
-      mode: 'raw',
-      ok: false,
-      exitCode: 1,
-      httpStatus: 200,
-      httpStatusText: 'OK',
-      headers: {},
-      body: JSON.stringify({ data: { m0: null }, errors: [{ path: ['updateIssue', 'issue'] }] }),
-      stderr: '',
+  for (const [reason, data] of [
+    ['missing_or_invalid_data', null],
+    ['unscoped_graphql_error', { m0: null }],
+  ] as const) {
+    test(`T2.4 an uncertain batch retains recognized aliases for ${reason}`, () => {
+      const built = buildMutationDocument([
+        { key: 'c1', kind: 'update', input: { id: 'I_Fixture', title: 'New title' } },
+      ]);
+      expect(built.ok).toBe(true);
+      if (!built.ok) return;
+      const fake = createFakeGitHub();
+      fake.scriptNextMutationResponse({
+        mode: 'raw',
+        ok: false,
+        exitCode: 1,
+        httpStatus: 200,
+        httpStatusText: 'OK',
+        headers: {},
+        body: JSON.stringify({ data, errors: [{ path: ['m0', 'issue'] }, { path: ['updateIssue', 'issue'] }] }),
+        stderr: '',
+      });
+      const uncertain = sendMutationDocument(built.document, fake.ghRunner);
+      expect(uncertain.outcomes['c1']).toMatchObject({ status: 'uncertain', reason });
+      expect(uncertain.evidence.diagnostic).toContain('path=m0.issue alias=m0');
+      expect(uncertain.evidence.diagnostic).toContain('path=updateIssue.issue message=');
+      expect(uncertain.evidence.diagnostic).not.toContain('alias=updateIssue');
     });
-    const unscoped = sendMutationDocument(built.document, fake.ghRunner);
-    expect(unscoped.outcomes['c1']).toMatchObject({ status: 'uncertain', reason: 'unscoped_graphql_error' });
-    expect(unscoped.evidence.diagnostic).toContain('path=updateIssue.issue');
-    expect(unscoped.evidence.diagnostic).not.toContain('alias=');
-  });
+  }
 
   test('T3.1 cli.ts: positive-int32 flag parsing and pull staging failure diagnostics stay byte-identical', () => {
     const repo = freshDir('t119a-cli-repo');
