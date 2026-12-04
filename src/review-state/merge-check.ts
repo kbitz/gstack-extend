@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, lstatSync, openSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { isAbsolute, join, resolve } from 'node:path';
 import { truncate80 } from './state.ts';
 
 export const MERGE_CHECK_USAGE = 'bin/review-state merge-check --merge SHA --base-tip SHA --head SHA --evidence DIR (--product-spec PATH | --no-product-spec)';
@@ -18,7 +18,7 @@ export const mergeCheckDeclineContexts = [
 ] as const;
 
 export const mergeCheckFailureContexts = [
-  'evidence missing|inputs-missing|unreadable|exists',
+  'evidence missing|symlink|inputs-missing|unreadable|exists',
   '<capture> exit <n>',
   '<capture> spawn-failed <enoent|eacces|timeout|overflow|error|signal NAME>',
   'parents count=<n>',
@@ -39,7 +39,7 @@ export function mergeCheckHelp(): string {
     '',
     'Usage: ' + MERGE_CHECK_USAGE,
     '  --merge, --base-tip, --head: full lowercase 40- or 64-hex SHAs',
-    '  --evidence: absolute path to a fresh directory containing inputs.txt, forward.nul, reverse.nul',
+    '  --evidence: absolute path to a fresh directory (a real directory, not a symbolic link) containing inputs.txt, forward.nul, reverse.nul',
     '  --product-spec: repository-relative product spec path, or --no-product-spec when none is named',
     '  Hit lists contain NUL-terminated paths. A list with no hits is an empty file.',
     '  merge-check writes only capture files in --evidence, exclusively.',
@@ -47,7 +47,7 @@ export function mergeCheckHelp(): string {
     'Results: merge, head, baseTip, result',
     '  named-risk: fields, guard, overlap, forward, reverse',
     '  decline: context, detail',
-    '  command-failed: context, retry, side_effects, stderr_file when a Git capture failed',
+    '  command-failed: context, retry, side_effects, stderr_file when a Git capture failed, detail',
     'Decline contexts: ' + mergeCheckDeclineContexts.join('; '),
     'Failure contexts: merge-check <step> <cause> (' + mergeCheckFailureContexts.join('; ') + ')',
     'Example: ' + mergeCheckExample,
@@ -71,6 +71,27 @@ const shaPattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 export function repoPath(path: string): boolean {
   return path.split('/').every((segment) => segment !== '' && segment !== '.' && segment !== '..');
+}
+
+export function isAbsoluteNulFree(path: string): boolean {
+  return isAbsolute(path) && !path.includes('\0');
+}
+
+export function evidenceDirectoryState(path: string): 'symlink' | 'missing' | 'directory' {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (stat?.isSymbolicLink()) return 'symlink';
+  if (!stat?.isDirectory()) return 'missing';
+  return 'directory';
+}
+
+export function readRegularInput(path: string): Buffer {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    if (!fstatSync(fd).isFile()) throw new Error('expected a regular file');
+    return readFileSync(fd);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 function parseArgs(argv: string[]): Inputs {
@@ -105,7 +126,7 @@ function parseArgs(argv: string[]): Inputs {
   const merge = fullSha('--merge');
   const head = fullSha('--head');
   const baseTip = fullSha('--base-tip');
-  const evidence = requireValue('--evidence', isAbsolute, 'an absolute path');
+  const evidence = resolve(requireValue('--evidence', isAbsoluteNulFree, 'an absolute path'));
   if (flags.has('--product-spec') === flags.has('--no-product-spec')) {
     throw new MergeCheckUsageError('pass exactly one of --product-spec PATH or --no-product-spec');
   }
@@ -281,11 +302,6 @@ class CheckFailure extends Error {
   }
 }
 
-function readRegularFile(path: string): Buffer {
-  if (!statSync(path).isFile()) throw new Error('expected a regular file');
-  return readFileSync(path);
-}
-
 function lines(bytes: Buffer): string[] {
   if (bytes.length === 0) return [];
   return bytes.toString('latin1').replace(/\n$/, '').split('\n');
@@ -338,9 +354,11 @@ export function runMergeCheck(argv: string[], options: { cwd: string; env: NodeJ
   function hitList(leg: 'forward' | 'reverse', side: string[]): string[] {
     let bytes: Buffer;
     try {
-      bytes = readRegularFile(join(evidence, leg + '.nul'));
+      bytes = readRegularInput(join(evidence, leg + '.nul'));
     } catch (err) {
-      throw new CheckFailure(leg, errno(err) === 'ENOENT' ? 'missing' : 'unreadable');
+      const code = errno(err);
+      if (code === 'ENOENT') throw new CheckFailure(leg, 'missing');
+      throw new CheckFailure(leg, 'unreadable', undefined, code ?? 'not-regular-file');
     }
     const hits = nulPaths(bytes);
     if (!hits) throw new CheckFailure(leg, 'malformed');
@@ -367,8 +385,10 @@ export function runMergeCheck(argv: string[], options: { cwd: string; env: NodeJ
 
   function preflight() {
     try {
-      if (!statSync(evidence, { throwIfNoEntry: false })?.isDirectory()) throw new CheckFailure('evidence', 'missing');
-      readRegularFile(join(evidence, 'inputs.txt'));
+      const state = evidenceDirectoryState(evidence);
+      if (state === 'symlink') throw new CheckFailure('evidence', 'symlink');
+      if (state === 'missing') throw new CheckFailure('evidence', 'missing');
+      readRegularInput(join(evidence, 'inputs.txt'));
       for (const name of captureNames) {
         for (const suffix of captureSuffixes) {
           if (lstatSync(join(evidence, name + '.' + suffix), { throwIfNoEntry: false })) throw new CheckFailure('evidence', 'exists');
@@ -376,7 +396,9 @@ export function runMergeCheck(argv: string[], options: { cwd: string; env: NodeJ
       }
     } catch (err) {
       if (err instanceof CheckFailure) throw err;
-      throw new CheckFailure('evidence', errno(err) === 'ENOENT' ? 'inputs-missing' : 'unreadable');
+      const code = errno(err);
+      if (code === 'ENOENT') throw new CheckFailure('evidence', 'inputs-missing');
+      throw new CheckFailure('evidence', 'unreadable', undefined, code ?? 'not-regular-file');
     }
   }
 

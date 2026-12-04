@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.147.5] - 2026-12-04
+
+### Fixed
+
+- Stored run states with impossible cross-field lifecycle combinations now report `corrupt` and continue on the documented degraded path.
+- The `full-review-record` command adds structured `ERROR` and `FIX` stderr lines for commit mismatches, Git failures, I/O refusals, and internal errors, and JSON-quotes late-source names outside `[A-Za-z0-9._/-]`.
+
+### Upgrade notes
+
+- The `merge-check` command now refuses a symlinked final `--evidence` directory component; stage a fresh real directory instead.
+- The `full-review-record` Git tree checks now ignore inherited `GIT_*` environment variables, global Git config (including `safe.directory`), and Git replace objects.
+
 ## [0.147.4] - 2026-12-04
 
 ### Fixed
