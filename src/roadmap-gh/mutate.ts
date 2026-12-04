@@ -844,30 +844,6 @@ function safeRequestId(value: unknown): string | null {
   return /^[A-Z0-9]{1,24}(?::[A-Z0-9]{1,24}){1,6}$/.test(id) && id.length <= 80 && safe === id ? id : null;
 }
 
-const PRE_EXECUTION_EXTENSION_CODES = new Set([
-  'parseError',
-  'undefinedField',
-  'variableMismatch',
-  'argumentLiteralsIncompatible',
-  'missingRequiredArguments',
-  'unknownArgument',
-  'undefinedVariable',
-  'variableNotUsed',
-  'invalidInputObjectField',
-  'GRAPHQL_PARSE_FAILED',
-  'GRAPHQL_VALIDATION_FAILED',
-]);
-
-const PRE_EXECUTION_MESSAGE_PATTERNS: readonly RegExp[] = [
-  /^Parse error on /,
-  /^Field '[A-Za-z_][A-Za-z0-9_]*' doesn't exist on type '[A-Za-z_][A-Za-z0-9_]*'$/,
-  /^InputObject '[A-Za-z_][A-Za-z0-9_]*' doesn't accept argument '[A-Za-z_][A-Za-z0-9_]*'$/,
-  /^Argument '[A-Za-z_][A-Za-z0-9_]*' on InputObject '[A-Za-z_][A-Za-z0-9_]*' is required\.$/,
-  /^Variable \$[A-Za-z_][A-Za-z0-9_]* of type [A-Za-z0-9_!\[\]]+ was provided invalid value/,
-  /^Variable \$[A-Za-z_][A-Za-z0-9_]* is declared by [A-Za-z_][A-Za-z0-9_]* but not used$/,
-  /^Variable \$[A-Za-z_][A-Za-z0-9_]* is not defined$/,
-];
-
 type RawGraphQLError = {
   type?: unknown;
   message?: unknown;
@@ -998,23 +974,6 @@ function formatWriteBatchDiagnostic(params: {
   return params.reason ? `${base} (${params.reason})` : base;
 }
 
-function isErrorWithoutPath(err: RawGraphQLError): boolean {
-  return err.path === undefined || err.path === null || (Array.isArray(err.path) && err.path.length === 0);
-}
-
-function isPreExecutionValidationError(err: RawGraphQLError): boolean {
-  if (!isErrorWithoutPath(err)) return false;
-  const extCode = extractExtensionCode(err);
-  if (extCode && PRE_EXECUTION_EXTENSION_CODES.has(extCode)) return true;
-  if (typeof err.message === 'string') {
-    const trimmed = err.message.trim();
-    for (const pat of PRE_EXECUTION_MESSAGE_PATTERNS) {
-      if (pat.test(trimmed)) return true;
-    }
-  }
-  return false;
-}
-
 export type MutationAliasOutcome =
   | { status: 'done'; alias: string; key: string; evidence: MutationSuccessEvidence }
   | { status: 'failed'; alias: string; key: string; error: RedactedWriteError; diagnostic: string }
@@ -1110,8 +1069,9 @@ function isAmbiguousAliasError(error: RawGraphQLError): boolean {
 /**
  * Send one built mutation document through an injected GhRunner and classify
  * its response. Rate-limit evidence is independent of whether a write may
- * already have happened. Only a positively identified pre-execution rejection
- * can make the result safe to resend.
+ * already have happened. A refusal before invoking gh or a verified local
+ * launch failure is not_sent. A remote rejection without an alias result
+ * stays uncertain, including validation and rate-limit responses.
  */
 export function sendMutationDocument(
   candidate: BuiltMutationDocument,
@@ -1175,6 +1135,11 @@ export function sendMutationDocument(
     rateLimited: throttlingSignal, requiredWaitSeconds: throttlingSignal ? positiveRetryAfter : null,
   });
 
+  // These spawn errors, without any child response or exit, prove gh never ran.
+  if (!result.ok && exitCode === null && signal === null && result.stdout === '' &&
+      httpStatus === null && (errorCode === 'ENOENT' || errorCode === 'EACCES')) {
+    return uniform('not_sent', 'gh_not_started');
+  }
   if (errorCode !== null || signal !== null || exitCode === null) {
     const reason = errorCode === 'ETIMEDOUT' || signal !== null ? 'spawn_timeout_or_signal' : 'spawn_error';
     return uniform('uncertain', reason);
@@ -1215,23 +1180,7 @@ export function sendMutationDocument(
 
   if (!isPlainObject(envelope.data)) {
     const safeErrors = errors.map((error) => redacted(error, null));
-    const withErrors = { errors: safeErrors };
-    if (!Object.hasOwn(envelope, 'data')) {
-      const isRateLimitStatus = response.httpStatus === 403 || response.httpStatus === 429;
-      const secondaryRejection = isRateLimitStatus && (
-        (errors.length === 0 && isSecondaryRateLimit(envelope.message)) ||
-        (errors.length > 0 && errors.every((e) => isErrorWithoutPath(e) && isSecondaryRateLimit(e.message)))
-      );
-      const typedRateLimitRejection = errors.length > 0 &&
-        errors.every((e) => isErrorWithoutPath(e) && e.type === 'RATE_LIMITED');
-      if (secondaryRejection || typedRateLimitRejection) {
-        return uniform('not_sent', 'rate_limited', safeErrors.length ? withErrors : { reason: 'secondary_rate_limit' });
-      }
-      if (errors.length > 0 && errors.every(isPreExecutionValidationError)) {
-        return uniform('not_sent', 'pre_execution_validation_error', withErrors);
-      }
-    }
-    return uniform('uncertain', 'missing_or_invalid_data', safeErrors.length ? withErrors : undefined);
+    return uniform('uncertain', 'missing_or_invalid_data', safeErrors.length ? { errors: safeErrors } : undefined);
   }
 
   const data = envelope.data;

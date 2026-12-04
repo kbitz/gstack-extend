@@ -60,6 +60,7 @@ import {
   tokenEnvVarName,
   verifyFiledPointers,
   type GhRunner,
+  type GhRunResult,
   type GitRunner,
 } from '../src/roadmap-gh/gh.ts';
 import {
@@ -6563,7 +6564,7 @@ describe('Track 118A-1f (T2): mutation runner gateway, builder, transport, class
     const secondary = send('HTTP/2 403 Forbidden\r\nretry-after: 0\r\n\r\n' + JSON.stringify({
       message: 'You have exceeded a secondary rate limit. Please wait a few minutes before you try again. Contact support for details.',
     }));
-    expect(secondary.outcomes['reopen']?.status).toBe('not_sent');
+    expect(secondary.outcomes['reopen']?.status).toBe('uncertain');
     expect(secondary.evidence.retryAfterSeconds).toBe(0);
     expect(secondary.evidence.requiredWaitSeconds).toBe(SECONDARY_RATE_LIMIT_MIN_WAIT_SECONDS);
     expect(JSON.stringify(secondary)).not.toContain('Contact support');
@@ -6940,7 +6941,7 @@ describe('Track 118A-1f (T2): mutation runner gateway, builder, transport, class
       expect(r.outcomes['op0']?.status).toBe('uncertain');
     }
 
-    // 6. Top-level RATE_LIMITED with no data -> not_sent + rateLimited
+    // 6. Top-level RATE_LIMITED with no data -> uncertain + rateLimited
     fake.scriptNextMutationResponse({
       mode: 'raw',
       ok: false,
@@ -6950,11 +6951,11 @@ describe('Track 118A-1f (T2): mutation runner gateway, builder, transport, class
       body: FIXTURE_RATE_LIMITED,
     });
     const rlRes = sendMutationDocument(built.document, fake.ghRunner);
-    expect(rlRes.outcomes['op0']?.status).toBe('not_sent');
+    expect(rlRes.outcomes['op0']?.status).toBe('uncertain');
     expect(rlRes.evidence.rateLimited).toBe(true);
     expect(rlRes.evidence.rateLimitKind).toBe('primary');
 
-    // 7. Allowlisted pre-execution validation error without path -> not_sent
+    // 7. Validation error without path -> uncertain
     fake.scriptNextMutationResponse({
       mode: 'raw',
       ok: false,
@@ -6964,10 +6965,10 @@ describe('Track 118A-1f (T2): mutation runner gateway, builder, transport, class
       body: FIXTURE_VALIDATION_ERROR,
     });
     const valRes = sendMutationDocument(built.document, fake.ghRunner);
-    expect(valRes.outcomes['op0']?.status).toBe('not_sent');
+    expect(valRes.outcomes['op0']?.status).toBe('uncertain');
     expect(valRes.evidence.rateLimited).toBe(false);
 
-    // 8. REST-shaped secondary-limit 403 -> not_sent + rateLimited
+    // 8. REST-shaped secondary-limit 403 -> uncertain + rateLimited
     fake.scriptNextMutationResponse({
       mode: 'raw',
       ok: false,
@@ -6976,10 +6977,29 @@ describe('Track 118A-1f (T2): mutation runner gateway, builder, transport, class
       stderr: 'gh: You have exceeded a secondary rate limit (HTTP 403)\n',
     });
     const secRes = sendMutationDocument(built.document, fake.ghRunner);
-    expect(secRes.outcomes['op0']?.status).toBe('not_sent');
+    expect(secRes.outcomes['op0']?.status).toBe('uncertain');
     expect(secRes.evidence.rateLimited).toBe(true);
     expect(secRes.evidence.rateLimitKind).toBe('secondary');
     expect(secRes.evidence.requiredWaitSeconds).toBe(120);
+  });
+
+  test('only a proven local launch failure is not_sent after invoking the runner', () => {
+    const built = buildMutationDocument([
+      { key: 'create', kind: 'create', input: { repositoryId: 'R_Fake', title: 'Offline create' } },
+    ]);
+    if (!built.ok) throw new Error(built.detail);
+    const localFailure = { ok: false, exitCode: null, stdout: '', stderr: 'could not launch gh' };
+    for (const errorCode of ['ENOENT', 'EACCES']) {
+      const send = (overrides: Partial<GhRunResult> = {}) =>
+        sendMutationDocument(built.document, () => ({ ...localFailure, errorCode, ...overrides }));
+      expect(send().outcomes['create']?.status).toBe('not_sent');
+      expect(send({ stdout: 'HTTP/2 403 Forbidden\r\n\r\n{}' }).outcomes['create']?.status).toBe('uncertain');
+      expect(send({ stderr: 'gh: HTTP 403' }).outcomes['create']?.status).toBe('uncertain');
+      expect(send({ signal: 'SIGTERM' }).outcomes['create']?.status).toBe('uncertain');
+      expect(send({ exitCode: 127 }).outcomes['create']?.status).toBe('uncertain');
+    }
+    expect(sendMutationDocument(built.document, () => { throw new Error('runner failed'); })
+      .outcomes['create']?.status).toBe('uncertain');
   });
 
   test('spawn timeout is classified uncertain from errorCode/signal even when stderr has text, including through defaultGhRunner', () => {

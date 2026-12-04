@@ -134,6 +134,16 @@ When `--staging-dir` is omitted, `pull` writes to:
 - `1` — failing `doctor` check, or Bun prerequisite / runtime dependency refusal from `bin/roadmap-gh`.
 - `2` — usage, configuration, authentication, or GitHub API refusal (`ERROR <code>:` and `FIX:` on stderr).
 
+### Internal mutation runner contract
+
+Track 118A-1f adds the runner and an offline test harness ahead of the write
+executor in Track 118A-1b. The runner reports `not_sent` only for a local refusal
+or a verified failure to launch `gh`. Remote validation errors, rate-limit
+responses, and incomplete HTTP framing cannot establish that a mutation was
+never sent. Unknown outcomes remain `uncertain`. The runner retains rate-limit
+and cooldown evidence so the executor can wait, and Track 118A-1b reconciles
+uncertain creates by reading GitHub before considering another write.
+
 ## Unresolved probes (required before write-path qualification)
 
 No live-GitHub qualification has run yet. The following five GitHub API and Project v2 behaviors remain unresolved probes and must be verified against live GitHub before write-path (`apply` / `migrate`) work lands:
