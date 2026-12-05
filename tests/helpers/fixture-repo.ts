@@ -69,6 +69,9 @@ export function setupRepo(fixtureDir: string, baseTmp: string): string {
   runGit(repo, ['init', '--quiet', '--initial-branch=main']);
   runGit(repo, ['config', 'user.email', 't@t.com']);
   runGit(repo, ['config', 'user.name', 'T']);
+  // Detached Git maintenance/gc can outlive fixture commits and race no-write snapshots or cleanup.
+  runGit(repo, ['config', 'maintenance.auto', 'false']);
+  runGit(repo, ['config', 'gc.auto', '0']);
   runGit(repo, ['add', '-A']);
   runGit(repo, ['commit', '-m', 'init', '--quiet', '--allow-empty']);
   return repo;
@@ -100,6 +103,9 @@ export function makeEmptyRepo(baseTmp: string): string {
   runGit(repo, ['init', '--quiet', '--initial-branch=main']);
   runGit(repo, ['config', 'user.email', 't@t.com']);
   runGit(repo, ['config', 'user.name', 'T']);
+  // Detached Git maintenance/gc can outlive fixture commits and race no-write snapshots or cleanup.
+  runGit(repo, ['config', 'maintenance.auto', 'false']);
+  runGit(repo, ['config', 'gc.auto', '0']);
   runGit(repo, ['commit', '--allow-empty', '-m', 'init', '--quiet']);
   return repo;
 }

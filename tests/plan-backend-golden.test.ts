@@ -1,8 +1,9 @@
 import { afterAll, describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { isIP } from 'node:net';
 import { join, relative } from 'node:path';
-import { loadFixtures, makeBaseTmp, setupRepo } from './helpers/fixture-repo.ts';
+import { GIT_ENV, loadFixtures, makeBaseTmp, makeEmptyRepo, setupRepo } from './helpers/fixture-repo.ts';
+import { assertScrubbed, findPersonalIdentifiers } from './helpers/personal-identifiers.ts';
 import { runBinRaw, type RunBinRawResult } from './helpers/run-bin.ts';
 
 const ROOT = join(import.meta.dir, '..');
@@ -28,64 +29,6 @@ const EXPECTED_REFUSALS: Record<string, Record<string, number>> = {
     'id-migrate': 1,
   },
 };
-
-const IDENTIFIER_PATTERNS = {
-  email: /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/,
-  'home path': /\/(?:Users|home)\/[^\s/`]+|\b[A-Z]:\\Users\\[^\s\\`]+/i,
-  'private hostname': /\b(?:[a-z\d-]+(?:\.[a-z\d-]+)*\.(?:local|internal|corp|lan|home|home\.arpa|ts\.net)(?![\w-]|\.[a-z\d])|localhost\b)/i,
-  'SSH address': /\b(?:git@[^\s:]+:|ssh:\/\/)/i,
-  login: /(?<![\w@])@[a-z\d][a-z\d_-]*/i,
-  UUID: /\b[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\b/i,
-  'store or external item ID': /\b(?:store(?:[-_\s]+message)?|work[-_\s]+item)\s*(?:ID\s*)?[:=#]?\s*`?[\da-f]{8}\b/i,
-  'token prefix': /\b(?:gh[pousr]_\w+|github_pat_\w+|eyJ[\w-]+|sk-[\w-]+)/,
-};
-
-const FORGE_HOSTS = new Set(['github.com', 'gitlab.com', 'bitbucket.org', 'codeberg.org']);
-const EXAMPLE_HOST_RE = /^(?:(?:[a-z\d-]+\.)*example\.(?:com|org|net)|(?:[a-z\d-]+\.)*(?:example|invalid|test))$/i;
-const BARE_HOSTNAME_RE =
-  /(?<![\w@/-])\b([a-z\d](?:[a-z\d-]*[a-z\d])?(?:\.[a-z\d](?:[a-z\d-]*[a-z\d])?)*\.(?:com|net|org|io|dev|app|cloud|arpa|edu|gov|mil|info|biz|xyz|tech|site|online|uk|ca|de|fr|au|jp|eu|localdomain|private))(?![\w-]|\.[a-z\d])/gi;
-const URL_HOST_RE = /(?:[a-z][a-z\d+.-]*:)?\/\/(?:[^/\s?#@]+@)?(\[[0-9a-z:.%_-]+\]|[a-z\d_](?:[a-z\d._-]*[a-z\d_])?)(?![\w-]|\.[a-z\d_])/gi;
-
-function isAllowedHostname(host: string): boolean {
-  const lower = host.toLowerCase();
-  return FORGE_HOSTS.has(lower) || EXAMPLE_HOST_RE.test(lower);
-}
-
-// Names and project-specific prose still require manual review when adding fixtures.
-function findPersonalIdentifiers(text: string): string[] {
-  const findings = Object.entries(IDENTIFIER_PATTERNS)
-    .filter(([, pattern]) => pattern.test(text))
-    .map(([kind]) => kind);
-
-  const bareHosts = Array.from(text.matchAll(BARE_HOSTNAME_RE), ([, host]) => host!);
-  const urlHosts = Array.from(text.matchAll(URL_HOST_RE), ([, host]) => host!);
-  if ([...bareHosts, ...urlHosts].some((host) => !isAllowedHostname(host))) {
-    findings.push('hostname');
-  }
-
-  const forgeOwners = text.matchAll(/\b(?:github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)\.?(?:(?::\d+)?\/+|:)([\w-]+(?:\.[\w-]+)*)(?:\/[\w.-]+)?/gi);
-  const exampleOwners = new Set(['example', 'example-org', 'example-owner']);
-  if (Array.from(forgeOwners).some(([, owner]) => !exampleOwners.has(owner.toLowerCase()))) {
-    findings.push('forge repository');
-  }
-
-  const addresses = text.match(/(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?!\d|\.\d)/g) ?? [];
-  if (addresses.some((address) => {
-    if (isIP(address) !== 4) return false;
-    const [first, second] = address.split('.').map(Number);
-    return first === 10 || first === 127 || (first === 172 && second >= 16 && second <= 31)
-      || (first === 192 && second === 168);
-  })) {
-    findings.push('private IPv4 address');
-  }
-
-  return findings;
-}
-
-function assertScrubbed(text: string, label: string): void {
-  const findings = findPersonalIdentifiers(text);
-  if (findings.length > 0) throw new Error(`[${label}] forbidden identifier classes: ${findings.join(', ')}`);
-}
 
 function filePaths(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true, recursive: true })
@@ -174,6 +117,26 @@ describe('files-mode planning goldens', () => {
     for (const path of filePaths(FIXTURES)) {
       assertScrubbed(path, 'fixture path');
       assertScrubbed(readFileSync(join(FIXTURES, path), 'utf8'), path);
+    }
+  });
+
+  test('fixture repositories disable Git auto-maintenance and leave no maintenance lock', () => {
+    const consumerFixture = fixtures.find((fix) => fix.name === 'consumer-snapshot');
+    expect(consumerFixture).toBeDefined();
+    for (const repo of [setupRepo(consumerFixture!.dir, baseTmp), makeEmptyRepo(baseTmp)]) {
+      const maint = spawnSync('git', ['-C', repo, 'config', '--local', '--get', 'maintenance.auto'], {
+        encoding: 'utf8',
+        env: GIT_ENV,
+      });
+      const gc = spawnSync('git', ['-C', repo, 'config', '--local', '--get', 'gc.auto'], {
+        encoding: 'utf8',
+        env: GIT_ENV,
+      });
+      expect(maint.status).toBe(0);
+      expect(maint.stdout.trim()).toBe('false');
+      expect(gc.status).toBe(0);
+      expect(gc.stdout.trim()).toBe('0');
+      expect(existsSync(join(repo, '.git', 'objects', 'maintenance.lock'))).toBe(false);
     }
   });
 
@@ -356,6 +319,15 @@ describe('planning fixture identifier guard', () => {
     ['forge repository', 'https://github.com/fixture-owner'],
     ['forge repository', 'https://github.com/fixture-owner/'],
     ['forge repository', 'https://gitlab.com/fixture-owner/sample'],
+    ['forge repository', 'https://github.com/orgs/fixture-org/projects/1'],
+    ['forge repository', 'https://github.com/orgs/fixture-org'],
+    ['forge repository', 'https://github.com/orgs//fixture-org/projects/1'],
+    ['forge repository', 'https://github.com:443/orgs/fixture-org/projects/1'],
+    ['forge repository', 'https://github.com/orgs'],
+    ['forge repository', 'https://github.com/orgs/'],
+    ['forge repository', 'https://gitlab.com/orgs/example-org'],
+    ['forge repository', 'github.com:orgs/example-org'],
+    ['hostname', 'https://my-org.github.com/example-org/example-app'],
     ['login', '@fixture-user'],
     ['UUID', '12345678-1234-1234-1234-123456789abc'],
     ['store or external item ID', 'store message a1b2c3d4'],
@@ -377,6 +349,16 @@ describe('planning fixture identifier guard', () => {
       'Work item ID: wi-deadbeef',
       'See example.com, example.org, https://github.com/example-org, and https://github.com/example-org/example-app.',
       'Files: scripts/full-suite.sh and ROADMAP.md.',
+    ].join('\n'))).toEqual([]);
+  });
+
+  test('allows example github.com org URLs and exact public GitHub docs/CLI hosts', () => {
+    expect(findPersonalIdentifiers([
+      'https://github.com/orgs/example-org/projects/1',
+      'https://github.com/orgs/example/projects/1',
+      'https://github.com/orgs/example-owner/projects/1',
+      'https://cli.github.com/',
+      'https://docs.github.com/rest',
     ].join('\n'))).toEqual([]);
   });
 });

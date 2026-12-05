@@ -1224,7 +1224,8 @@ export function writeIdMap(
   let tempIdentity: { dev: number; ino: number } | null = null;
   try {
     const opened = fstatSync(fd);
-    tempIdentity = { dev: opened.dev, ino: opened.ino };
+    const { dev, ino } = opened;
+    tempIdentity = { dev, ino };
     if ((opened.mode & 0o400) === 0) {
       throw new Error(`Temporary ID map "${tempPath}" lacks owner read permission. Check the umask.`);
     }
@@ -1287,8 +1288,9 @@ export function writeIdMap(
       try {
         // A moved explicit alias does not prevent cleanup in the original physical directory.
         if (isRealMapDirectory(session.parentRealPath)) {
-          const current = lstatSync(tempPath);
-          if (current.dev === tempIdentity.dev && current.ino === tempIdentity.ino) {
+          const { dev: currentDev, ino: currentIno } = lstatSync(tempPath);
+          const { dev: expectedDev, ino: expectedIno } = tempIdentity;
+          if (currentDev === expectedDev && currentIno === expectedIno) {
             removeMapTempFile(tempPath);
           }
         }
