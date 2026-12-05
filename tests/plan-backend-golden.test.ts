@@ -373,8 +373,12 @@ describe('planning fixture identifier guard', () => {
     ['hostname', 'ü.docs.github.com'],
     ['hostname', 'https://docs.github.com%EF%BB%BF/rest'],
     ['hostname', 'https://\uFF44\uFF4F\uFF43\uFF53.github.com/rest'],
+    ['hostname', 'https://example.com/archive/https://devbox:8080/'],
+    ['hostname', 'https://example.com/archive/https://docs.github.com%2Einternal/'],
     ['private IPv6 address', 'fd7a:115c:a1e0:ab12:4843:cd96:192.0.2.1'],
     ['private IPv6 address', 'addr:fd7a:115c:a1e0::1'],
+    ['private IPv6 address', 'fd7a:115c:a1e0::/48'],
+    ['private IPv6 address', '[fd7a:115c:a1e0::1]:41641'],
   ])('flags %s in %s', (kind, text) => {
     expect(findPersonalIdentifiers(text)).toContain(kind);
   });
@@ -416,7 +420,12 @@ describe('planning fixture identifier guard', () => {
     'https://docs.github.com\u00A0/rest',
     'See https://cli.github.com, then **https://docs.github.com**.',
     '//---',
+    '//====',
+    '//***',
+    '“https://cli.github.com”',
+    'See https://cli.github.com…',
     'https://github.com//example-org/example-app',
+    'https://github.com/orgs//example-org/projects/1',
   ])('allows public examples and text boundaries in %s', (input) => {
     expect(findPersonalIdentifiers(input)).toEqual([]);
   });

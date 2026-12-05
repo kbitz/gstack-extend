@@ -19,7 +19,7 @@ const EXAMPLE_HOST_RE =
 const BARE_HOSTNAME_RE =
   /(?<![\p{L}\p{N}\p{M}_.@-])([\p{L}\p{N}\p{M}_.-]+\.(?:com|net|org|io|dev|app|cloud|arpa|edu|gov|mil|info|biz|xyz|tech|site|online|uk|ca|de|fr|au|jp|eu|localdomain|private))(?![\p{L}\p{N}\p{M}_-]|\.[\p{L}\p{N}\p{M}_-])/giu;
 const URL_REFERENCE_RE =
-  /((?:[a-z][a-z\d+.-]*:)?\/\/(?:[^/\s?#@\\]+@)?(\[[0-9a-z:.%_-]+\]|[^/\\?#:\s"'`<>()[\]{}|^$@]+))(?:(?:(?::\d*)?(\/+)|:)([^\s"'`<>()[\]{}|^\\?#]*))?/gi;
+  /((?:[a-z][a-z\d+.-]*:)?\/\/(?:[^/\s?#@\\]+@)?(\[[0-9a-z:.%_-]+\]|[^/\\?#:\s"'`<>()[\]{}|^$@]+))(?:(?:(?::\d*)?(\/+)|:)(?=([^\s"'`<>()[\]{}|^\\?#]*)))?/gi;
 const BARE_HOST_PATH_RE =
   /(?<![\p{L}\p{N}\p{M}_.-])([\p{L}\p{N}\p{M}_.-]+\.[\p{L}\p{N}\p{M}_-]+)\.?(?=(?:(?::\d*)?(\/+)|:)([^\s"'`<>()[\]{}|^\\?#]*))/giu;
 const IPV6_CANDIDATE_RE =
@@ -95,15 +95,23 @@ function findHostIdentifiers(text: string): string[] {
   let disallowedOwner = false;
   const bareParts: string[] = [];
   let end = 0;
-  for (const match of text.matchAll(URL_REFERENCE_RE)) {
+  let urlPathEnd = 0;
+  const references = new RegExp(URL_REFERENCE_RE);
+  for (let match = references.exec(text); match; match = references.exec(text)) {
     const [, authority = '', rawHost = '', slashes, path] = match;
-    const index = match.index!;
+    const { index } = match;
+    const schemeLess = authority.startsWith('//');
+    // Inside a URL path, repeated slashes are separators. Explicit nested URLs still get checked.
+    if (schemeLess && index < urlPathEnd) {
+      references.lastIndex = index + 2;
+      continue;
+    }
+    urlPathEnd = Math.max(urlPathEnd, index + match[0].length + (path?.length ?? 0));
     bareParts.push(text.slice(end, index), ' ');
     end = index + authority.length;
 
-    // A scheme-less run of dashes can be a source comment divider.
-    if (path === undefined && authority.startsWith('//') && /^-+$/.test(rawHost)) continue;
-    const hostText = path === undefined ? rawHost.replace(/[,;!*]+\.?$/, '') : rawHost;
+    if (path === undefined && schemeLess && /^(?:-+|=+|\*+)$/.test(rawHost)) continue;
+    const hostText = path === undefined ? rawHost.replace(/[,;!*\u2019\u201D\u2026]+\.?$/, '') : rawHost;
     const host = normalizeUrlHost(hostText);
     disallowedHost ||= !/^[a-z\d_.-]+$/.test(host) || !isAllowedHostname(host);
     if (path !== undefined) {
