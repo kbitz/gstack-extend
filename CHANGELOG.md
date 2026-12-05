@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.148.1] - 2026-12-04
+
+### Fixed
+
+- `bin/review-state merge-check`, `bin/review-state doc-guard`, `bin/outside-review`, `bin/docs-ship`, `bin/secret-dispositions` and `bin/roadmap-audit` now read the repository they run in even when a Git hook or worktree wrapper exports `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` or `GIT_COMMON_DIR`.
+
+### Upgrade notes
+
+- `bin/review-state merge-check` and `bin/review-state doc-guard` now ignore global and system Git configuration, as the other `bin/review-state` commands already do, so a checkout that relies on a global `safe.directory` entry is refused by them as well.
+
 ## [0.148.0] - 2026-12-04
 
 ### Added
