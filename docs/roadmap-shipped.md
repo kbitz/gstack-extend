@@ -1135,3 +1135,47 @@ _id: wi-01f7c1_
 _id: wi-9c51a8_
 - 2026-12-04: merged [PR #365](https://github.com/kbitz/gstack-extend/pull/365) (commit `1d0e088`, 05:05Z; released as v0.147.0); verified land-time Track 118A-1f, split out of Track 118A-1b (`wi-c389fe`) on the developer's words (verbatim, 2026-12-03/04: "Your recs are fine", "Procees"), Group 118.
 - Its prepared receipt and HEAD satisfy all three Acceptance criteria (external full suite 6,414 passed, 57 skipped; pregate preflight satisfied): added internal `src/roadmap-gh/mutate.ts` (allowlisted batched GraphQL mutation builder/sender with variable-only stdin transport, `done`/`failed`/`uncertain`/`not_sent` classification requiring local proof for `not_sent`, failing closed on incomplete HTTP framing and preserving terminal status and primary/secondary cooldown evidence) and the stateful offline write harness (`tests/fixtures/roadmap-gh/fake-github.ts`, `fake-gh/`, `mutation-input-schema.json` and error/rate-limit fixtures), while no module under `src/` imports `mutate.ts` yet and `apply` remains refused as `unsupported_subcommand`. Its 11 recorded test gaps (`wi-2c03bc`, `wi-4b9bde`, `wi-8e544d`, `wi-96e803`, `wi-97f82d`, `wi-a2264f`, `wi-a299dc`, `wi-a322f3`, `wi-c3e0e1`, `wi-ee90de`, `wi-f67933`) went to Future.
+
+## Individual Track history
+_tombstone: 119, 120_
+
+### Track 119A: Harden roadmap-gh contracts, auth-env threading and state-root resolution ahead of apply ✓ Shipped (v0.147.1)
+_id: wi-b79cf8_
+- 2026-12-04: merged [PR #368](https://github.com/kbitz/gstack-extend/pull/368) (commit `a747f8c`, 17:23Z; released as v0.147.1); verified land-time Track 119A, original Group 119.
+- Its prepared receipt and HEAD satisfy all four Acceptance criteria (external full suite 6,444 passed, 57 skipped; pregate preflight passed): unified state-root (`resolveApplyStateRoot`), trusted-login (`resolveTrustedLogins`), repo-slug (`resolveRepoTarget`) and injected `env` threading across `src/roadmap-gh/{config,doctor,gh,plan-pipeline}.ts`; hardened `writeIdMap` to reject mismatched `repo`/`projectNumber` on existing maps (discharging Future `wi-b063fe`), removed duplicate parse/stat work in `prepareIdMapWrite`, shared one strict GraphQL lexer across `gh.ts` and `mutate.ts`, and fixed mutation diagnostic alias formatting; collapsed duplicate `cli.ts` catch/int32 code, removed `toInputPath` in favor of `repoRelativePath` and consolidated staging checks in `model.ts`; and covered every contract in `tests/roadmap-gh.test.ts` while keeping Track 115A/117A goldens green. No intake files were added.
+
+### Track 119C: Strip inherited GIT_* env vars in telemetry.py and workflow_metrics.py ✓ Shipped (v0.147.2)
+_id: wi-5b02a6_
+- 2026-12-04: merged [PR #369](https://github.com/kbitz/gstack-extend/pull/369) (commit `7a30704`, 18:07Z; released as v0.147.2); verified land-time Track 119C, original Group 119.
+- Its prepared receipt and HEAD satisfy both Acceptance criteria (external full suite 6,450 passed, 57 skipped; pregate preflight passed): `bin/lib/telemetry.py` and `bin/lib/workflow_metrics.py` strip inherited `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and `GIT_COMMON_DIR` so `start`, `finish`, `metrics begin` and `derive` resolve the active checkout cleanly, verified by decoy-repository tests in `tests/telemetry.test.ts` and `tests/workflow-metrics.test.ts`. Of its 4 intake files, 3 recorded test gaps (`wi-0aac92`, `wi-3c37c2`, `wi-bc5391`) went to Future and 1 worker-filed base issue (`wi-1c9977`) was killed under the manifestation gate.
+
+### Track 119F: Fix broken ExpectedSetupSkill type import in tests/helpers/skill-budgets.ts ✓ Shipped (v0.147.3)
+_id: wi-bfec56_
+- 2026-12-04: merged [PR #370](https://github.com/kbitz/gstack-extend/pull/370) (commit `f644557`, 19:05Z; released as v0.147.3); verified land-time Track 119F, original Group 119.
+- Its prepared receipt and HEAD satisfy both Acceptance criteria (external full suite 6,450 passed, 57 skipped; scoped type check and 411 targeted tests passed; pregate preflight passed): `tests/helpers/expected-setup-skills.ts` exports `type ExpectedSetupSkill = (typeof EXPECTED_SETUP_SKILLS)[number]`, resolving the `TS2305` import in `tests/helpers/skill-budgets.ts` with installer behavior unchanged. No intake files were added.
+
+### Track 119D: Replace ad-hoc inActive scanner in roadmap-audit --scan-state with state.ts ✓ Shipped (v0.147.4)
+_id: wi-4d60d8_
+- 2026-12-04: merged [PR #373](https://github.com/kbitz/gstack-extend/pull/373) (commit `1f99db8`, 20:25Z; released as v0.147.4); verified land-time Track 119D, original Group 119.
+- Its prepared receipt and HEAD satisfy both Acceptance criteria (external full suite 6,456 passed, 57 skipped; pregate preflight passed): `computeGitInferredFreshness` in `src/audit/cli.ts` replaces its ad-hoc `inActive` toggle with `detectStateRegions`, `stateAtLine` and `planningLines` (with `src/audit/lib/markdown.ts` excluding multiline link-reference continuations), tested in `tests/audit-cli-contract.test.ts` for inline `## Shipped` groups, fences and reference titles. Its 1 recorded test gap (`wi-ad6556`) went to Future.
+
+### Track 119E: Repair three broken drained-intake links in docs/installation.md ✓ Shipped
+_id: wi-f06fde_
+- 2026-12-04: merged [PR #371](https://github.com/kbitz/gstack-extend/pull/371) (commit `67a8a77`, 22:06Z; documentation only, no release); verified land-time Track 119E, original Group 119.
+- Its prepared receipt and HEAD satisfy both Acceptance criteria (external full suite 6,456 passed, 57 skipped; pregate preflight passed): repointed the three dead `todos/wi-ef7087.md`, `todos/wi-a4f47f.md` and `todos/wi-f6afdf.md` links in `docs/installation.md` to `roadmap-future.md` while keeping their work-item IDs visible. No intake files were added.
+
+### Track 119B: Close review-state lifecycle validation, commit-binding and filesystem-safety gaps ✓ Shipped (v0.147.5)
+_id: wi-019a61_
+- 2026-12-04: merged [PR #372](https://github.com/kbitz/gstack-extend/pull/372) (commit `38838d3`, 22:58Z; released as v0.147.5); verified land-time Track 119B, original Group 119.
+- Its prepared receipt and HEAD satisfy all three Acceptance criteria (external full suite 6,468 passed, 57 skipped across 94 files; narrowed pregate preflight passed 7/7): `validateStoredState` in `src/review-state/state.ts` rejects the seven impossible cross-field lifecycle states as `corrupt`; `full-review-record` in `src/review-state/fence.ts` and `cli.ts` enforces `pass.candidate.commit === r.b` with `cleanGitEnv` + `GIT_NO_REPLACE_OBJECTS=1` and structured exit-3 `ERROR`/`FIX` I/O refusals; `src/review-state/merge-check.ts` shares `doc-guard.ts` `O_NONBLOCK` reading and symlink/NUL `--evidence` preflight; and `tests/review-state.test.ts` covers all three repairs alongside docs updates in `docs/designs/review-run-state.md` and `docs/review-run-state-calls.md`. Group 119 is complete. No intake files were added.
+
+## Individual Track history
+
+- 2026-12-04: not a Track. [PR #374](https://github.com/kbitz/gstack-extend/pull/374) (commit `1d1addd`, 23:43Z), released as v0.148.0: allows `specialists=fold` to run alongside `delegate=red-team` in `/review-and-prep` while listing other requested delegate parts under `Delegate parts dropped:`, with protocol, reference, handoff and upstream-check tests (external full suite 6,470 passed, 57 skipped across 94 files; pregate preflight passed). It carried no Track ID and consumed no number. Its 3 recorded test gaps (`wi-1856d1`, `wi-3a25a8`, `wi-c43fac`) went to Future.
+
+## Individual Track history
+
+### Track 120B: Strip inherited GIT_* env vars across six remaining TypeScript Git helpers ✓ Shipped (v0.148.1)
+_id: wi-5c4fbb_
+- 2026-12-05: merged [PR #375](https://github.com/kbitz/gstack-extend/pull/375) (commit `bac3a08`, 04:50Z; released as v0.148.1); verified land-time Track 120B, original Group 120.
+- Its prepared receipt and HEAD satisfy both Acceptance criteria (external full suite 6,479 passed, 58 skipped; narrowed pregate preflight passed 7/7; coverage 80%/80%): isolated `src/audit/cli.ts` (`isolateEnv: true`), `src/review-state/doc-guard.ts`, `src/review-state/merge-check.ts`, `src/outside-review/prompt.ts`, `src/docs-ship/git.ts` and `src/secret-dispositions/cli.ts` — plus `src/pregate-deps/graph.ts` and `src/review-delegate/cli.ts` — from inherited `GIT_DIR`/`GIT_WORK_TREE`/`GIT_INDEX_FILE`/`GIT_COMMON_DIR` overrides and `git replace` objects while preserving caller transport controls, with decoy-repository tests and updated touchfiles/`.gstack/pregate.json`. Its 5 worker-filed base-only follow-ups (`wi-47934d`, `wi-5fcf87`, `wi-753d1e`, `wi-845afd`, `wi-caa4f4`) were killed under the manifestation gate.
