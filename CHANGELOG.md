@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.148.3] - 2026-12-05
+
+### Changed
+
+- Roadmap commands, output, and configuration stay the same in this version.
+
 ## [0.148.2] - 2026-12-05
 
 ### Changed
