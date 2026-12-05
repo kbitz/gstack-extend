@@ -25,28 +25,21 @@ same day, as were capturing the owner's hand use in telemetry ("we need to make
 sure telemetry captures my use by hand") and labelled release-note disclosures
 in plans and review handoffs ("sure if necessary").
 
-**Order.** The 2026-12-05 regeneration (after `bac3a08`, `v0.148.1`) ran on the
-developer's decision (verbatim, 2026-12-05: "you can do a roadmap regen if you
-want"). The developer's standing priority rules (verbatim) continue to govern
-ordering: "Anything purely for 1.0 spec reqs and no other benefit should be
-last." and "I said the tracks that are purely qualification for 1.0 are last. If
-I have to test something for a track that otherwise does something useful,
-that's OK." About the qualification Tracks the developer added (verbatim): "110a
-- 110c are super onerous on me, they require tons of work on my part. And they
-aren't that important, that's why they're last." Under those rules and the
-developer's hold on the `roadmap-gh` apply executor (verbatim: "Hold it for
-now"):
-- **In Progress** is empty (no declared active pins; Group 119 shipped in full
-  across PRs #368–#373 and Track 120B shipped in PR #375 / `v0.148.1`, while PR
-  #374 / `v0.148.0` shipped outside the roadmap; the held apply executor stays
-  in `## Current Plan`, not `## In Progress`).
-- **Group 121** (`121A` `wi-122b29`, formerly `121B`, and `121B` `wi-bebaca`,
-  formerly `121C` with the folded `plan-backend-golden` auto-maintenance lock
-  flake fix) runs **first and immediately without waiting on the held apply
-  executor**: neither Track has any technical dependency on `wi-c389fe` — their
-  only earlier edges on it were same-code edges on `docs/compatibility.md` and
-  `tests/roadmap-gh.test.ts` chosen before the hold, now reversed onto
-  `wi-c389fe` so both disjoint Tracks can start in parallel now.
+**Order.** The 2026-12-05 regeneration (after `ee8ade8`, `v0.148.4`) ran on the
+developer's decision (verbatim, 2026-12-05: "actually, before hibernating, we
+will regen the roadmap to get it up to date"). The developer's standing priority
+rules (verbatim) continue to govern ordering: "Anything purely for 1.0 spec reqs
+and no other benefit should be last." and "I said the tracks that are purely
+qualification for 1.0 are last. If I have to test something for a track that
+otherwise does something useful, that's OK." About the qualification Tracks the
+developer added (verbatim): "110a - 110c are super onerous on me, they require
+tons of work on my part. And they aren't that important, that's why they're
+last." Under those rules and the developer's hold on the `roadmap-gh` apply
+executor (verbatim: "Hold it for now"):
+- **In Progress** is empty (no declared active pins; Group 121 shipped in full
+  across PR #377 / `v0.148.2` and PR #378 / `v0.148.3`, while unplaced card
+  `wi-c3a0c0` shipped in PR #379 / `v0.148.4` outside the roadmap; the held
+  apply executor stays in `## Current Plan`, not `## In Progress`).
 - **Groups 122–125** hold the remaining plan-backend chain requested by an
   external orchestrator (consumer request E6; later work beyond SPEC's 1.0
   target, not a 1.0 gate), every downstream Track of which genuinely depends on
@@ -54,10 +47,9 @@ now"):
   - **Group 122** holds the `roadmap-gh` apply executor (`122A`, `wi-c389fe`,
     formerly Track 120A / Track 118A-1b, **HELD** on the developer's word
     "Hold it for now"; kept in Current Plan without dropping or rescoping;
-    followed post-merge by the `LIVE1` live smoke test). Its technical
-    prerequisites (`118E` `wi-9c51a8` and `119A` `wi-b79cf8`) are satisfied; it
-    carries same-code edges on `121A` (`wi-122b29`, `docs/compatibility.md`)
-    and `121B` (`wi-bebaca`, `tests/roadmap-gh.test.ts`).
+    followed post-merge by the `LIVE1` live smoke test). All four of its
+    recorded prerequisites and same-code edges (`118E` `wi-9c51a8`, `119A`
+    `wi-b79cf8`, `121A` `wi-122b29`, and `121B` `wi-bebaca`) are now satisfied.
   - **Group 123** runs the `/roadmap` mirror-mode branch (`123A`, `wi-988ba3`,
     formerly Track 121A / Track 118A-2), which genuinely requires `122A`
     (`wi-c389fe`) + `LIVE1` and shares `docs/plan-backends.md`.
@@ -65,15 +57,17 @@ now"):
     GitHub-canonical mode and intake on top of `123A` and `122A`'s apply path,
     and **Group 125** (`125A`, `wi-0dbe76`, formerly Track 123A) delivers
     two-way migration with the round-trip gate on top of `124A`.
-- **Groups 126 and 127** keep the four purely-1.0-qualification Tracks last.
-  They have no technical dependency on `122A` (`wi-c389fe`) and disjoint
-  acceptance files; their waits on Groups 121–125 (plus shipped Tracks through
-  `v0.148.1`) are explicit priority-ordering edges written on their own cards
-  under the developer's standing rule. Because those edges put qualification
-  after the held plan-backend chain, the hold delays 1.0 qualification in
-  practice; dropping the remaining plan-backend edges from 126A–126C is the
-  developer's call and would let qualification run independently. 126A, 126B
-  and 126C then run in parallel; 127A follows 126C, whose real runs it measures.
+- **Groups 126 and 127** keep the four purely-1.0-qualification Tracks last
+  (`126A` `wi-4732d3`, `126B` `wi-8b4a30`, `126C` `wi-9d6cf2`, and `127A`
+  `wi-b1f0bd`). They have no technical dependency on `122A` (`wi-c389fe`) and
+  disjoint acceptance files; their waits on Groups 122–125 (plus shipped Tracks
+  through `v0.148.3`) are explicit priority-ordering edges written on their own
+  cards under the developer's standing rule. Because those edges put
+  qualification after the held plan-backend chain, the hold delays 1.0
+  qualification in practice; dropping the remaining plan-backend edges from
+  126A–126C is the developer's call and would let qualification run
+  independently. 126A, 126B and 126C then run in parallel; 127A follows 126C,
+  whose real runs it measures.
 Owner, 2026-11-08: "A but keep 72c and 78a for 1.0", approving a proposal that
 moved the review-finding records to Future and kept docs-only test selection
 (since shipped) and the gstack alignment (shipped as Track 105A) as 1.0 work.
@@ -136,23 +130,19 @@ separately from authored ones (owner rule, 2026-10-26). Track 101B
 existing code paths into one-task Tracks unless the 0-to-1 or same-files
 exception applies (and separate concerns or trust boundaries still split).
 
-**Labels.** The 2026-12-05 regeneration records seven newly shipped Tracks in
-`docs/roadmap-shipped.md` — 119A (`wi-b79cf8`, PR #368 `a747f8c` `v0.147.1`),
-119C (`wi-5b02a6`, PR #369 `7a30704` `v0.147.2`), 119F (`wi-bfec56`, PR #370
-`f644557` `v0.147.3`), 119D (`wi-4d60d8`, PR #373 `1f99db8` `v0.147.4`), 119E
-(`wi-f06fde`, PR #371 `67a8a77`, docs-only, no release), 119B (`wi-019a61`, PR
-#372 `38838d3` `v0.147.5`), and 120B (`wi-5c4fbb`, PR #375 `bac3a08`
-`v0.148.1`) — plus non-Track PR #374 (`1d1addd` `v0.148.0`, delegated red team
-with folded review; consumed no Track number), retiring Groups 119 and 120 by
-tombstone. No active pins are declared (`## In Progress` is empty; held
-`wi-c389fe` stays in `## Current Plan`). Idle Current Plan labels recycle from
-Group 121 with work-item IDs unchanged: Track 121B → 121A (`wi-122b29`), Track
-121C → 121B (`wi-bebaca`), Track 120A → 122A (`wi-c389fe`, held Track 118A-1b),
-Track 121A → 123A (`wi-988ba3`, Track 118A-2), Track 122A → 124A (`wi-5d4338`),
-Track 123A → 125A (`wi-0dbe76`), Track 124A → 126A (`wi-4732d3`), Track 124B →
-126B (`wi-8b4a30`), Track 124C → 126C (`wi-9d6cf2`) and Track 125A → 127A
+**Labels.** The 2026-12-05 regeneration (after `ee8ade8`, `v0.148.4`) records
+Group 121 shipped in full in `docs/roadmap-shipped.md` — 121A (`wi-122b29`, PR
+#377 `dd8838f` `v0.148.2`) and 121B (`wi-bebaca`, PR #378 `73bd5d6` `v0.148.3`)
+— plus non-Track PR #379 (`ee8ade8` `v0.148.4`, unplaced card `wi-c3a0c0`;
+consumed no Track number), retiring Group 121 by tombstone. No active pins are
+declared (`## In Progress` is empty; held `wi-c389fe` stays in
+`## Current Plan`). Idle Current Plan labels start at Group 122 (the first free
+integer after tombstone 121), so all eight remaining Tracks retain their labels
+with work-item IDs unchanged: `122A` (`wi-c389fe`, held Track 118A-1b), `123A`
+(`wi-988ba3`, Track 118A-2), `124A` (`wi-5d4338`), `125A` (`wi-0dbe76`), `126A`
+(`wi-4732d3`), `126B` (`wi-8b4a30`), `126C` (`wi-9d6cf2`), and `127A`
 (`wi-b1f0bd`).
-Shipped numbers through 120 are reserved by tombstones; 64 was never a roadmap
+Shipped numbers through 121 are reserved by tombstones; 64 was never a roadmap
 Group.
 
 Target: [SPEC](SPEC.md) O1–O6, 1.0.0 as the owner's own real use by hand and
@@ -168,54 +158,11 @@ _(none)_
 
 ## Current Plan
 
-_tombstone: 17, 19, 20, 22, 23, 24, 25, 26, 28, 29, 30, 31, 32, 33, 47, 48, 49, 50, 51, 52, 57, 58, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 100, 101, 102, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120_
-
-### Group 121: Compatibility catalog & personal-identifier scrubber / golden lock-flake fix (independent of held apply executor)
-
-_Depends on: none_
-
-**This group delivers:** Two independent, immediately startable repairs that do not depend on held Track 122A (`wi-c389fe`, formerly Track 120A / Track 118A-1b): updating `docs/compatibility.md`'s workflow-metrics row to `v: 3` / `pass` `v: 4` (`121A`) and unifying the drifted `findPersonalIdentifiers` scrubber while preventing background Git auto-maintenance lock flakes in `tests/plan-backend-golden.test.ts` (`121B`).
-
-##### Track 121A: Update docs/compatibility.md workflow-metrics row to include stored v:3 and pass v:4
-_1 task . ~40 LOC incl. tests . low risk_
-_id: wi-122b29_
-**Outcome:** `docs/compatibility.md` accurately lists stored workflow-metrics record `v: 3` (`finding-cycles`) and `pass` requests `v: 1`–`v: 4`, with a test preventing future schema-version drift.
-**Problem:** The Stable surfaces row for workflow metrics in `docs/compatibility.md` still lists only stored `v: 1`–`v: 2` and `pass` `v: 1`–`v: 3`, omitting `v: 3` (`finding-cycles`) and `pass` `v: 4` shipped in `docs/workflow-metrics.schema.json` and `bin/lib/workflow_metrics.py`.
-**Supports:** [SPEC](SPEC.md) O5.1 (accurate published compatibility catalog); developer-approved PR #366 `/full-review` intake (verbatim, 2026-12-04: "Your recs are fine").
-**Acceptance:**
-1. `docs/compatibility.md` updates the workflow-metrics Stable surfaces row to include stored record `v: 3` (`finding-cycles`) and `pass` requests `v: 1`–`v: 4`.
-2. `tests/workflow-metrics.test.ts` asserts that `docs/compatibility.md`'s workflow-metrics row matches the versions in `docs/workflow-metrics.schema.json` so future bumps cannot drift silently.
-_touches: docs/compatibility.md, tests/workflow-metrics.test.ts_
-_blocked-by: wi-5b02a6_
-_out: 121B_
-**Scheduling:** **Independent of held Track 122A (`wi-c389fe`, formerly Track 120A / Track 118A-1b) — ready to start now.** Its only prior link to `wi-c389fe` was a same-code collision on `docs/compatibility.md`; with `wi-c389fe` held, that same-code edge is reversed onto `122A` so this Track starts immediately in parallel with `121B` (disjoint files). Its historical same-code edge on shipped Track 119C (`wi-5b02a6`, `v0.147.2`, `tests/workflow-metrics.test.ts`) is satisfied. One-task Track per Track 101B. Labelled 121B before the 2026-12-05 regeneration.
-_Source: PR #366 `/full-review` intake `wi-122b29` (`Deferred by: developer, 2026-12-04: "Your recs are fine"`)._
-_read-first: docs/compatibility.md, docs/workflow-metrics.schema.json, bin/lib/workflow_metrics.py, tests/workflow-metrics.test.ts_
-_release: patch (SPEC Release policy, During 0.x: documentation and test fix uses PATCH after cutover)_
-- **Update compatibility table and pin schema versions** -- Update `docs/compatibility.md`'s workflow-metrics row to `v: 3` / `pass` `v: 4` and add a schema-version assertion in `tests/workflow-metrics.test.ts`. _~40 lines incl. tests._ (S)
-
-##### Track 121B: Unify drifted findPersonalIdentifiers scrubber across roadmap-gh and plan-backend-golden tests
-_2 tasks . ~110 LOC incl. tests . low risk_
-_id: wi-bebaca_
-**Outcome:** Both `tests/plan-backend-golden.test.ts` and `tests/roadmap-gh.test.ts` enforce one shared personal-identifier scrubber that catches private hostnames (`.home.arpa`, `.ts.net`, multi-label), bare/URL non-example hosts and `github.com/orgs/<owner>` segments, and `tests/plan-backend-golden.test.ts` no longer flakes on background Git auto-maintenance locks.
-**Problem:** `findPersonalIdentifiers` in `tests/roadmap-gh.test.ts` is a drifted copy of `tests/plan-backend-golden.test.ts` that misses private/non-example hostnames and allowlists `orgs` so `github.com/orgs/<real-org>/projects/1` bypasses the scrubber, and `tests/plan-backend-golden.test.ts`'s `id-migrate` file snapshot can flake when background Git auto-maintenance creates `.git/objects/maintenance.lock` in fixture repositories.
-**Supports:** [SPEC](SPEC.md) Constraints ("Never publish credentials or raw private transcripts") and `CLAUDE.md` Consumer independence; developer-approved PR #366 `/full-review` intake (verbatim, 2026-12-04: "Your recs are fine"), plus folded golden lock-flake fix (2026-12-05, observed in PR #372 full-suite runs).
-**Acceptance:**
-1. The stricter `findPersonalIdentifiers` helper is extracted into `tests/helpers/personal-identifiers.ts` (handling `github.com/orgs/<owner>` by checking the org segment) and both inline copies in `tests/plan-backend-golden.test.ts` and `tests/roadmap-gh.test.ts` are deleted.
-2. Tests verify `github.com/orgs/<non-example-org>/projects/1`, `.home.arpa`/`.ts.net` and non-example bare/URL hostnames are flagged, while all existing scrubbed fixtures pass.
-3. The `plan-backend-golden` fixture repositories disable Git auto-maintenance (`maintenance.auto=false`, `gc.auto=0`), or the snapshot excludes `.git/objects/maintenance.lock`, so a background maintenance lock cannot flake the golden snapshot.
-_touches: tests/helpers/personal-identifiers.ts (new), tests/plan-backend-golden.test.ts, tests/roadmap-gh.test.ts, tests/helpers/fixture-repo.ts_
-_out: 121A_
-**Scheduling:** **Independent of held Track 122A (`wi-c389fe`, formerly Track 120A / Track 118A-1b) — ready to start now.** Its only prior link to `wi-c389fe` was a same-code collision on `tests/roadmap-gh.test.ts`; with `wi-c389fe` held, that same-code edge is reversed onto `122A` so this Track starts immediately in parallel with `121A` (disjoint files). Kept as a 2-task Track (session weight 2) under Track 101B's same-files exception (the folded auto-maintenance lock fix edits `tests/plan-backend-golden.test.ts` / `tests/helpers/fixture-repo.ts` alongside the scrubber unification, avoiding a second serial PR on the same golden suite). Labelled 121C before the 2026-12-05 regeneration.
-_Source: PR #366 `/full-review` intake `wi-bebaca` (`Deferred by: developer, 2026-12-04: "Your recs are fine"`); criterion 3 folded on 2026-12-05 (observed in PR #372 full-suite runs)._
-_read-first: tests/plan-backend-golden.test.ts, tests/roadmap-gh.test.ts, tests/helpers/fixture-repo.ts, CLAUDE.md (Consumer independence)_
-_release: patch (SPEC Release policy, During 0.x: test-helper fix uses PATCH after cutover)_
-- **Extract shared personal-identifier scrubber** -- Move `plan-backend-golden.test.ts`'s stricter `findPersonalIdentifiers` into `tests/helpers/personal-identifiers.ts` with `orgs/<owner>` checks, wire both suites to it and add regression cases. _~90 lines incl. tests._ (S)
-- **Prevent golden auto-maintenance lock flakes** -- Disable Git auto-maintenance (`maintenance.auto=false`, `gc.auto=0`) in the `plan-backend-golden` fixture repositories (via `tests/helpers/fixture-repo.ts` or test setup) or exclude `.git/objects/maintenance.lock` from the `id-migrate` file snapshot in `tests/plan-backend-golden.test.ts`, with a regression check. _~20 lines incl. tests._ (S)
+_tombstone: 17, 19, 20, 22, 23, 24, 25, 26, 28, 29, 30, 31, 32, 33, 47, 48, 49, 50, 51, 52, 57, 58, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 100, 101, 102, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121_
 
 ### Group 122: Plan backend 3a — `roadmap-gh` apply executor (HELD)
 
-_Depends on: Group 121_
+_Depends on: none_
 
 **This group delivers:** The approval-bound `bin/roadmap-gh apply` executor for mirror mode (`122A`, Track 118A-1b, **HELD** on the developer's word "Hold it for now"; followed post-merge by `LIVE1`).
 
@@ -236,7 +183,7 @@ Criteria note: Track 118E (land-time 118A-1f, `wi-9c51a8`) delivers the mutation
 **Post-merge:** LIVE1, the live smoke test of `roadmap-gh apply` on a throwaway repository under the developer's account (approved "2 yes", 2026-12-02), steps 1–7 verbatim from the source plan.
 _touches: src/roadmap-gh/, tests/roadmap-gh.test.ts, tests/fixtures/roadmap-gh/, docs/plan-backends.md, docs/compatibility.md, CLAUDE.md, README.md, bin/roadmap-gh_
 _blocked-by: wi-9c51a8, wi-b79cf8, wi-122b29, wi-bebaca_
-**Scheduling:** **HELD on the developer's word ("Hold it for now", 2026-12-05)**; kept in `## Current Plan` (not declared In Progress, not dropped or rescoped) until the developer lifts the hold. Developer-requested later work (consumer request E6), not a 1.0 gate. Trust-boundary Track (first GitHub write), **planned at novel tier**. Technical prerequisites on shipped Track 118E (land-time 118A-1f, `wi-9c51a8`, `v0.147.0`) and shipped Track 119A (`wi-b79cf8`, `v0.147.1`) are satisfied; carries same-code edges on `121A` (`wi-122b29`, `docs/compatibility.md`) and `121B` (`wi-bebaca`, `tests/roadmap-gh.test.ts`) so those two independent Tracks can ship while this Track is held. Size: ~2,900–4,800 lines raw, ~4,700–10,100 calibrated (1.6–2.1x) [estimated]; kept whole above ~300 lines after twice splitting out 118A-1c/1d/1e/1f because the remaining apply executor, journal/lock/resume state and CLI/docs cannot ship separately (same-files and 0-to-1 exceptions; session weight 6, so recorded `roadmap-gh` test gaps stay in Future). Post-merge `LIVE1` completes before Track 123A (Track 118A-2, `wi-988ba3`) starts. Labelled 120A before the 2026-12-05 regeneration (known as Track 118A-1b before the 2026-12-04 regeneration; split out of Track 118A `wi-dfc9dc`).
+**Scheduling:** **HELD on the developer's word ("Hold it for now", 2026-12-05)**; kept in `## Current Plan` (not declared In Progress, not dropped or rescoped) until the developer lifts the hold. Developer-requested later work (consumer request E6), not a 1.0 gate. Trust-boundary Track (first GitHub write), **planned at novel tier**. All four recorded prerequisites and same-code edges are satisfied: shipped Track 118E (land-time 118A-1f, `wi-9c51a8`, `v0.147.0`), shipped Track 119A (`wi-b79cf8`, `v0.147.1`), shipped Track 121A (`wi-122b29`, `v0.148.2`, `docs/compatibility.md`), and shipped Track 121B (`wi-bebaca`, `v0.148.3`, `tests/roadmap-gh.test.ts`). Size: ~2,900–4,800 lines raw, ~4,700–10,100 calibrated (1.6–2.1x) [estimated]; kept whole above ~300 lines after twice splitting out 118A-1c/1d/1e/1f because the remaining apply executor, journal/lock/resume state and CLI/docs cannot ship separately (same-files and 0-to-1 exceptions; session weight 6, so recorded `roadmap-gh` test gaps stay in Future). Post-merge `LIVE1` completes before Track 123A (Track 118A-2, `wi-988ba3`) starts. Labelled 120A before the 2026-12-05 regeneration (known as Track 118A-1b before the 2026-12-04 regeneration; split out of Track 118A `wi-dfc9dc`).
 _Source: Track 118A-1b executor card (`wi-c389fe`, split out of Track 118A `wi-dfc9dc` on the developer's words "1 split 2 yes 3 yes 4accept", "split again is fine", "1 - all three / 2 YES / 3 accept", "Your recs are fine" and "Procees")._
 _read-first: src/roadmap-gh/mutate.ts, src/roadmap-gh/plan-pipeline.ts, src/roadmap-gh/config.ts, src/roadmap-gh/cli.ts, docs/plan-backends.md, docs/compatibility.md_
 _release: minor (SPEC Release policy, During 0.x: compatible additions use MINOR; new `bin/roadmap-gh apply` subcommand)_
@@ -288,7 +235,7 @@ _id: wi-5d4338_
 4. `docs/plan-backends.md` documents GitHub-canonical mode, `docs/compatibility.md` marks it New/Beta, and nothing names a personal identifier.
 _touches: src/roadmap-gh/, tests/roadmap-gh.test.ts, tests/fixtures/roadmap-gh/, skills/roadmap.md, skills/references/roadmap/conditional-mode-github.md, tests/skill-protocols-roadmap.test.ts, docs/plan-backends.md, docs/compatibility.md_
 _blocked-by: wi-988ba3_
-**Scheduling:** Developer-requested later work, not a 1.0 gate. GitHub write path (issue filing and plan writes), so **planned at novel tier**. Real technical prerequisite (and same-code edge on `skills/roadmap.md`, `skills/references/roadmap/conditional-mode-github.md`, `tests/skill-protocols-roadmap.test.ts`, `docs/plan-backends.md`) on Track 123A (Track 118A-2, `wi-988ba3`), and transitively on held Track 122A (`wi-c389fe`, `src/roadmap-gh/`, `tests/roadmap-gh.test.ts`, `tests/fixtures/roadmap-gh/`, `docs/compatibility.md`), Track 121A (`wi-122b29`) and Track 121B (`wi-bebaca`): cannot start without the apply executor and mode reference. `skills/roadmap.md` changes only for the reference's `--expect` digest. Two tasks kept together under Track 101B's 0-to-1 exception: GitHub-canonical mode's first version and its intake path share the membership and apply rules (session weight 6). Track 125A completes the github release with both migration directions. Labelled 122A before the 2026-12-05 regeneration (119A before 2026-12-04; 118A before 2026-12-02).
+**Scheduling:** Developer-requested later work, not a 1.0 gate. GitHub write path (issue filing and plan writes), so **planned at novel tier**. Real technical prerequisite (and same-code edge on `skills/roadmap.md`, `skills/references/roadmap/conditional-mode-github.md`, `tests/skill-protocols-roadmap.test.ts`, `docs/plan-backends.md`) on Track 123A (Track 118A-2, `wi-988ba3`), and transitively on held Track 122A (`wi-c389fe`, `src/roadmap-gh/`, `tests/roadmap-gh.test.ts`, `tests/fixtures/roadmap-gh/`, `docs/compatibility.md`; earlier same-code predecessors Track 121A `wi-122b29` and Track 121B `wi-bebaca` have shipped): cannot start without the apply executor and mode reference. `skills/roadmap.md` changes only for the reference's `--expect` digest. Two tasks kept together under Track 101B's 0-to-1 exception: GitHub-canonical mode's first version and its intake path share the membership and apply rules (session weight 6). Track 125A completes the github release with both migration directions. Labelled 122A before the 2026-12-05 regeneration (119A before 2026-12-04; 118A before 2026-12-02).
 _Source: consumer request E6 (store message `48d7e066`, 2026-11-30), including its intake-by-source rule; carded on the developer's word (verbatim, 2026-12-01): "4 after group 114 is fine"._
 _read-first: docs/source-tag-contract.md, src/audit/lib/intake-files.ts, skills/references/roadmap/conditional-mode-github.md, docs/plan-backends.md_
 _release: minor (SPEC Release policy, During 0.x: compatible additions use MINOR; GitHub-canonical plan mode and intake routing)_
@@ -324,9 +271,9 @@ _release: minor (SPEC Release policy, During 0.x: compatible additions use MINOR
 
 ### Group 126: 1.0 qualification — install/upgrade gaps ∥ remaining real review and run-mode records ∥ two-driver workflow qualification
 
-_Depends on: Group 121, Group 122, Group 123, Group 124, Group 125_
+_Depends on: Group 122, Group 123, Group 124, Group 125_
 
-**This group delivers:** Purely 1.0 SPEC acceptance evidence, run in parallel after every defect-repair and plan-backend Track lands: closure of the open U1–U3 install/upgrade qualification gaps on the shipped upstream-aligned upgrade flow with pinned-reference recovery (`126A`), the remaining real review records and non-Claude by-hand run-mode readbacks (`126B`), and real by-hand and orchestrated workflow evidence on the holds-first matrix, including the four rows the Track 93A spot check missed (`126C`).
+**This group delivers:** Purely 1.0 SPEC acceptance evidence, run in parallel after the remaining plan-backend chain (Groups 122–125) lands: closure of the open U1–U3 install/upgrade qualification gaps on the shipped upstream-aligned upgrade flow with pinned-reference recovery (`126A`), the remaining real review records and non-Claude by-hand run-mode readbacks (`126B`), and real by-hand and orchestrated workflow evidence on the holds-first matrix, including the four rows the Track 93A spot check missed (`126C`).
 
 ##### Track 126A: Qualify install, upgrade and recovery on the owner's machines
 _2 tasks . ~100 LOC . medium risk_
@@ -342,7 +289,7 @@ _touches: docs/acceptance/install-upgrade.md_
 _blocked-by: Track 70A, Track 28A, wi-b9f147, wi-2633cf, wi-cf1ea6, wi-3a82ed, wi-66cede, wi-50bc07, wi-76928e, wi-eef9cf, wi-95c2e5, wi-d30894, wi-814d4b, wi-75111f, wi-a3bf7d, wi-2fd9e8, wi-04e0a6, wi-97fa0d, wi-d52f93, wi-f7c57e, wi-3316d3, wi-c91ee1, wi-b99797, wi-1fb285, wi-35b047, wi-ec0d0c, wi-dfc9dc, wi-a6ec0f, wi-8b034a, wi-01f7c1, wi-9c51a8, wi-b79cf8, wi-019a61, wi-5b02a6, wi-4d60d8, wi-f06fde, wi-bfec56, wi-c389fe, wi-5c4fbb, wi-988ba3, wi-122b29, wi-bebaca, wi-5d4338, wi-0dbe76_
 _out: 126B, 126C_
 **Status (2026-12-05):** Not done; gaps U1–U3 and released-updater qualification stay open. Track 105A shipped the upstream-aligned upgrade flow (PR #324, `a950216`, `v0.127.0`), and its PR body routes live host qualification of that flow here, naming this Track by its former label 106A. PR #303 (`5da0ec8`, merged 2026-11-23, docs-only, no release) created `docs/acceptance/install-upgrade.md` covering isolated scratch-HOME fresh install and onboarding (`v0.111.0`, `54fd6df`), the live `v0.112.2` (`39c2b0c`, PR #300) Bun prerequisite re-check, one-release upgrade preservation (`v0.110.1` → `v0.111.0`), per-file recovery and rollback/resume; PR #321 (`273dd1a`, `v0.124.0`, Track 102B) added a candidate-driven stable-channel upgrade check against the public remote while keeping released-updater qualification and U1–U3 open. On the developer's "SHIP WITH GAPS OPEN" decision (PR #303, touchpoint `1777c7d5`, bound to `51813798`), U1, U2 (Task 2 published legacy upgrade — open failure) and U3 (owner confirmation of O1) were deferred as PR #303 readiness gates and remain open acceptance obligations here.
-**Scheduling:** Placed in the final qualification wave (Group 126) under the developer's standing rule ("Anything purely for 1.0 spec reqs and no other benefit should be last."; "I said the tracks that are purely qualification for 1.0 are last. If I have to test something for a track that otherwise does something useful, that's OK."): this Track changes no code or workflow efficiency and exists solely for SPEC O1/O5.2 acceptance evidence. **No technical dependency on held Track 122A (`wi-c389fe`)** and disjoint files: its edges on shipped Tracks through `v0.148.1` (`wi-5c4fbb`) and remaining Groups 121–125 (`wi-122b29` through `wi-0dbe76`) are priority-ordering edges only (dropping the plan-backend edges is the developer's call). Its technical edges on Track 70A (`v0.72.0`), Track 28A (`v0.47.0.0`), Track 102B (`wi-b9f147`, `v0.124.0`), Track 105A (`wi-2633cf`, `v0.127.0`) and Track 113C (`wi-97fa0d`, part 1 shipped in `v0.139.1`) are satisfied (the versioned-install half of 113C is in Future `wi-7c814b` and does not gate this Track). Kept whole as a 2-task owner-acceptance documentation card under Track 101B's same-files exception (both tasks update `docs/acceptance/install-upgrade.md` during one owner install/upgrade qualification session). Candidate or `file://`-remote proof does not satisfy U2. Kept separate from 126B and 126C because their acceptance files are disjoint, so all three run in parallel. Labelled 124A before the 2026-12-05 regeneration (121A before 2026-12-04, 120A before 2026-12-02, 115A before 2026-12-01, 113A/110A before 2026-11-29).
+**Scheduling:** Placed in the final qualification wave (Group 126) under the developer's standing rule ("Anything purely for 1.0 spec reqs and no other benefit should be last."; "I said the tracks that are purely qualification for 1.0 are last. If I have to test something for a track that otherwise does something useful, that's OK."): this Track changes no code or workflow efficiency and exists solely for SPEC O1/O5.2 acceptance evidence. **No technical dependency on held Track 122A (`wi-c389fe`)** and disjoint files: its edges on shipped Tracks through `v0.148.3` (including `121A` `wi-122b29` and `121B` `wi-bebaca`) and remaining Groups 122–125 (`wi-c389fe`, `wi-988ba3`, `wi-5d4338`, `wi-0dbe76`) are priority-ordering edges only (dropping the plan-backend edges is the developer's call). Its technical edges on Track 70A (`v0.72.0`), Track 28A (`v0.47.0.0`), Track 102B (`wi-b9f147`, `v0.124.0`), Track 105A (`wi-2633cf`, `v0.127.0`) and Track 113C (`wi-97fa0d`, part 1 shipped in `v0.139.1`) are satisfied (the versioned-install half of 113C is in Future `wi-7c814b` and does not gate this Track). Kept whole as a 2-task owner-acceptance documentation card under Track 101B's same-files exception (both tasks update `docs/acceptance/install-upgrade.md` during one owner install/upgrade qualification session). Candidate or `file://`-remote proof does not satisfy U2. Kept separate from 126B and 126C because their acceptance files are disjoint, so all three run in parallel. Labelled 124A before the 2026-12-05 regeneration (121A before 2026-12-04, 120A before 2026-12-02, 115A before 2026-12-01, 113A/110A before 2026-11-29).
 _read-first: docs/acceptance/install-upgrade.md, docs/installation.md, docs/acceptance/release-compatibility.md_
 _release: patch (SPEC Release policy, During 0.x: acceptance documentation updates use PATCH when released; does not award 1.0.0 without owner confirmation in PROGRESS)_
 - **Close U1 authenticated onboarding and loaded-skill identity** -- Run a first skill invocation in authenticated Claude Code and Codex sessions after install/upgrade and record loaded revision parity and any open gaps. _~35 lines._ (S)
@@ -362,7 +309,7 @@ _id: wi-8b4a30_
 _touches: docs/acceptance/attacker-parts.md, docs/acceptance/delegate-tools-mode.md, docs/acceptance/hand-use-telemetry.md_
 _blocked-by: Track 94J, Track 95B, wi-2633cf, wi-cf1ea6, wi-3a82ed, wi-66cede, wi-50bc07, wi-76928e, wi-eef9cf, wi-95c2e5, wi-d30894, wi-814d4b, wi-75111f, wi-a3bf7d, wi-2fd9e8, wi-04e0a6, wi-97fa0d, wi-d52f93, wi-f7c57e, wi-3316d3, wi-c91ee1, wi-b99797, wi-1fb285, wi-35b047, wi-ec0d0c, wi-dfc9dc, wi-a6ec0f, wi-8b034a, wi-01f7c1, wi-9c51a8, wi-b79cf8, wi-019a61, wi-5b02a6, wi-4d60d8, wi-f06fde, wi-bfec56, wi-c389fe, wi-5c4fbb, wi-988ba3, wi-122b29, wi-bebaca, wi-5d4338, wi-0dbe76_
 _out: 126A, 126C_
-**Scheduling:** Placed in the final qualification wave (Group 126) under the developer's standing rule ("the tracks that are purely qualification for 1.0 are last"): this Track changes no code or workflow efficiency and exists solely to close SPEC O6.1/O3.3/O4.4 acceptance records. **No technical dependency on held Track 122A (`wi-c389fe`)** and disjoint files: its edges on shipped Tracks through `v0.148.1` (`wi-5c4fbb`) and remaining Groups 121–125 (`wi-122b29` through `wi-0dbe76`) are priority-ordering edges only (dropping the plan-backend edges is the developer's call); its technical edges on Track 94J (`v0.115.0`, PR #305) and Track 95B (`v0.116.0`, PR #308) are satisfied. Kept whole as a 3-task owner-acceptance documentation card under Track 101B (purely documentation evidence records, not changes to existing code paths). It gates no other Track. PM2 already has partial observations (PRs #250 and #253 and a consumer repository's review) and waits only on harness CLI version provenance; tools-mode PM1 waits on the orchestrator's paired tools-mode run, requested on 2026-11-15. By-hand runs recorded here can also supply rows harvested by Track 126C (`wi-9d6cf2`), and keeping 126B separate from 126A and 126C lets all three disjoint acceptance Tracks run in parallel. Labelled 124B before the 2026-12-05 regeneration (121B before 2026-12-04, 120B before 2026-12-02, 115B before 2026-12-01, 113B/110B before 2026-11-29).
+**Scheduling:** Placed in the final qualification wave (Group 126) under the developer's standing rule ("the tracks that are purely qualification for 1.0 are last"): this Track changes no code or workflow efficiency and exists solely to close SPEC O6.1/O3.3/O4.4 acceptance records. **No technical dependency on held Track 122A (`wi-c389fe`)** and disjoint files: its edges on shipped Tracks through `v0.148.3` (including `121A` `wi-122b29` and `121B` `wi-bebaca`) and remaining Groups 122–125 (`wi-c389fe`, `wi-988ba3`, `wi-5d4338`, `wi-0dbe76`) are priority-ordering edges only (dropping the plan-backend edges is the developer's call); its technical edges on Track 94J (`v0.115.0`, PR #305) and Track 95B (`v0.116.0`, PR #308) are satisfied. Kept whole as a 3-task owner-acceptance documentation card under Track 101B (purely documentation evidence records, not changes to existing code paths). It gates no other Track. PM2 already has partial observations (PRs #250 and #253 and a consumer repository's review) and waits only on harness CLI version provenance; tools-mode PM1 waits on the orchestrator's paired tools-mode run, requested on 2026-11-15. By-hand runs recorded here can also supply rows harvested by Track 126C (`wi-9d6cf2`), and keeping 126B separate from 126A and 126C lets all three disjoint acceptance Tracks run in parallel. Labelled 124B before the 2026-12-05 regeneration (121B before 2026-12-04, 120B before 2026-12-02, 115B before 2026-12-01, 113B/110B before 2026-11-29).
 _Source: PR #256's receipt (2026-11-15: "attacker PM1/PM2 and paired tools-mode qualification remain pending"); `docs/acceptance/attacker-parts.md` and `docs/acceptance/delegate-tools-mode.md` (PM rows pending); PR #283's receipt ("post-merge hand-run readbacks PM1–PM4 in Codex, Muse, Grok and Cursor") and `docs/acceptance/hand-use-telemetry.md` (pending Codex, Muse and Grok rows; Cursor discharged 2026-11-21); PR #305's receipt ("Live by-hand readbacks are tracked in Track 94E"); and Track 95B (PR #308, item `d574f7e2`)._
 _read-first: docs/delegated-review.md, docs/acceptance/hand-use-telemetry.md, docs/telemetry.md_
 _release: patch (SPEC Release policy, During 0.x: acceptance documentation updates use PATCH when released; does not award 1.0.0 without owner confirmation in PROGRESS)_
@@ -384,7 +331,7 @@ _touches: docs/acceptance/workflow-drivers.md_
 _blocked-by: Track 70A, Track 72C, Track 71E, Track 74A, Track 76A, Track 75A, Track 26A, Track 23I, Track 23A, Track 26B, Track 65A, Track 66A, Track 66B, Track 72A, Track 79A, Track 80B, Track 87A, Track 89A, Track 90A, Track 91A, Track 90B, Track 91B, Track 92A, Track 94J, Track 95B, wi-2633cf, wi-cf1ea6, wi-3a82ed, wi-66cede, wi-50bc07, wi-76928e, wi-eef9cf, wi-95c2e5, wi-d30894, wi-814d4b, wi-75111f, wi-a3bf7d, wi-2fd9e8, wi-04e0a6, wi-97fa0d, wi-d52f93, wi-f7c57e, wi-3316d3, wi-c91ee1, wi-b99797, wi-1fb285, wi-35b047, wi-ec0d0c, wi-dfc9dc, wi-a6ec0f, wi-8b034a, wi-01f7c1, wi-9c51a8, wi-b79cf8, wi-019a61, wi-5b02a6, wi-4d60d8, wi-f06fde, wi-bfec56, wi-c389fe, wi-5c4fbb, wi-988ba3, wi-122b29, wi-bebaca, wi-5d4338, wi-0dbe76_
 _out: 126A, 126B_
 **Status (2026-12-05):** Not done; holds stay open (unchanged since PR #291, `bbcdd0a`). PR #291 (`bbcdd0a`, merged 2026-11-22, documentation only, no release) added `docs/acceptance/workflow-drivers.md` as a holds-first matrix of 23 rows (14 `WD-*` and 9 `DS-*`; 0 pass, 23 hold at `8077fa2`), the runbooks for both drivers and seven post-92A telemetry observations. Criteria 1–2 still need the owner's real by-hand runs and one real external orchestrator's runs, each read back in telemetry; no row passes without its own live evidence on `producer_version >= 0.109.0`, and pending approvals or failures stay holds.
-**Scheduling:** Placed in the final qualification wave (Group 126) under the developer's standing rule ("the tracks that are purely qualification for 1.0 are last"): this Track changes no code or workflow efficiency and exists solely for SPEC O3.3/O4.5 acceptance evidence. **No technical dependency on held Track 122A (`wi-c389fe`)** and disjoint files: its edges on shipped Tracks through `v0.148.1` (`wi-5c4fbb`) and remaining Groups 121–125 (`wi-122b29` through `wi-0dbe76`) are priority-ordering edges only (dropping the plan-backend edges is the developer's call); all technical blockers through Track 95B (`v0.116.0`, PR #308) are satisfied. Kept whole as a 3-task owner-acceptance documentation card under Track 101B's same-files exception (all three tasks fill the same `docs/acceptance/workflow-drivers.md` matrix). **Report-only harvest available:** once installed, this Track's by-hand rows can be harvested from the developer's real by-hand runs across Claude, Codex, Muse, Grok Build and Antigravity as a report-only readback step, alongside orchestrated runs. The other developer-run record Tracks (126A, 126B) do not gate this one and run in parallel in Group 126; a run here can supply their rows, and this Track's real runs feed Track 127A (`wi-b1f0bd`). The external orchestrator may stop at a ready PR; a separate authorized run by hand proves landing. No consumer-repo edits, new spend, unattended release or acceptance-by-idle-status. The independently followed onboarding attempt moved to the public-release stage (Future). Labelled 124C before the 2026-12-05 regeneration (121C before 2026-12-04, 120C before 2026-12-02, 115C before 2026-12-01, 113C/110C before 2026-11-29).
+**Scheduling:** Placed in the final qualification wave (Group 126) under the developer's standing rule ("the tracks that are purely qualification for 1.0 are last"): this Track changes no code or workflow efficiency and exists solely for SPEC O3.3/O4.5 acceptance evidence. **No technical dependency on held Track 122A (`wi-c389fe`)** and disjoint files: its edges on shipped Tracks through `v0.148.3` (including `121A` `wi-122b29` and `121B` `wi-bebaca`) and remaining Groups 122–125 (`wi-c389fe`, `wi-988ba3`, `wi-5d4338`, `wi-0dbe76`) are priority-ordering edges only (dropping the plan-backend edges is the developer's call); all technical blockers through Track 95B (`v0.116.0`, PR #308) are satisfied. Kept whole as a 3-task owner-acceptance documentation card under Track 101B's same-files exception (all three tasks fill the same `docs/acceptance/workflow-drivers.md` matrix). **Report-only harvest available:** once installed, this Track's by-hand rows can be harvested from the developer's real by-hand runs across Claude, Codex, Muse, Grok Build and Antigravity as a report-only readback step, alongside orchestrated runs. The other developer-run record Tracks (126A, 126B) do not gate this one and run in parallel in Group 126; a run here can supply their rows, and this Track's real runs feed Track 127A (`wi-b1f0bd`). The external orchestrator may stop at a ready PR; a separate authorized run by hand proves landing. No consumer-repo edits, new spend, unattended release or acceptance-by-idle-status. The independently followed onboarding attempt moved to the public-release stage (Future). Labelled 124C before the 2026-12-05 regeneration (121C before 2026-12-04, 120C before 2026-12-02, 115C before 2026-12-01, 113C/110C before 2026-11-29).
 _Source: PR #291's holds-first matrix (`bbcdd0a`); the Track 93A spot check's four `docs/acceptance/workflow-drivers.md` gaps (WD-07/WD-08 high, DS-05 high, WD-03 medium, DS-08 medium), relayed by an external orchestrator's manager on 2026-11-28 and folded into this card on the developer's run request._
 _read-first: docs/acceptance/workflow-drivers.md, docs/orchestration-contract.md, docs/workflow-handoffs.md_
 _release: patch (SPEC Release policy, During 0.x: acceptance documentation updates use PATCH when released; does not award 1.0.0 without owner confirmation in PROGRESS)_
@@ -426,45 +373,40 @@ A Track may start once every Track its `_blocked-by:` names has landed,
 whatever its Group or document order; a Group's ← set is display and adds
 no wait, and document order is priority, not a gate.
 
-Group display adjacency (from the packer's DEPENDS output, bins 1–7 named Groups 121–127 — display only, not a launch gate):
+Group display adjacency (from the packer's DEPENDS output, bins 1–6 named Groups 122–127 — display only, not a launch gate):
 ```
-- Group 121 ← {}
-- Group 122 ← {121}
+- Group 122 ← {}
 - Group 123 ← {122}
 - Group 124 ← {123}
 - Group 125 ← {124}
-- Group 126 ← {121, 122, 123, 124, 125}
+- Group 126 ← {122, 123, 124, 125}
 - Group 127 ← {126}
 ```
 
 Track detail per group:
 ```
-Group 121: Compatibility catalog & personal-identifier scrubber / golden lock-flake fix (independent of held apply executor)
-  +-- Track 121A .......... ~S . 1 task    (formerly 121B; docs/compatibility.md workflow-metrics v:3/v:4 row; ready now)
-  +-- Track 121B .......... ~S . 2 tasks   (formerly 121C; unify findPersonalIdentifiers scrubber + golden maintenance.lock fix; ready now)
-
 Group 122: Plan backend 3a — roadmap-gh apply executor (HELD)
-  +-- Track 122A .......... ~L . 2 tasks   (HELD; formerly 120A / Track 118A-1b apply executor; novel tier; post-merge LIVE1)
+  +-- Track 122A .......... ~L . 2 tasks   (HELD; Track 118A-1b apply executor; novel tier; post-merge LIVE1)
 
 Group 123: Plan backend 3b — /roadmap mirror-mode branch
-  +-- Track 123A .......... ~M . 1 task    (formerly 121A / Track 118A-2; waits on 122A + LIVE1; release 2 of 3)
+  +-- Track 123A .......... ~M . 1 task    (Track 118A-2; waits on 122A + LIVE1; release 2 of 3)
 
 Group 124: Plan backend 4 — GitHub-canonical mode and intake
-  +-- Track 124A .......... ~L . 2 tasks   (formerly 122A; novel tier; waits on 123A)
+  +-- Track 124A .......... ~L . 2 tasks   (novel tier; waits on 123A)
 
 Group 125: Plan backend 5 — two-way migration with a round-trip gate
-  +-- Track 125A .......... ~L . 3 tasks   (formerly 123A; novel tier; waits on 124A; completes release 3 of 3)
+  +-- Track 125A .......... ~L . 3 tasks   (novel tier; waits on 124A; completes release 3 of 3)
 
 Group 126: 1.0 qualification — install/upgrade gaps ∥ remaining real review and run-mode records ∥ two-driver workflow qualification
-  +-- Track 126A .......... ~M . 2 tasks   (1.0-only; formerly 124A; U1–U3 open; priority-ordered after Groups 121–125)
-  +-- Track 126B .......... ~S . 3 tasks   (1.0-only; formerly 124B; remaining review runs + by-hand readbacks)
-  +-- Track 126C .......... ~L . 3 tasks   (1.0-only; formerly 124C; two-driver matrix + Track 93A spot-check gaps)
+  +-- Track 126A .......... ~M . 2 tasks   (1.0-only; no technical dep on 122A; U1–U3 open; priority-ordered after Groups 122–125)
+  +-- Track 126B .......... ~S . 3 tasks   (1.0-only; no technical dep on 122A; remaining review runs + by-hand readbacks)
+  +-- Track 126C .......... ~L . 3 tasks   (1.0-only; no technical dep on 122A; two-driver matrix + Track 93A spot-check gaps)
 
 Group 127: 1.0 qualification — measured stage cost and optimization decisions
-  +-- Track 127A .......... ~L . 4 tasks   (1.0-only; formerly 125A; offline O6 cost study, follows 126C)
+  +-- Track 127A .......... ~L . 4 tasks   (1.0-only; no direct dep on 122A; offline O6 cost study, follows 126C)
 ```
 
-**7 Groups / 10 Tracks remaining**, 0 declared in progress.
+**6 Groups / 8 Tracks remaining**, 0 declared in progress.
 
 Only owner-confirmed acceptance in PROGRESS can satisfy a stage/checkpoint.
 
