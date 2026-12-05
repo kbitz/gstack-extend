@@ -365,6 +365,16 @@ describe('planning fixture identifier guard', () => {
     ...['100.101.102.103', '100.64.0.1', '100.127.255.254'].map((ip) => ['private IPv4 address', ip]),
     ...['fd7a:115c:a1e0::1', 'fd7a:115c:a1e0:ab12:4843:cd96:6258:b240'].map((ip) => ['private IPv6 address', ip]),
     ['home path', '{"cwd":"C:\\\\Users\\\\fixture-user\\\\project"}'],
+    ['forge repository', '.github.com/fixture-owner/sample'],
+    ['forge repository', 'https://%67ithub.com/fixture-owner/sample'],
+    ['forge repository', 'https://github\u3002com/fixture-owner/sample'],
+    ['hostname', 'Domain=.my-company.com'],
+    ['hostname', 'fixture-owner..docs.github.com'],
+    ['hostname', 'ü.docs.github.com'],
+    ['hostname', 'https://docs.github.com%EF%BB%BF/rest'],
+    ['hostname', 'https://\uFF44\uFF4F\uFF43\uFF53.github.com/rest'],
+    ['private IPv6 address', 'fd7a:115c:a1e0:ab12:4843:cd96:192.0.2.1'],
+    ['private IPv6 address', 'addr:fd7a:115c:a1e0::1'],
   ])('flags %s in %s', (kind, text) => {
     expect(findPersonalIdentifiers(text)).toContain(kind);
   });
@@ -399,5 +409,15 @@ describe('planning fixture identifier guard', () => {
       '100.128.0.1',
       'fd7a:115c:a1e1::1',
     ].join('\n'))).toEqual([]);
+  });
+
+  test.each([
+    'https://docs%2egithub.com/rest',
+    'https://docs.github.com\u00A0/rest',
+    'See https://cli.github.com, then **https://docs.github.com**.',
+    '//---',
+    'https://github.com//example-org/example-app',
+  ])('allows public examples and text boundaries in %s', (input) => {
+    expect(findPersonalIdentifiers(input)).toEqual([]);
   });
 });

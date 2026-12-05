@@ -17,14 +17,15 @@ const PUBLIC_FORGE_DOCS_HOSTS = new Set(['cli.github.com', 'docs.github.com']);
 const EXAMPLE_HOST_RE =
   /^(?:(?:[a-z\d_-]+\.)*example\.(?:com|org|net)|(?:[a-z\d_-]+\.)*(?:example|invalid|test))$/i;
 const BARE_HOSTNAME_RE =
-  /(?<![a-z\d_.@-])(-*[a-z\d_](?:[a-z\d_-]*[a-z\d_])?(?:\.[a-z\d_](?:[a-z\d_-]*[a-z\d_])?)*\.(?:com|net|org|io|dev|app|cloud|arpa|edu|gov|mil|info|biz|xyz|tech|site|online|uk|ca|de|fr|au|jp|eu|localdomain|private))(?![\w-]|\.[a-z\d_])/gi;
-const URL_HOST_RE =
-  /(?:[a-z][a-z\d+.-]*:)?\/\/(?:[^/\s?#@\\]+@)?(\[[0-9a-z:.%_-]+\]|[^/\\?#: \t\r\n"'`<>()[\]{}|^$@]+)/gi;
-const FORGE_HOST_PATH_RE =
-  /(?<![a-z\d_.-])(-*(?:[a-z\d_-]+\.)*(github\.com|gitlab\.com|bitbucket\.org|codeberg\.org))\.?(?:(?::\d*)?(\/+)|(:))([^\s"'`<>()[\]{}|^\\?#]*)/gi;
-const IPV6_CANDIDATE_RE = /(?<![a-z\d:])\[?([0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7})\]?(?![a-z\d:])/gi;
+  /(?<![\p{L}\p{N}\p{M}_.@-])([\p{L}\p{N}\p{M}_.-]+\.(?:com|net|org|io|dev|app|cloud|arpa|edu|gov|mil|info|biz|xyz|tech|site|online|uk|ca|de|fr|au|jp|eu|localdomain|private))(?![\p{L}\p{N}\p{M}_-]|\.[\p{L}\p{N}\p{M}_-])/giu;
+const URL_REFERENCE_RE =
+  /((?:[a-z][a-z\d+.-]*:)?\/\/(?:[^/\s?#@\\]+@)?(\[[0-9a-z:.%_-]+\]|[^/\\?#:\s"'`<>()[\]{}|^$@]+))(?:(?:(?::\d*)?(\/+)|:)([^\s"'`<>()[\]{}|^\\?#]*))?/gi;
+const BARE_HOST_PATH_RE =
+  /(?<![\p{L}\p{N}\p{M}_.-])([\p{L}\p{N}\p{M}_.-]+\.[\p{L}\p{N}\p{M}_-]+)\.?(?=(?:(?::\d*)?(\/+)|:)([^\s"'`<>()[\]{}|^\\?#]*))/giu;
+const IPV6_CANDIDATE_RE =
+  /(?<![a-z\d:])(?:[a-f\d-]*[g-z_][a-z\d_-]*:)?\[?([0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}(?:\.\d{1,3}){0,3})\]?(?![a-z\d:]|\.\d)/gi;
 const EXAMPLE_OWNERS = new Set(['example', 'example-org', 'example-owner']);
-const UTF8_DECODER = new TextDecoder('utf-8', { fatal: false });
+const UTF8_DECODER = new TextDecoder('utf-8', { ignoreBOM: true });
 
 function decodePercentUtf8(input: string): string {
   if (!input.includes('%')) return input;
@@ -57,78 +58,76 @@ function isAllowedHostname(host: string): boolean {
   return FORGE_HOSTS.has(lower) || PUBLIC_FORGE_DOCS_HOSTS.has(lower) || EXAMPLE_HOST_RE.test(lower);
 }
 
-function normalizeUrlHost(raw: string): string | null {
-  if (raw.startsWith('[')) return null;
-  const decoded = decodePercentUtf8(raw)
-    .normalize('NFKC')
-    .replace(/[\u3002\uFF0E\uFF61]/g, '.')
-    .toLowerCase()
-    .replace(/\.$/, '');
-  if (decoded === '' || decoded.includes('%') || /[^\x00-\x7f]/.test(decoded)) {
-    return null;
-  }
-  return decoded;
+function normalizeUrlHost(raw: string): string {
+  const decoded = decodePercentUtf8(raw).replace(/[\u3002\uFF0E\uFF61]/g, '.');
+  // IDNA dots are accepted. Other fullwidth ASCII spellings stay visible to the guard.
+  const normalized = /[\uFF01-\uFF5E]/.test(decoded) ? decoded : decoded.normalize('NFKC');
+  return normalized.toLowerCase().replace(/\.$/, '');
 }
 
-function hasDisallowedForgeOwner(text: string): boolean {
-  for (const match of text.matchAll(FORGE_HOST_PATH_RE)) {
-    const [, rawFullHost, forgeHost, slashes, colon, rawPath = ''] = match;
-    if (!rawFullHost || !forgeHost) return true;
-    const fullHost = rawFullHost.replace(/^-+/, '').toLowerCase();
-    if (PUBLIC_FORGE_DOCS_HOSTS.has(fullHost)) continue;
-    if (colon !== undefined && /^\d*$/.test(rawPath)) continue;
+function hasDisallowedForgeOwner(host: string, rawPath: string, slashForm: boolean): boolean {
+  if (PUBLIC_FORGE_DOCS_HOSTS.has(host) || (!slashForm && /^\d*$/.test(rawPath))) return false;
+  const forgeHost = [...FORGE_HOSTS].find((forge) => host === forge || host.endsWith('.' + forge));
+  if (forgeHost === undefined) return false;
 
-    const segments: string[] = [];
-    for (const rawSeg of rawPath.split('/')) {
-      const decoded = decodePercentUtf8(rawSeg);
-      if (decoded === '' || decoded === '.') continue;
-      if (decoded === '..') {
-        segments.pop();
-        continue;
-      }
-      segments.push(decoded);
+  const segments: string[] = [];
+  for (const rawSegment of rawPath.split('/')) {
+    const segment = decodePercentUtf8(rawSegment);
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') {
+      segments.pop();
+    } else {
+      segments.push(segment);
     }
-
-    if (segments.length === 0) continue;
-
-    const first = segments[0]!;
-    const rawOwner =
-      forgeHost.toLowerCase() === 'github.com' &&
-      slashes !== undefined &&
-      first.toLowerCase() === 'orgs' &&
-      segments.length >= 2
-        ? segments[1]!
-        : first;
-
-    if (rawOwner.startsWith('$') || rawOwner.startsWith('{') || rawOwner.startsWith('<')) continue;
-    const owner = rawOwner.replace(/^[^\w.-]+/, '').replace(/[^\w.-].*$/, '').replace(/\.+$/, '');
-    if (owner === '') continue;
-    if (!EXAMPLE_OWNERS.has(owner.toLowerCase())) return true;
   }
-  return false;
+
+  const [first, second] = segments;
+  const rawOwner = forgeHost === 'github.com' && slashForm && first?.toLowerCase() === 'orgs'
+    ? second ?? first
+    : first;
+  if (rawOwner === undefined || /^[$<{]/.test(rawOwner)) return false;
+  const owner = rawOwner.match(/^[^\w.-]*([\w.-]+)/)?.[1]?.replace(/\.+$/, '');
+  return !!owner && !EXAMPLE_OWNERS.has(owner.toLowerCase());
 }
 
-function expandIpv6Hextets(address: string): string[] | null {
-  if (isIP(address) !== 6) return null;
-  const parts = address.toLowerCase().split('::');
-  if (parts.length > 2) return null;
-  const head = parts[0] ? parts[0].split(':') : [];
-  const tail = parts[1] ? parts[1].split(':') : [];
-  if (parts.length === 1) {
-    return head.map((h) => h.padStart(4, '0'));
+function findHostIdentifiers(text: string): string[] {
+  let disallowedHost = false;
+  let disallowedOwner = false;
+  const bareParts: string[] = [];
+  let end = 0;
+  for (const match of text.matchAll(URL_REFERENCE_RE)) {
+    const [, authority = '', rawHost = '', slashes, path] = match;
+    const index = match.index!;
+    bareParts.push(text.slice(end, index), ' ');
+    end = index + authority.length;
+
+    // A scheme-less run of dashes can be a source comment divider.
+    if (path === undefined && authority.startsWith('//') && /^-+$/.test(rawHost)) continue;
+    const hostText = path === undefined ? rawHost.replace(/[,;!*]+\.?$/, '') : rawHost;
+    const host = normalizeUrlHost(hostText);
+    disallowedHost ||= !/^[a-z\d_.-]+$/.test(host) || !isAllowedHostname(host);
+    if (path !== undefined) {
+      disallowedOwner ||= hasDisallowedForgeOwner(host, path, slashes !== undefined);
+    }
   }
-  const missing = 8 - head.length - tail.length;
-  if (missing < 0) return null;
-  return [
-    ...head.map((h) => h.padStart(4, '0')),
-    ...Array.from({ length: missing }, () => '0000'),
-    ...tail.map((h) => h.padStart(4, '0')),
-  ];
+
+  // URL authorities already have a normalized result. Scan the surrounding text and paths independently.
+  bareParts.push(text.slice(end));
+  const bareText = bareParts.join('');
+  disallowedHost ||= Array.from(bareText.matchAll(BARE_HOSTNAME_RE)).some(([, host = '']) =>
+    !isAllowedHostname(host.replace(/^[.-]+/, '')));
+  disallowedOwner ||= Array.from(bareText.matchAll(BARE_HOST_PATH_RE)).some(([, host = '', slashes, path = '']) =>
+    hasDisallowedForgeOwner(host.replace(/^[.-]+/, '').toLowerCase(), path, slashes !== undefined));
+
+  const findings: string[] = [];
+  if (disallowedHost) findings.push('hostname');
+  if (disallowedOwner) findings.push('forge repository');
+  return findings;
 }
 
 function isTailscaleUlaIpv6(candidate: string): boolean {
-  const hextets = expandIpv6Hextets(candidate);
-  return hextets !== null && hextets[0] === 'fd7a' && hextets[1] === '115c' && hextets[2] === 'a1e0';
+  // After IPv6 validation the three nonzero, four-digit prefix groups must appear literally.
+  return isIP(candidate) === 6 && candidate.toLowerCase().startsWith('fd7a:115c:a1e0:');
 }
 
 // Names and project-specific prose still require manual review when adding fixtures.
@@ -137,20 +136,7 @@ export function findPersonalIdentifiers(text: string): string[] {
     .filter(([, pattern]) => pattern.test(text))
     .map(([kind]) => kind);
 
-  const bareHosts = Array.from(text.matchAll(BARE_HOSTNAME_RE), ([, host]) => (host ?? '').replace(/^-+/, ''));
-  const hasDisallowedBareHost = bareHosts.some((host) => host !== '' && !isAllowedHostname(host));
-  const hasDisallowedUrlHost = Array.from(text.matchAll(URL_HOST_RE), ([, host]) => host ?? '').some((host) => {
-    if (host === '') return false;
-    const normalized = normalizeUrlHost(host);
-    return normalized === null || !isAllowedHostname(normalized);
-  });
-  if (hasDisallowedBareHost || hasDisallowedUrlHost) {
-    findings.push('hostname');
-  }
-
-  if (hasDisallowedForgeOwner(text)) {
-    findings.push('forge repository');
-  }
+  findings.push(...findHostIdentifiers(text));
 
   const addresses = text.match(/(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?!\d|\.\d)/g) ?? [];
   if (
