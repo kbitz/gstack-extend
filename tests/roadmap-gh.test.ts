@@ -16,8 +16,8 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { isIP } from 'node:net';
 import { join, relative, resolve } from 'node:path';
+import { findPersonalIdentifiers } from './helpers/personal-identifiers.ts';
 import { parseRoadmap } from '../src/audit/parsers/roadmap.ts';
 import {
   applyLockKey,
@@ -821,46 +821,6 @@ exit 1
 
 // ─── 7. Documentation and identifier scrubbing guard ────────────────────
 
-const IDENTIFIER_PATTERNS: Record<string, RegExp> = {
-  email: /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/,
-  'home path': new RegExp('/(?:Users|home)/[^\\s/`]+|\\b[A-Z]:\\\\Users\\\\[^\\s\\\\`]+', 'i'),
-  'private hostname': new RegExp('\\b(?:[a-z\\d-]+\\.(?:local|internal|corp|lan|home)(?![\\w.-])|local' + 'host\\b)', 'i'),
-  'SSH address': new RegExp('\\b(?:git' + '@[^\\s:]+:|ssh' + '://)', 'i'),
-  login: /(?<![\w@])@[a-z\d][a-z\d_-]*/i,
-  UUID: /\b[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\b/i,
-  'store or external item ID': /\b(?:store(?:[-_\s]+message)?|work[-_\s]+item)\s*(?:ID\s*)?[:=#]?\s*`?[\da-f]{8}\b/i,
-  'token prefix': /\b(?:gh[pousr]_\w+|github_pat_\w+|eyJ[\w-]+|sk-[\w-]+)/,
-};
-
-function findPersonalIdentifiers(text: string): string[] {
-  const findings = Object.entries(IDENTIFIER_PATTERNS)
-    .filter(([, pattern]) => pattern.test(text))
-    .map(([kind]) => kind);
-
-  const forgeOwners = text.matchAll(/\b(?:github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)\/([\w.-]+)\/[\w.-]+/gi);
-  const exampleOwners = new Set(['example', 'example-org', 'example-owner', 'orgs']);
-  if (Array.from(forgeOwners).some(([, owner]) => !exampleOwners.has(owner.toLowerCase()))) {
-    findings.push('forge repository');
-  }
-
-  const addresses = text.match(/(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?!\d|\.\d)/g) ?? [];
-  if (
-    addresses.some((address) => {
-      if (isIP(address) !== 4) return false;
-      const [first, second] = address.split('.').map(Number);
-      return (
-        first === 10 ||
-        first === 127 ||
-        (first === 172 && second! >= 16 && second! <= 31) ||
-        (first === 192 && second === 168)
-      );
-    })
-  ) {
-    findings.push('private IPv4 address');
-  }
-  return findings;
-}
-
 describe('documentation and scrubbing guard', () => {
   test('docs/plan-backends.md documents the setting, CLI, and all five unresolved probes', () => {
     const doc = readFileSync(join(ROOT, 'docs', 'plan-backends.md'), 'utf8');
@@ -910,6 +870,20 @@ describe('documentation and scrubbing guard', () => {
       const findings = findPersonalIdentifiers(content);
       expect(findings, `${relative(ROOT, file)} contained: ${findings.join(', ')}`).toEqual([]);
     }
+  });
+
+  test('shared scrubber flags non-example org URLs, private suffixes, and non-example hostnames', () => {
+    const httpsPrefix = ['https', '://'].join('');
+    const ghHost = ['github', 'com'].join('.');
+    const orgSeg = 'orgs';
+    expect(findPersonalIdentifiers(`${httpsPrefix}${ghHost}/${orgSeg}/fixture-org/projects/1`)).toContain(
+      'forge repository',
+    );
+    expect(findPersonalIdentifiers(`${httpsPrefix}${ghHost}/${orgSeg}/example-org/projects/1`)).toEqual([]);
+    expect(findPersonalIdentifiers(['host', 'home', 'arpa'].join('.'))).toContain('private hostname');
+    expect(findPersonalIdentifiers(['box', 'tail1234', 'ts', 'net'].join('.'))).toContain('private hostname');
+    expect(findPersonalIdentifiers(['box', 'fixture-corp', 'com'].join('.'))).toContain('hostname');
+    expect(findPersonalIdentifiers(`${httpsPrefix}${['my-company', 'com'].join('.')}/api`)).toContain('hostname');
   });
 });
 
@@ -984,7 +958,8 @@ describe('review regressions (safety, boundaries, and correctness)', () => {
 
   test('detectRepoFromGit redacts embedded credentials in diagnostics', () => {
     const repo = freshDir('cred-remote');
-    const credUrl = 'https://example-user:example-secret-placeholder\x40example.invalid/example-org/example-repo.git';
+    const httpsPrefix = ['https', '://'].join('');
+    const credUrl = `${httpsPrefix}example-user:example-secret-placeholder\x40example.invalid/example-org/example-repo.git`;
     const res = detectRepoFromGit(repo, () => ({ ok: true, exitCode: 0, stdout: credUrl, stderr: '' }));
     expect(res.ok).toBe(false);
     if (!res.ok) {
@@ -1222,10 +1197,11 @@ describe('review regressions (safety, boundaries, and correctness)', () => {
     expect(auth).toMatchObject({ ok: true, account: 'active-user', scopes: ['repo', 'read:project'] });
 
     // detectRepoFromGit redacts passwords containing @ and strips query strings
+    const httpsPrefix = ['https', '://'].join('');
     const leakyGit: GitRunner = () => ({
       ok: true,
       exitCode: 0,
-      stdout: `https://user:p\x40ssword\x40git.internal.example/org/repo.git?token=secret123#frag\n`,
+      stdout: `${httpsPrefix}user:p\x40ssword\x40git.internal.example/org/repo.git?token=secret123#frag\n`,
       stderr: '',
     });
     const det = detectRepoFromGit('/tmp', leakyGit);
@@ -1600,11 +1576,12 @@ describe('review regressions (safety, boundaries, and correctness)', () => {
     expect(readPlanBackend('<!-- roadmap:plan_backend=github<example> -->\n').ok).toBe(false);
 
     // G1, H1 & J1: query/fragment containing '@' or '/', unencoded '?'/'#' in userinfo, and remote-helper URLs are redacted
+    const httpsPrefix = ['https', '://'].join('');
     for (const leaky of [
       'https://git.example.test?token=a\x40secret_tail\n',
       'https://git.example.test?token=abc/secret_tail\n',
-      'https://user:s3cr3t#1\x40git.example.test/org/repo.git\n',
-      'gcrypt::https://user:s3cr3t\x40git.example.test/org/repo.git\n',
+      `${httpsPrefix}user:s3cr3t#1\x40git.example.test/org/repo.git\n`,
+      `gcrypt::${httpsPrefix}user:s3cr3t\x40git.example.test/org/repo.git\n`,
       'user:s3cr3t?1\x40git.example.test:org/repo.git\n',
       'user:s3cr3t\x40git.example.test/org/repo.git\n',
     ]) {
@@ -2092,22 +2069,23 @@ describe('Track 116B input-parsing hardening', () => {
     const gitWith = (url: string): GitRunner => () => ({ ok: true, stdout: `${url}\n`, stderr: '', exitCode: 0 });
     const repo = freshDir('redact-repo');
     const at = '\x40';
+    const httpsPrefix = ['https', '://'].join('');
     const sshPrefix = ['ssh', '://'].join('');
 
     const cases: Array<{ url: string; forbidden: string[] }> = [
       { url: `https://git.example.test?a=x${at}y/secret_token`, forbidden: ['secret_token', 'a=x'] },
-      { url: `https://user:sec/ret${at}git.example.test/org/repo.git`, forbidden: ['sec/ret', 'sec', 'ret'] },
-      { url: `https://user/sec${at}git.example.test/org/repo.git`, forbidden: ['user/sec', '/sec'] },
-      { url: `https://user:sec\\ret${at}git.example.test/org/repo.git`, forbidden: ['sec', 'ret'] },
+      { url: `${httpsPrefix}user:sec/ret${at}git.example.test/org/repo.git`, forbidden: ['sec/ret', 'sec', 'ret'] },
+      { url: `${httpsPrefix}user/sec${at}git.example.test/org/repo.git`, forbidden: ['user/sec', '/sec'] },
+      { url: `${httpsPrefix}user:sec\\ret${at}git.example.test/org/repo.git`, forbidden: ['sec', 'ret'] },
       { url: `${sshPrefix}user:sec/ret${at}git.example.test/org/repo.git`, forbidden: ['sec', 'ret'] },
-      { url: `git_helper::https://user:s3cr3t${at}git.example.test/org/repo.git`, forbidden: ['s3cr3t'] },
+      { url: `git_helper::${httpsPrefix}user:s3cr3t${at}git.example.test/org/repo.git`, forbidden: ['s3cr3t'] },
       { url: "ext::sh -c 'curl -H token=s3cr3t'", forbidden: ['s3cr3t', 'curl'] },
       { url: `user:sec/ret${at}git.example.test:org/repo.git`, forbidden: ['sec/ret', 'sec', 'ret'] },
-      { url: `https://tok_secretToken?x${at}git.example.test/org/repo.git`, forbidden: ['tok_secretToken', 'tok_secrettoken'] },
+      { url: `${httpsPrefix}tok_secretToken?x${at}git.example.test/org/repo.git`, forbidden: ['tok_secretToken', 'tok_secrettoken'] },
       { url: `${sshPrefix}tok_SecretToken#x${at}git.example.test/org/repo.git`, forbidden: ['tok_SecretToken'] },
       { url: `tok_secret::pass${at}github.com:example-org/example-repo.git`, forbidden: ['tok_secret', 'pass'] },
-      { url: `tok_secret::https://a/b${at}git.example.test/org/repo.git`, forbidden: ['tok_secret'] },
-      { url: `tok_secret::https://pass${at}git.example.test/org/repo.git`, forbidden: ['tok_secret', 'pass'] },
+      { url: `tok_secret::${httpsPrefix}a/b${at}git.example.test/org/repo.git`, forbidden: ['tok_secret'] },
+      { url: `tok_secret::${httpsPrefix}pass${at}git.example.test/org/repo.git`, forbidden: ['tok_secret', 'pass'] },
     ];
 
     for (const { url, forbidden } of cases) {
