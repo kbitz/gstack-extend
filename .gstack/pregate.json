@@ -356,7 +356,8 @@
       "tests/lib-pack.test.ts"
     ],
     "docs/compatibility.md": [
-      "tests/roadmap-gh.test.ts"
+      "tests/roadmap-gh.test.ts",
+      "tests/workflow-metrics.test.ts"
     ],
     "docs/delegated-review.md": [
       "tests/review-delegate.test.ts"

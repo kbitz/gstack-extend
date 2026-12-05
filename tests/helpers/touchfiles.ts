@@ -556,6 +556,7 @@ export const MANUAL_TOUCHFILES: Record<string, string[]> = {
     'tests/fixtures/run-usage/**',
     'docs/workflow-metrics.schema.json',
     'docs/telemetry.md',
+    'docs/compatibility.md',
     skill('review-and-prep'),
     skillRefs('review-and-prep'),
     skill('ship-and-land'),
