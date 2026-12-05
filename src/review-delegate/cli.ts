@@ -14,6 +14,7 @@ import { pathToFileURL } from 'node:url';
 import { UPSTREAM_HELPERS } from '../outside-review/cli';
 import { snapshotDiff, type Request } from '../outside-review/prompt';
 import type { Classifier } from '../outside-review/recovery';
+import { cleanGitEnv } from '../pregate-deps/graph';
 import { attackerInventory, delegateInventory, extendRoot, readTrusted } from '../upstream-check/cli';
 import {
   ATTACH_LIMIT, ATTACKER_PARTS, CONFIG_LIMIT, PARTS, RED_TEAM_FRAMING, SPECIALIST_PARTS, STDERR_LIMIT, STDOUT_LIMIT, TIMEOUT_EXIT, buildPrompt, callId, claimBody, decide, effectiveArgv, extractAdversarialChecklist, isAttachableSource, validateConfig,
@@ -218,7 +219,8 @@ function gitEnv(extra: Record<string, string> = {}): Record<string, string> {
 
 /** Collect changed attachable non-test source files at candidate, skipping blobs over ATTACH_LIMIT, binary blobs or invalid UTF-8. */
 function changedSources(repo: string, base: string, candidate: string): SourceFile[] | undefined {
-  const env = gitEnv();
+  // Match snapshotDiff's object and transport settings for every attached blob.
+  const env = { ...cleanGitEnv(process.env), GIT_NO_REPLACE_OBJECTS: '1', GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' };
   const maxBuffer = 64 * 1024 * 1024;
   const raw = spawnSync('git', ['-C', repo, 'diff', '--no-ext-diff', '--no-renames', '--raw', '-z', '--no-abbrev', base, candidate, '--'],
     { encoding: 'utf8', maxBuffer, env });

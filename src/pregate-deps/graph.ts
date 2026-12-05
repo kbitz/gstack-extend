@@ -190,6 +190,7 @@ export function cleanGitEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.Proces
   const kept = new Set([
     'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM',
     'GIT_NO_REPLACE_OBJECTS', 'GIT_NO_LAZY_FETCH', 'GIT_ALLOW_PROTOCOL',
+    'GIT_PROTOCOL_FROM_USER', 'GIT_TERMINAL_PROMPT',
   ]);
   return Object.fromEntries(Object.entries(env).filter(([k]) => !k.startsWith('GIT_') || kept.has(k)));
 }

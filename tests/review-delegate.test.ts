@@ -855,6 +855,23 @@ writeSync(1, 'NO_FINDINGS: none\\nRecommendation: merge because clean.\\n');
     expect(toolsLaunched.prompt).not.toContain('OUTSIDE-HUNK-MARKER');
   });
 
+  test('diff and source attachments use the same frozen Git objects', () => {
+    const s = setup('sibling', { alpha: { mode: 'inspect' } }, { testing: 'alpha' });
+    const file = 'src/app.ts';
+    const text = 'export const fixtureValue = 42;\n';
+    put(join(s.repo, file), text);
+    expect(git(s.repo, 'add', '--', file).status).toBe(0);
+    expect(git(s.repo, 'commit', '-qm', 'add source fixture').status).toBe(0);
+    s.candidate = git(s.repo, 'rev-parse', 'HEAD').stdout.trim();
+    expect(git(s.repo, 'replace', s.candidate, s.base).status).toBe(0);
+
+    expect(cli(runArgs(s, 'testing')).status).toBe(0);
+    const seen = JSON.parse(readFileSync(join(s.state, 'inspect.json'), 'utf8'));
+    const material = JSON.parse(seen.prompt.trimEnd().split('\n').at(-2)!);
+    expect(material.diff).toContain('+' + text.trimEnd());
+    expect(material.sources).toEqual([{ path: file, text }]);
+  });
+
   // Value: protects=settled labeling preserves severity and exempts safety claims before host triage; fails_when=the transport asks reviewers to demote findings or label safety claims settled; why_new=AC6 host prose alone cannot constrain the delivered prompt; seam=SETTLED_RULE (used by buildPrompt); no_claim=LLM compliance
   test('settled labeling preserves severity and excludes safety claims', () => {
     expect(SETTLED_RULE).toContain("Preserve each finding's ordinary severity.");

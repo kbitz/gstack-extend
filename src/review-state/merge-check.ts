@@ -318,6 +318,8 @@ export function runMergeCheck(argv: string[], options: { cwd: string; env: NodeJ
     GIT_NO_REPLACE_OBJECTS: '1',
     GIT_NO_LAZY_FETCH: options.env.GIT_NO_LAZY_FETCH,
     GIT_ALLOW_PROTOCOL: options.env.GIT_ALLOW_PROTOCOL,
+    GIT_PROTOCOL_FROM_USER: options.env.GIT_PROTOCOL_FROM_USER,
+    GIT_TERMINAL_PROMPT: options.env.GIT_TERMINAL_PROMPT,
   };
   let wroteCapture = false;
 

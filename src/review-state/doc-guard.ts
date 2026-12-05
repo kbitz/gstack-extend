@@ -218,6 +218,8 @@ export function runDocGuard(argv: string[], options: { cwd: string; env: NodeJS.
     GIT_NO_REPLACE_OBJECTS: '1',
     GIT_NO_LAZY_FETCH: options.env.GIT_NO_LAZY_FETCH,
     GIT_ALLOW_PROTOCOL: options.env.GIT_ALLOW_PROTOCOL,
+    GIT_PROTOCOL_FROM_USER: options.env.GIT_PROTOCOL_FROM_USER,
+    GIT_TERMINAL_PROMPT: options.env.GIT_TERMINAL_PROMPT,
   };
   for (const name of ['GIT_LITERAL_PATHSPECS', 'GIT_GLOB_PATHSPECS', 'GIT_NOGLOB_PATHSPECS', 'GIT_ICASE_PATHSPECS']) delete env[name];
   const started = performance.now();
