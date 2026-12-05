@@ -659,6 +659,49 @@ describe('read-only CLI gate', () => {
     expect(JSON.parse(withDecoy.stdout).satisfied).toBe(true);
     expect(withDecoy.stdout).toBe(clean.stdout);
   });
+  test('ignores git replace objects when verifying committed dispositions and running pregate', () => {
+    const checkNoReplaceUpstream = join(temp, `fake-upstream-noreplace-${crypto.randomUUID()}`);
+    cpSync(upstream, checkNoReplaceUpstream, { recursive: true });
+    const pregateLib = join(checkNoReplaceUpstream, 'lib/pregate');
+    write(join(pregateLib, 'check-env.ts'), `
+      export function checkNoReplace(env = process.env) {
+        if (env.GIT_NO_REPLACE_OBJECTS !== '1') throw new Error('missing GIT_NO_REPLACE_OBJECTS=1');
+      }
+    `);
+    cpSync(join(pregateLib, 'index.ts'), join(pregateLib, 'original-index.ts'));
+    write(join(pregateLib, 'index.ts'), `
+      export { CHECKS, readPregateFile, verdictOf } from './original-index';
+      import { verifyPregate as verify } from './original-index';
+      import { checkNoReplace } from './check-env';
+      export const verifyPregate = (...args) => { checkNoReplace(); return verify(...args); };
+    `);
+    write(join(pregateLib, 'context.ts'), `
+      import { checkNoReplace } from './check-env';
+      export const touchedFiles = () => { checkNoReplace(); return []; };
+    `);
+    write(join(checkNoReplaceUpstream, 'lib/pregate/checks/secrets.ts'), `
+      import { checkNoReplace } from '../check-env';
+      export const addedLines = (ctx) => {
+        checkNoReplace();
+        checkNoReplace(ctx.env);
+        return ${JSON.stringify(parts)};
+      };
+    `);
+    const f = setup();
+    const headBlob = git(f.repo, 'rev-parse', `HEAD:${DISPOSITIONS}`);
+    const edited = JSON.stringify({
+      version: 1,
+      entries: entries.map((e, i) => i === 0 ? { ...e, reason: `${e.reason} (uncommitted)` } : e),
+    }, null, 2) + '\n';
+    write(join(f.repo, DISPOSITIONS), edited);
+    const editedBlob = git(f.repo, 'hash-object', '-w', join(f.repo, DISPOSITIONS));
+    git(f.repo, 'replace', headBlob, editedBlob);
+    const r = run(f.repo, checkNoReplaceUpstream, f.record);
+    expect(r.status).toBe(1);
+    const output = JSON.parse(r.stdout);
+    expect(output.satisfied).toBe(false);
+    expect(output.errors).toContain('dispositions must be committed and unchanged from HEAD');
+  });
   test('uncommitted approvals, other failures, missing checks, stale tree/head/base and remote obligations block', () => {
     const cases = [
       (f: ReturnType<typeof setup>) => write(join(f.repo, DISPOSITIONS), JSON.stringify({ version: 1, entries })),

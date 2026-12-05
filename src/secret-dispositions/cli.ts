@@ -14,23 +14,32 @@ const PR_URL_RE = /^https:\/\/github\.com\/[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9.
 
 type RedactJson = { findings: ScanFinding[]; counts: { HIGH: number; MEDIUM: number; LOW: number; WARN: number }; repoVisibility: string; oversize: boolean };
 
+function pregateGitEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return { ...cleanGitEnv(source), GIT_NO_REPLACE_OBJECTS: '1' };
+}
+
 function git(...argv: string[]): string {
-  const r = spawnSync('git', argv, { encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024, env: cleanGitEnv(process.env) });
+  const r = spawnSync('git', argv, { encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024, env: pregateGitEnv(process.env) });
   if (r.status !== 0) throw new Error(`git ${argv[0]} failed; evidence unavailable`);
   return r.stdout.replace(/\n$/, '');
 }
 
 function withPregateGitEnv<T>(run: (env: NodeJS.ProcessEnv) => T): T {
   // The installed synchronous pregate helpers also make implicit Git calls.
-  const env = cleanGitEnv(process.env);
+  const env = pregateGitEnv(process.env);
   const removed = Object.entries(process.env).filter(([name]) => !Object.hasOwn(env, name));
+  const hadNoReplace = Object.hasOwn(process.env, 'GIT_NO_REPLACE_OBJECTS');
+  const prevNoReplace = process.env.GIT_NO_REPLACE_OBJECTS;
   try {
     for (const [name] of removed) delete process.env[name];
+    process.env.GIT_NO_REPLACE_OBJECTS = '1';
     return run(env);
   } finally {
     for (const [name, value] of removed) {
       if (value !== undefined) process.env[name] = value;
     }
+    if (hadNoReplace && prevNoReplace !== undefined) process.env.GIT_NO_REPLACE_OBJECTS = prevNoReplace;
+    else delete process.env.GIT_NO_REPLACE_OBJECTS;
   }
 }
 
@@ -207,7 +216,7 @@ export async function main(args: string[]) {
   const entries = dispositionText === undefined ? [] : parseEntries(JSON.parse(dispositionText));
   if (dispositionText !== undefined) {
     // An entry becomes reusable only after an approved edit is committed, not merely staged.
-    const committed = spawnSync('git', ['show', `HEAD:${DISPOSITIONS}`], { encoding: 'utf8', timeout: 15_000, env: cleanGitEnv(process.env) });
+    const committed = spawnSync('git', ['show', `HEAD:${DISPOSITIONS}`], { encoding: 'utf8', timeout: 15_000, env: pregateGitEnv(process.env) });
     if (committed.status !== 0 || committed.stdout !== dispositionText) errors.push('dispositions must be committed and unchanged from HEAD');
   }
   const secrets = raw.checks.find((c: Check) => c.id === 'secrets');
