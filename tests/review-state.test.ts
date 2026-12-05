@@ -10522,6 +10522,21 @@ describe('review-state merge-check', () => {
     }
   });
 
+  test('ignores inherited GIT_DIR and worktree redirection pointing at another repository', () => {
+    const merge = sharedEdits();
+    const decoy = makeEmptyRepo(baseTmp);
+    const decoyEnv = {
+      ...GIT_ENV,
+      GIT_DIR: join(decoy, '.git'),
+      GIT_WORK_TREE: decoy,
+      GIT_INDEX_FILE: join(decoy, '.git', 'index'),
+      GIT_COMMON_DIR: join(decoy, '.git'),
+    };
+    const clean = run(merge, attempt(merge).args);
+    expect(clean).toMatchObject(verdict);
+    expect(run(merge, attempt(merge).args, undefined, decoyEnv)).toEqual(clean);
+  });
+
   test('maps patch-id failures, declines a zero merge-base count, and compares both path lists lazily', () => {
     const merge = sharedEdits();
     const real = createMergeCheckGitRunner(merge.cwd);
@@ -11006,6 +11021,21 @@ describe('review-state doc-guard', () => {
       result: 'fail', guard: ['forward'], forward: ['[unsafe path]', 'docs/café.md', 'docs/good.md'],
     });
     expect(hits(dir, 'forward')).toEqual(Buffer.concat([Buffer.from('docs/a;bad.md\0docs/café.md\0docs/good.md\0'), rawPath, Buffer.from([0])]));
+  });
+
+  test('ignores inherited GIT_DIR and worktree redirection pointing at another repository', () => {
+    const merge = fixture();
+    const decoy = makeEmptyRepo(baseTmp);
+    const decoyEnv = {
+      ...GIT_ENV,
+      GIT_DIR: join(decoy, '.git'),
+      GIT_WORK_TREE: decoy,
+      GIT_INDEX_FILE: join(decoy, '.git', 'index'),
+      GIT_COMMON_DIR: join(decoy, '.git'),
+    };
+    const clean = run(merge.cwd, attempt(merge).args);
+    expect(clean.result).toBe('pass');
+    expect(run(merge.cwd, attempt(merge).args, undefined, decoyEnv)).toEqual(clean);
   });
 
   test('treats filter, symlink and gitlink documents as hits without a literal match', () => {

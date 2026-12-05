@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { cleanGitEnv } from '../pregate-deps/graph';
 
 export type Phase = 'challenge' | 'structured';
 export interface Request {
@@ -42,8 +43,8 @@ export const bytes = (text: string) => Buffer.byteLength(text, 'utf8');
 export function snapshotDiff(request: Request): string {
   if (!['full', 'delta'].includes(request.scope) || !/^[a-f0-9]{40}$/.test(request.base)
     || !/^[a-f0-9]{40}$/.test(request.candidate)) throw new Error('Expected full SHA snapshot endpoints and full|delta scope');
-  return execFileSync('git', ['-C', request.repo, 'diff', '--no-ext-diff', '--no-textconv', '--binary', '--no-renames', request.base, request.candidate, '--'],
-    { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+  return execFileSync('git', ['--no-replace-objects', '-C', request.repo, 'diff', '--no-ext-diff', '--no-textconv', '--binary', '--no-renames', request.base, request.candidate, '--'],
+    { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, env: cleanGitEnv(process.env) });
 }
 
 export function prepare(request: Request, diff: string) {

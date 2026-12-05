@@ -556,9 +556,9 @@ function fixture() {
   git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'fixture approvals and examples');
   return { repo, base, head: git(repo, 'rev-parse', 'HEAD') };
 }
-function run(repo: string, upstream: string, record: string, stage = 'all') {
+function run(repo: string, upstream: string, record: string, stage = 'all', env?: NodeJS.ProcessEnv) {
   return spawnSync(join(root, 'bin/secret-dispositions'), ['--gstack-root', upstream, '--pregate', record, '--stage', stage],
-    { cwd: repo, encoding: 'utf8', timeout: 60_000 });
+    { cwd: repo, encoding: 'utf8', timeout: 60_000, ...(env ? { env } : {}) });
 }
 
 describe('read-only CLI gate', () => {
@@ -612,6 +612,95 @@ describe('read-only CLI gate', () => {
     expect(output.raw_sha256).toBe(sha256(before));
     expect(readFileSync(f.record, 'utf8')).toBe(before);
     expect(readFileSync(join(f.repo, DISPOSITIONS), 'utf8')).toBe(approvals);
+  });
+  test('ignores inherited GIT_DIR throughout pregate', () => {
+    const checkEnvUpstream = join(temp, `fake-upstream-env-${crypto.randomUUID()}`);
+    cpSync(upstream, checkEnvUpstream, { recursive: true });
+    const pregateLib = join(checkEnvUpstream, 'lib/pregate');
+    write(join(pregateLib, 'check-env.ts'), `
+      export function checkEnv(env = process.env) {
+        const overrides = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR'];
+        if (overrides.some(name => env[name] !== undefined)) throw new Error('upstream inherited a Git override');
+      }
+    `);
+    cpSync(join(pregateLib, 'index.ts'), join(pregateLib, 'original-index.ts'));
+    write(join(pregateLib, 'index.ts'), `
+      export { CHECKS, readPregateFile, verdictOf } from './original-index';
+      import { verifyPregate as verify } from './original-index';
+      import { checkEnv } from './check-env';
+      export const verifyPregate = (...args) => { checkEnv(); return verify(...args); };
+    `);
+    write(join(pregateLib, 'context.ts'), `
+      import { checkEnv } from './check-env';
+      export const touchedFiles = () => { checkEnv(); return []; };
+    `);
+    write(join(checkEnvUpstream, 'lib/pregate/checks/secrets.ts'), `
+      import { checkEnv } from '../check-env';
+      export const addedLines = (ctx) => {
+        checkEnv();
+        if (!ctx.env) throw new Error('missing explicit env for addedLines');
+        checkEnv(ctx.env);
+        return ${JSON.stringify(parts)};
+      };
+    `);
+    const f = setup();
+    const decoy = makeEmptyRepo(temp);
+    const decoyEnv = {
+      ...process.env,
+      GIT_DIR: join(decoy, '.git'),
+      GIT_WORK_TREE: decoy,
+      GIT_INDEX_FILE: join(decoy, '.git', 'index'),
+      GIT_COMMON_DIR: join(decoy, '.git'),
+    };
+    const clean = run(f.repo, checkEnvUpstream, f.record);
+    const withDecoy = run(f.repo, checkEnvUpstream, f.record, 'all', decoyEnv);
+    expect(clean.status).toBe(0);
+    expect(withDecoy.status).toBe(0);
+    expect(JSON.parse(withDecoy.stdout).satisfied).toBe(true);
+    expect(withDecoy.stdout).toBe(clean.stdout);
+  });
+  test('ignores git replace objects when verifying committed dispositions and running pregate', () => {
+    const checkNoReplaceUpstream = join(temp, `fake-upstream-noreplace-${crypto.randomUUID()}`);
+    cpSync(upstream, checkNoReplaceUpstream, { recursive: true });
+    const pregateLib = join(checkNoReplaceUpstream, 'lib/pregate');
+    write(join(pregateLib, 'check-env.ts'), `
+      export function checkNoReplace(env = process.env) {
+        if (env.GIT_NO_REPLACE_OBJECTS !== '1') throw new Error('missing GIT_NO_REPLACE_OBJECTS=1');
+      }
+    `);
+    cpSync(join(pregateLib, 'index.ts'), join(pregateLib, 'original-index.ts'));
+    write(join(pregateLib, 'index.ts'), `
+      export { CHECKS, readPregateFile, verdictOf } from './original-index';
+      import { verifyPregate as verify } from './original-index';
+      import { checkNoReplace } from './check-env';
+      export const verifyPregate = (...args) => { checkNoReplace(); return verify(...args); };
+    `);
+    write(join(pregateLib, 'context.ts'), `
+      import { checkNoReplace } from './check-env';
+      export const touchedFiles = () => { checkNoReplace(); return []; };
+    `);
+    write(join(checkNoReplaceUpstream, 'lib/pregate/checks/secrets.ts'), `
+      import { checkNoReplace } from '../check-env';
+      export const addedLines = (ctx) => {
+        checkNoReplace();
+        checkNoReplace(ctx.env);
+        return ${JSON.stringify(parts)};
+      };
+    `);
+    const f = setup();
+    const headBlob = git(f.repo, 'rev-parse', `HEAD:${DISPOSITIONS}`);
+    const edited = JSON.stringify({
+      version: 1,
+      entries: entries.map((e, i) => i === 0 ? { ...e, reason: `${e.reason} (uncommitted)` } : e),
+    }, null, 2) + '\n';
+    write(join(f.repo, DISPOSITIONS), edited);
+    const editedBlob = git(f.repo, 'hash-object', '-w', join(f.repo, DISPOSITIONS));
+    git(f.repo, 'replace', headBlob, editedBlob);
+    const r = run(f.repo, checkNoReplaceUpstream, f.record);
+    expect(r.status).toBe(1);
+    const output = JSON.parse(r.stdout);
+    expect(output.satisfied).toBe(false);
+    expect(output.errors).toContain('dispositions must be committed and unchanged from HEAD');
   });
   test('uncommitted approvals, other failures, missing checks, stale tree/head/base and remote obligations block', () => {
     const cases = [
@@ -1156,6 +1245,32 @@ if (mode === 'wrong-exit-second' && call === 2) process.exitCode = 3;
     expect(out.known_safe.map((k: { id: string; context: string }) => [k.id, k.context])).toEqual([
       ['pii.cc', 'evidence-dir'],
     ]);
+  });
+
+  test('ignores inherited GIT_DIR and worktree redirection pointing at another repository', () => {
+    const repo = makeEmptyRepo(temp), homeDir = mkdtempSync(join(temp, 'home-decoy-'));
+    const decoy = makeEmptyRepo(temp);
+    const bodyFile = join(temp, `body-decoy-${crypto.randomUUID()}.md`);
+    writeFileSync(bodyFile, 'Clean body with no findings.\n');
+    const args = ['--gstack-root', fakeUpstream, '--from-file', bodyFile];
+    const clean = runScanText(repo, homeDir, args);
+    const envCheckingUpstream = mkdtempSync(join(temp, 'redact-env-'));
+    const envCheckingRedact = join(envCheckingUpstream, 'bin', 'gstack-redact');
+    write(envCheckingRedact, `#!/usr/bin/env bash
+[ "$GIT_DIR" = "$EXPECTED_GIT_DIR" ] && [ -n "$GIT_DIR" ] || exit 1
+echo '{"findings":[],"counts":{"HIGH":0,"MEDIUM":0,"LOW":0,"WARN":0},"repoVisibility":"unknown","oversize":false}'
+`);
+    chmodSync(envCheckingRedact, 0o755);
+    const withDecoy = runScanText(repo, homeDir, ['--gstack-root', envCheckingUpstream, '--from-file', bodyFile], {
+      GIT_DIR: join(decoy, '.git'),
+      GIT_WORK_TREE: decoy,
+      GIT_INDEX_FILE: join(decoy, '.git', 'index'),
+      GIT_COMMON_DIR: join(decoy, '.git'),
+      EXPECTED_GIT_DIR: join(decoy, '.git'),
+    });
+    expect(clean.status).toBe(0);
+    expect(withDecoy.status).toBe(0);
+    expect(withDecoy.stdout).toBe(clean.stdout);
   });
 
   test('(b) similar numbers outside the bound contexts still flag with exit 2', () => {

@@ -729,6 +729,62 @@ describe('--scan-state git_inferred_freshness state-region scoping', () => {
     expect(scanFreshness(repo)).toBe(2);
   });
 
+  test('ignores inherited GIT_DIR and worktree redirection for both explicit-repo and cwd-inferred paths', () => {
+    const repo = makeEmptyRepo(baseTmp);
+    const commit = makeCommitter(repo);
+    commit(
+      {
+        'docs/ROADMAP.md': [
+          '# Roadmap',
+          '',
+          '## Current Plan',
+          '',
+          '### Group 1: Planned work',
+          '',
+          '#### Track 1A: Active track',
+          '- **Active current plan task** `src/active.ts`',
+          '',
+        ].join('\n'),
+      },
+      'seed roadmap with active task',
+    );
+    commit({ 'src/active.ts': 'export const a = 1;\n' }, 'feat: land Track 1A work');
+    const expected = scanFreshness(repo);
+    expect(expected).toBe(1);
+
+    const decoy = makeEmptyRepo(baseTmp);
+    const decoyEnv = {
+      GIT_DIR: join(decoy, '.git'),
+      GIT_WORK_TREE: decoy,
+      GIT_INDEX_FILE: join(decoy, '.git', 'index'),
+      GIT_COMMON_DIR: join(decoy, '.git'),
+    };
+
+    const explicitRes = runBin(AUDIT, ['--scan-state', repo], {
+      home: homeDir,
+      gstackExtendDir: ROOT,
+      gstackExtendStateDir: stateDir,
+      cwd: baseTmp,
+      timeout: 10_000,
+      extraEnv: decoyEnv,
+    });
+    expect(explicitRes.exitCode).toBe(0);
+    expect(explicitRes.stderr).toBe('');
+    expect((JSON.parse(explicitRes.stdout) as { signals: { git_inferred_freshness: number } }).signals.git_inferred_freshness).toBe(expected);
+
+    const inferredRes = runBin(AUDIT, ['--scan-state'], {
+      home: homeDir,
+      gstackExtendDir: ROOT,
+      gstackExtendStateDir: stateDir,
+      cwd: repo,
+      timeout: 10_000,
+      extraEnv: decoyEnv,
+    });
+    expect(inferredRes.exitCode).toBe(0);
+    expect(inferredRes.stderr).toBe('');
+    expect((JSON.parse(inferredRes.stdout) as { signals: { git_inferred_freshness: number } }).signals.git_inferred_freshness).toBe(expected);
+  });
+
   test('ignores non-active regions, v1 roadmaps, and resets curTrack across group boundaries', () => {
     const repo = makeEmptyRepo(baseTmp);
     const commit = makeCommitter(repo);

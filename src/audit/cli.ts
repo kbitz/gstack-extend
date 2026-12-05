@@ -165,7 +165,7 @@ export function buildAuditCtx(args: {
   argv: Argv;
 }): AuditCtx {
   const { repoRoot, extendDir, argv } = args;
-  const git = createGitGateway({ cwd: repoRoot });
+  const git = createGitGateway({ cwd: repoRoot, isolateEnv: true });
 
   const todosPath = findDoc(repoRoot, 'TODOS.md');
   const roadmapPath = findDoc(repoRoot, 'ROADMAP.md');
@@ -730,7 +730,7 @@ export function main(argv: string[]): { stdout: string; exitCode: number } {
   const args = parseArgs(argv);
   let repoRoot = args.repoRoot;
   if (repoRoot === null) {
-    const gw = createGitGateway({ cwd: process.cwd() });
+    const gw = createGitGateway({ cwd: process.cwd(), isolateEnv: true });
     repoRoot = gw.toplevel() ?? process.cwd();
   }
 

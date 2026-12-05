@@ -598,6 +598,9 @@
     "src/pregate-deps/**": [
       "tests/pregate-deps.test.ts"
     ],
+    "src/pregate-deps/graph.ts": [
+      "tests/secret-dispositions.test.ts"
+    ],
     "src/review-state/**": [
       "tests/telemetry.test.ts",
       "tests/workflow-metrics.test.ts"

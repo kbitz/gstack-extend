@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { pathToFileURL } from 'node:url';
 import { DISPOSITIONS, evaluate, parseEntries, safePath, sha256, type Check, type Part } from './evaluate';
 import { countsFor, decide, eligibleComponent, exitFor, knownComponents, maskComponents, type ScanFinding } from './scan-text';
+import { cleanGitEnv } from '../pregate-deps/graph';
 
 const HELP = 'Usage: secret-dispositions --gstack-root <trusted-installed-gstack> --pregate <raw-pregate.json> [--stage all|preflight]\n'
   + '       secret-dispositions scan-text --gstack-root <trusted-installed-gstack> --from-file <file> [--evidence-dir <dir>] [--pr-url <url>]\n'
@@ -13,10 +14,33 @@ const PR_URL_RE = /^https:\/\/github\.com\/[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9.
 
 type RedactJson = { findings: ScanFinding[]; counts: { HIGH: number; MEDIUM: number; LOW: number; WARN: number }; repoVisibility: string; oversize: boolean };
 
+function pregateGitEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return { ...cleanGitEnv(source), GIT_NO_REPLACE_OBJECTS: '1' };
+}
+
 function git(...argv: string[]): string {
-  const r = spawnSync('git', argv, { encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
+  const r = spawnSync('git', argv, { encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024, env: pregateGitEnv(process.env) });
   if (r.status !== 0) throw new Error(`git ${argv[0]} failed; evidence unavailable`);
   return r.stdout.replace(/\n$/, '');
+}
+
+function withPregateGitEnv<T>(run: (env: NodeJS.ProcessEnv) => T): T {
+  // The installed synchronous pregate helpers also make implicit Git calls.
+  const env = pregateGitEnv(process.env);
+  const removed = Object.entries(process.env).filter(([name]) => !Object.hasOwn(env, name));
+  const hadNoReplace = Object.hasOwn(process.env, 'GIT_NO_REPLACE_OBJECTS');
+  const prevNoReplace = process.env.GIT_NO_REPLACE_OBJECTS;
+  try {
+    for (const [name] of removed) delete process.env[name];
+    process.env.GIT_NO_REPLACE_OBJECTS = '1';
+    return run(env);
+  } finally {
+    for (const [name, value] of removed) {
+      if (value !== undefined) process.env[name] = value;
+    }
+    if (hadNoReplace && prevNoReplace !== undefined) process.env.GIT_NO_REPLACE_OBJECTS = prevNoReplace;
+    else delete process.env.GIT_NO_REPLACE_OBJECTS;
+  }
 }
 
 function trustedRoot(gstackRootFlag: string): { repo: string; root: string } {
@@ -161,7 +185,7 @@ export async function main(args: string[]) {
   const { file: raw } = readPregateFile(rawPath);
   if (!raw) throw new Error('invalid raw pregate schema');
   const errors: string[] = [];
-  const verified = verifyPregate(repo, raw);
+  const verified = withPregateGitEnv(() => verifyPregate(repo, raw));
   if (!verified.current) errors.push('raw pregate tree is stale or unavailable');
   const expected = CHECKS.filter((c: { stage: string }) => stage === 'all' || c.stage === stage).map((c: Check) => c.id).sort();
   const actual = raw.checks.map((c: Check) => c.id).sort();
@@ -192,14 +216,15 @@ export async function main(args: string[]) {
   const entries = dispositionText === undefined ? [] : parseEntries(JSON.parse(dispositionText));
   if (dispositionText !== undefined) {
     // An entry becomes reusable only after an approved edit is committed, not merely staged.
-    const committed = spawnSync('git', ['show', `HEAD:${DISPOSITIONS}`], { encoding: 'utf8', timeout: 15_000 });
+    const committed = spawnSync('git', ['show', `HEAD:${DISPOSITIONS}`], { encoding: 'utf8', timeout: 15_000, env: pregateGitEnv(process.env) });
     if (committed.status !== 0 || committed.stdout !== dispositionText) errors.push('dispositions must be committed and unchanged from HEAD');
   }
   const secrets = raw.checks.find((c: Check) => c.id === 'secrets');
   if (!secrets) throw new Error('raw secrets check is missing');
   const mergeBase = git('merge-base', `refs/remotes/origin/${base[1]}`, 'HEAD');
   const parts: Part[] = secrets.status === 'fail'
-    ? addedLines({ repoRoot: repo, mergeBase, touched: touchedFiles(repo, mergeBase), env: process.env }) : [];
+    ? withPregateGitEnv(env => addedLines({ repoRoot: repo, mergeBase, touched: touchedFiles(repo, mergeBase), env }))
+    : [];
   const sources = new Map<string, string>();
   for (const file of new Set([...entries.map(e => e.path), ...parts.map(p => p.file)])) {
     const text = readSource(file);
@@ -208,7 +233,7 @@ export async function main(args: string[]) {
   const result = evaluate(secrets, parts, entries, sources);
   errors.push(...result.errors);
   // Recheck after collection so an edit during evaluation cannot produce a passing receipt.
-  if (!verifyPregate(repo, raw).current || readFileSync(rawPath, 'utf8') !== rawBytes) errors.push('evidence changed during evaluation');
+  if (!withPregateGitEnv(() => verifyPregate(repo, raw)).current || readFileSync(rawPath, 'utf8') !== rawBytes) errors.push('evidence changed during evaluation');
   const satisfied = errors.length === 0 && result.satisfied;
   const ids = result.matched.map(m => m.entry);
   console.log(JSON.stringify({ version: 1, satisfied, raw_verdict: raw.verdict, raw_secrets: secrets.status,

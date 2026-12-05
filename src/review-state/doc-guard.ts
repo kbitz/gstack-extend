@@ -3,6 +3,7 @@ import { closeSync, lstatSync, mkdtempSync, openSync, readFileSync, rmSync, writ
 import { basename, isAbsolute, join, resolve } from 'node:path';
 import { createMergeCheckGitRunner, displayPath, evidenceDirectoryState, isAbsoluteNulFree, mergeCheckDiffArgs, nulPaths, readRegularInput, repoPath, spawnCause, type GitRunner } from './merge-check.ts';
 import { isObj, truncate80 } from './state.ts';
+import { cleanGitEnv } from './store.ts';
 
 export const DOC_GUARD_USAGE = 'bin/review-state doc-guard --merge SHA --base-tip SHA --head SHA --evidence DIR --audit-id ID --doc-roots FILE --snapshot FILE --contracts FILE (--product-spec PATH | --no-product-spec)';
 export const docGuardUsageFix = 'Rerun as: ' + DOC_GUARD_USAGE + ' (see doc-guard --help). Apply the guard decline rule after at most one corrected retry in a fresh evidence directory. This is not a run-state failure.';
@@ -211,7 +212,15 @@ function pack(items: string[], separator: string): Buffer {
 export function runDocGuard(argv: string[], options: { cwd: string; env: NodeJS.ProcessEnv; runGit?: GitRunner }): DocGuardResult {
   const { merge, head, baseTip, auditId, productSpec, evidence, docRoots, snapshot, contracts } = parseArgs(argv);
   const binding: Binding = { merge, head, baseTip, auditId, productSpec, docRootsSha256: null, snapshotSha256: null, contractsSha256: null };
-  const env = { ...options.env, GIT_DIFF_OPTS: '' };
+  const env = {
+    ...cleanGitEnv(options.env),
+    GIT_DIFF_OPTS: '',
+    GIT_NO_REPLACE_OBJECTS: '1',
+    GIT_NO_LAZY_FETCH: options.env.GIT_NO_LAZY_FETCH,
+    GIT_ALLOW_PROTOCOL: options.env.GIT_ALLOW_PROTOCOL,
+    GIT_PROTOCOL_FROM_USER: options.env.GIT_PROTOCOL_FROM_USER,
+    GIT_TERMINAL_PROMPT: options.env.GIT_TERMINAL_PROMPT,
+  };
   for (const name of ['GIT_LITERAL_PATHSPECS', 'GIT_GLOB_PATHSPECS', 'GIT_NOGLOB_PATHSPECS', 'GIT_ICASE_PATHSPECS']) delete env[name];
   const started = performance.now();
   let runGit = options.runGit ?? createMergeCheckGitRunner(options.cwd);

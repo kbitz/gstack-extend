@@ -124,7 +124,7 @@ export const MANUAL_TOUCHFILES: Record<string, string[]> = {
     'CLAUDE.md',
     'package.json',
   ],
-  'tests/secret-dispositions.test.ts': ['bin/secret-dispositions', 'bin/lib/bun-prereq.sh', 'src/secret-dispositions/**', '.gstack/secret-dispositions.json', skill('review-and-prep'), skill('ship-and-land'), 'docs/secret-dispositions.md'],
+  'tests/secret-dispositions.test.ts': ['bin/secret-dispositions', 'bin/lib/bun-prereq.sh', 'src/secret-dispositions/**', 'src/pregate-deps/graph.ts', '.gstack/secret-dispositions.json', skill('review-and-prep'), skill('ship-and-land'), 'docs/secret-dispositions.md'],
   'tests/outside-review.test.ts': ['bin/outside-review', 'bin/lib/bun-prereq.sh', skill('review-and-prep'), skillRefs('review-and-prep'), 'docs/outside-review.md', 'docs/telemetry.md'],
   'tests/review-state.test.ts': [
     'bin/review-state', 'bin/lib/bun-prereq.sh', 'bin/gstack-extend-telemetry',

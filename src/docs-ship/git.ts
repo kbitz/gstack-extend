@@ -3,6 +3,7 @@
  * (merge-base to head), hunks, blobs at a revision and tracked files.
  */
 import { spawnSync } from 'node:child_process';
+import { cleanGitEnv } from '../pregate-deps/graph.ts';
 
 export class Refusal extends Error {
   constructor(public code: string, message: string, public fix: string, public exit = 3) {
@@ -15,11 +16,11 @@ export type Git = (args: string[], allowFail?: boolean) => GitResult;
 
 export function gitIn(cwd: string): Git {
   return (args, allowFail = false) => {
-    const r = spawnSync('git', ['-c', 'core.quotepath=off', '--no-pager', '--literal-pathspecs', ...args], {
+    const r = spawnSync('git', ['-c', 'core.quotepath=off', '-c', 'core.fsmonitor=false', '--no-pager', '--literal-pathspecs', '--no-replace-objects', ...args], {
       cwd,
       encoding: 'utf8',
       maxBuffer: 256 * 1024 * 1024,
-      env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' },
+      env: { ...cleanGitEnv(process.env), GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' },
     });
     const code = r.status ?? 1;
     if (code !== 0 && !allowFail) {
