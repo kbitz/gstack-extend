@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.148.2] - 2026-12-05
+
+### Changed
+
+- The compatibility catalog now pins the versions it records for workflow metrics.
+
 ## [0.148.1] - 2026-12-04
 
 ### Fixed
