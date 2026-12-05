@@ -4933,6 +4933,7 @@ describe('Track 121A compatibility catalog version pin', () => {
     ordinaryRequestVersions: number[];
     passRequestVersions: number[];
   };
+  const storedOpToken = /(`v:\s*(\d+)`)\s*\(`([^`]+)`\)/g;
 
   function extractWorkflowMetricsPromiseCell(compatDoc: string): string {
     const headingMatch = /^## Stable surfaces[ \t]*$/m.exec(compatDoc);
@@ -4979,16 +4980,16 @@ describe('Track 121A compatibility catalog version pin', () => {
     const storedClause = storedMatch[1]!;
     const storedVersions = parseVersionList(storedClause, 'stored records');
     const storedOps: Record<number, string> = {};
-    for (const match of storedClause.matchAll(/`v:\s*(\d+)`\s*\(`([^`]+)`\)/g)) {
-      const version = Number(match[1]);
-      const op = match[2]!;
+    for (const match of storedClause.matchAll(storedOpToken)) {
+      const version = Number(match[2]);
+      const op = match[3]!;
       if (storedOps[version] !== undefined) {
         throw new Error(`Duplicate op label for stored record v:${version}`);
       }
       storedOps[version] = op;
     }
 
-    const ordinaryMatch = /ordinary producer requests\s+([^,;]+)/i.exec(cell);
+    const ordinaryMatch = /ordinary producer requests\s+([^;]+?)\s*[,;]\s*`pass`\s+requests/i.exec(cell);
     if (!ordinaryMatch) throw new Error(`Missing ordinary producer requests clause in compatibility cell: ${cell}`);
     const ordinaryRequestVersions = parseVersionList(ordinaryMatch[1]!, 'ordinary producer requests');
 
@@ -5084,6 +5085,11 @@ describe('Track 121A compatibility catalog version pin', () => {
     expect(helperPassVersions).toEqual(fromSchema.passRequestVersions);
   });
 
+  test('ordinary request parsing includes versions separated by a comma', () => {
+    const cell = 'workflow metrics stored records `v: 1`; ordinary producer requests `v: 1`, `v: 2`, `pass` requests `v: 1`';
+    expect(parseCompatVersions(cell).ordinaryRequestVersions).toEqual([1, 2]);
+  });
+
   test('parser catches pre-fix drift, missing op labels, and future schema bumps', () => {
     const compatDoc = readFileSync(join(ROOT, 'docs/compatibility.md'), 'utf8');
     const liveCell = extractWorkflowMetricsPromiseCell(compatDoc);
@@ -5099,28 +5105,41 @@ describe('Track 121A compatibility catalog version pin', () => {
     expect(preFix.passRequestVersions).toEqual([1, 2, 3]);
     expect(preFix.passRequestVersions).not.toEqual(fromSchema.passRequestVersions);
 
-    const missingOpCell = liveCell.replace(' (`finding-cycles`)', '');
+    const remainingOps = { ...fromSchema.storedOps };
+    const removedVersion = Object.keys(remainingOps).map(Number).at(-1)!;
+    delete remainingOps[removedVersion];
+    const missingOpCell = liveCell.replace(storedOpToken, (match, token, version) =>
+      Number(version) === removedVersion ? token : match,
+    );
     expect(missingOpCell).not.toBe(liveCell);
     const missingOp = parseCompatVersions(missingOpCell);
-    expect(missingOp.storedOps).toEqual({ 2: 'usage' });
+    expect(missingOp.storedOps).toEqual(remainingOps);
     expect(missingOp.storedOps).not.toEqual(fromSchema.storedOps);
 
     const bumpedStoredSchema = structuredClone(schema);
-    bumpedStoredSchema.oneOf.push({ $ref: '#/definitions/record_v4' });
-    bumpedStoredSchema.definitions.record_v4 = {
+    const nextStoredVersion = fromSchema.storedVersions.at(-1)! + 1;
+    const nextRecord = `record_v${nextStoredVersion}`;
+    const nextOp = `future-metric-v${nextStoredVersion}`;
+    bumpedStoredSchema.oneOf.push({ $ref: `#/definitions/${nextRecord}` });
+    bumpedStoredSchema.definitions[nextRecord] = {
       type: 'object',
       properties: {
-        v: { type: 'integer', const: 4 },
-        op: { type: 'string', const: 'future-metric' },
+        v: { type: 'integer', const: nextStoredVersion },
+        op: { type: 'string', const: nextOp },
       },
     };
     const bumpedStored = extractSchemaVersions(bumpedStoredSchema);
+    expect(bumpedStored.storedVersions).toEqual([...fromSchema.storedVersions, nextStoredVersion]);
+    expect(bumpedStored.storedOps).toEqual({ ...fromSchema.storedOps, [nextStoredVersion]: nextOp });
     expect(bumpedStored.storedVersions).not.toEqual(fromCompat.storedVersions);
     expect(bumpedStored.storedOps).not.toEqual(fromCompat.storedOps);
 
     const bumpedPassSchema = structuredClone(schema);
-    bumpedPassSchema.definitions.pass_request_base.properties.v.enum.push(5);
+    const nextPassVersion = fromSchema.passRequestVersions.at(-1)! + 1;
+    const bumpedPassVersions = [...fromSchema.passRequestVersions, nextPassVersion];
+    bumpedPassSchema.definitions.pass_request_base.properties.v = { type: 'integer', enum: bumpedPassVersions };
     const bumpedPass = extractSchemaVersions(bumpedPassSchema);
+    expect(bumpedPass.passRequestVersions).toEqual(bumpedPassVersions);
     expect(bumpedPass.passRequestVersions).not.toEqual(fromCompat.passRequestVersions);
   });
 });
