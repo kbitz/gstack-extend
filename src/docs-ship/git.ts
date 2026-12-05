@@ -16,7 +16,7 @@ export type Git = (args: string[], allowFail?: boolean) => GitResult;
 
 export function gitIn(cwd: string): Git {
   return (args, allowFail = false) => {
-    const r = spawnSync('git', ['-c', 'core.quotepath=off', '--no-pager', '--literal-pathspecs', '--no-replace-objects', ...args], {
+    const r = spawnSync('git', ['-c', 'core.quotepath=off', '-c', 'core.fsmonitor=false', '--no-pager', '--literal-pathspecs', '--no-replace-objects', ...args], {
       cwd,
       encoding: 'utf8',
       maxBuffer: 256 * 1024 * 1024,

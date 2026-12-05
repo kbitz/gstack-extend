@@ -2,6 +2,7 @@ import { describe, test, expect } from 'bun:test';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { GIT_ENV } from './helpers/fixture-repo.ts';
 import { execFileSync } from 'node:child_process';
 import { prepare, snapshotDiff, CLOSING_LINES, NOTHING_MISSING, POLICY, TASKS, type Request } from '../src/outside-review/prompt';
 import { buildPrompt, DELEGATE_POLICY, POLICY_FORMAT, SETTLED_RULE } from '../src/review-delegate/delegate';
@@ -413,7 +414,7 @@ test('frozen delta prompt excludes earlier branch changes and later working edit
 }));
 
 test('snapshotDiff ignores inherited GIT_DIR and worktree redirection pointing at another repository', async () => temporary(async dir => {
-  const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: GIT_ENV }).trim();
   const init = (cwd: string) => {
     git(cwd, 'init', '-q');
     git(cwd, 'config', 'user.name', 'Fixture');
