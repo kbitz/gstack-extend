@@ -556,9 +556,9 @@ function fixture() {
   git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'fixture approvals and examples');
   return { repo, base, head: git(repo, 'rev-parse', 'HEAD') };
 }
-function run(repo: string, upstream: string, record: string, stage = 'all') {
+function run(repo: string, upstream: string, record: string, stage = 'all', env?: NodeJS.ProcessEnv) {
   return spawnSync(join(root, 'bin/secret-dispositions'), ['--gstack-root', upstream, '--pregate', record, '--stage', stage],
-    { cwd: repo, encoding: 'utf8', timeout: 60_000 });
+    { cwd: repo, encoding: 'utf8', timeout: 60_000, ...(env ? { env } : {}) });
 }
 
 describe('read-only CLI gate', () => {
@@ -612,6 +612,33 @@ describe('read-only CLI gate', () => {
     expect(output.raw_sha256).toBe(sha256(before));
     expect(readFileSync(f.record, 'utf8')).toBe(before);
     expect(readFileSync(join(f.repo, DISPOSITIONS), 'utf8')).toBe(approvals);
+  });
+  test('ignores inherited GIT_DIR and strips GIT_* from the env passed to addedLines', () => {
+    const checkEnvUpstream = join(temp, `fake-upstream-env-${crypto.randomUUID()}`);
+    cpSync(upstream, checkEnvUpstream, { recursive: true });
+    write(join(checkEnvUpstream, 'lib/pregate/checks/secrets.ts'), `
+      export const addedLines = (ctx) => {
+        if (ctx.env?.GIT_DIR !== undefined || ctx.env?.GIT_WORK_TREE !== undefined || ctx.env?.GIT_INDEX_FILE !== undefined || ctx.env?.GIT_COMMON_DIR !== undefined) {
+          throw new Error('inherited GIT_* leaked into addedLines');
+        }
+        return ${JSON.stringify(parts)};
+      };
+    `);
+    const f = setup();
+    const decoy = makeEmptyRepo(temp);
+    const decoyEnv = {
+      ...process.env,
+      GIT_DIR: join(decoy, '.git'),
+      GIT_WORK_TREE: decoy,
+      GIT_INDEX_FILE: join(decoy, '.git', 'index'),
+      GIT_COMMON_DIR: join(decoy, '.git'),
+    };
+    const clean = run(f.repo, checkEnvUpstream, f.record);
+    const withDecoy = run(f.repo, checkEnvUpstream, f.record, 'all', decoyEnv);
+    expect(clean.status).toBe(0);
+    expect(withDecoy.status).toBe(0);
+    expect(JSON.parse(withDecoy.stdout).satisfied).toBe(true);
+    expect(withDecoy.stdout).toBe(clean.stdout);
   });
   test('uncommitted approvals, other failures, missing checks, stale tree/head/base and remote obligations block', () => {
     const cases = [
@@ -1156,6 +1183,24 @@ if (mode === 'wrong-exit-second' && call === 2) process.exitCode = 3;
     expect(out.known_safe.map((k: { id: string; context: string }) => [k.id, k.context])).toEqual([
       ['pii.cc', 'evidence-dir'],
     ]);
+  });
+
+  test('ignores inherited GIT_DIR and worktree redirection pointing at another repository', () => {
+    const repo = makeEmptyRepo(temp), homeDir = mkdtempSync(join(temp, 'home-decoy-'));
+    const decoy = makeEmptyRepo(temp);
+    const bodyFile = join(temp, `body-decoy-${crypto.randomUUID()}.md`);
+    writeFileSync(bodyFile, 'Clean body with no findings.\n');
+    const args = ['--gstack-root', fakeUpstream, '--from-file', bodyFile];
+    const clean = runScanText(repo, homeDir, args);
+    const withDecoy = runScanText(repo, homeDir, args, {
+      GIT_DIR: join(decoy, '.git'),
+      GIT_WORK_TREE: decoy,
+      GIT_INDEX_FILE: join(decoy, '.git', 'index'),
+      GIT_COMMON_DIR: join(decoy, '.git'),
+    });
+    expect(clean.status).toBe(0);
+    expect(withDecoy.status).toBe(0);
+    expect(withDecoy.stdout).toBe(clean.stdout);
   });
 
   test('(b) similar numbers outside the bound contexts still flag with exit 2', () => {

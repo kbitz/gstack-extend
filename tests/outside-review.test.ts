@@ -412,6 +412,45 @@ test('frozen delta prompt excludes earlier branch changes and later working edit
   expect(() => snapshotDiff({ ...delta, base: 'HEAD~1' })).toThrow();
 }));
 
+test('snapshotDiff ignores inherited GIT_DIR and worktree redirection pointing at another repository', async () => temporary(async dir => {
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
+  const init = (cwd: string) => {
+    git(cwd, 'init', '-q');
+    git(cwd, 'config', 'user.name', 'Fixture');
+    git(cwd, 'config', 'user.email', 'fixture@example.invalid');
+  };
+  init(dir);
+  writeFileSync(join(dir, 'baseline'), 'old\n'); git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'base');
+  const base = git(dir, 'rev-parse', 'HEAD');
+  writeFileSync(join(dir, 'repair'), 'delta-fix\n'); git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'repair');
+  const candidate = git(dir, 'rev-parse', 'HEAD');
+  const delta = { ...request, repo: dir, base, candidate, scope: 'delta' as const };
+  const clean = snapshotDiff(delta);
+  await temporary(decoy => {
+    init(decoy);
+    writeFileSync(join(decoy, 'decoy'), 'other\n'); git(decoy, 'add', '.'); git(decoy, 'commit', '-qm', 'decoy');
+    const decoyVars: Record<string, string> = {
+      GIT_DIR: join(decoy, '.git'),
+      GIT_WORK_TREE: decoy,
+      GIT_INDEX_FILE: join(decoy, '.git', 'index'),
+      GIT_COMMON_DIR: join(decoy, '.git'),
+    };
+    const saved: Record<string, string | undefined> = {};
+    for (const [k, v] of Object.entries(decoyVars)) {
+      saved[k] = process.env[k];
+      process.env[k] = v;
+    }
+    try {
+      expect(snapshotDiff(delta)).toBe(clean);
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+}));
+
 test('two independent sequential calls share a prefix, keep distinct findings, and replay without paying', async () => temporary(async dir => {
   const calls: { prefix: string; task: string }[] = [];
   const send = async (prefix: string, task: string) => {

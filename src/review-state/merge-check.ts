@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { truncate80 } from './state.ts';
+import { cleanGitEnv } from './store.ts';
 
 export const MERGE_CHECK_USAGE = 'bin/review-state merge-check --merge SHA --base-tip SHA --head SHA --evidence DIR (--product-spec PATH | --no-product-spec)';
 export const mergeCheckUsageFix = 'Rerun as: ' + MERGE_CHECK_USAGE + ', each flag once, SHAs full lowercase hex, exactly one of --product-spec PATH or --no-product-spec (see merge-check --help). In /review-and-prep a merge-check refusal declines the merge as command-failed (conditional-post-audit-reuse.md); it is not a run-state failure and never the Degraded path.';
@@ -311,7 +312,7 @@ export function runMergeCheck(argv: string[], options: { cwd: string; env: NodeJ
   const { merge, head, baseTip, evidence, productSpec } = parseArgs(argv);
   const binding = { merge, head, baseTip };
   const runGit = options.runGit ?? createMergeCheckGitRunner(options.cwd);
-  const env = { ...options.env, GIT_DIFF_OPTS: '' };
+  const env = { ...cleanGitEnv(options.env), GIT_DIFF_OPTS: '' };
   let wroteCapture = false;
 
   function capture(name: string, args: string[], stdin?: Buffer) {

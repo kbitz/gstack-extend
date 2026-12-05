@@ -1175,6 +1175,25 @@ describe('command line', () => {
     expect(run.stdout).toContain('STATUS: docs');
     expect(readFileSync(join(ROOT, 'bin', 'docs-ship'), 'utf8')).toContain('exec "$BUN_PREREQ_RAW_PATH" --no-env-file --no-install --config=/dev/null "$_cli" "$@"');
   });
+
+  test('ignores inherited GIT_DIR and worktree redirection pointing at another repository', () => {
+    const r = repo({ 'docs/other.md': '# Other\n\nMore.\n' });
+    const decoy = repo({});
+    const decoyEnv = {
+      ...GIT_ENV,
+      GIT_DIR: join(decoy.dir, '.git'),
+      GIT_WORK_TREE: decoy.dir,
+      GIT_INDEX_FILE: join(decoy.dir, '.git', 'index'),
+      GIT_COMMON_DIR: join(decoy.dir, '.git'),
+    };
+    const clean = spawnSync(join(ROOT, 'bin', 'docs-ship'), ['classify', '--base', 'main'], { cwd: r.dir, encoding: 'utf8', env: GIT_ENV });
+    const withDecoy = spawnSync(join(ROOT, 'bin', 'docs-ship'), ['classify', '--base', 'main'], { cwd: r.dir, encoding: 'utf8', env: decoyEnv });
+    expect(clean.status).toBe(0);
+    expect(clean.stdout).toContain('STATUS: docs');
+    expect(clean.stdout).toContain('WORKTREE: clean');
+    expect(withDecoy.status).toBe(0);
+    expect(withDecoy.stdout).toBe(clean.stdout);
+  });
 });
 
 describe('skill and contract text', () => {
