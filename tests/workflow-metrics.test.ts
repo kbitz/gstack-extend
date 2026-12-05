@@ -4925,3 +4925,202 @@ t.main(['derive', '--dir', sys.argv[3]])
     });
   }, 60_000);
 });
+
+describe('Track 121A compatibility catalog version pin', () => {
+  type ParsedVersions = {
+    storedVersions: number[];
+    storedOps: Record<number, string>;
+    ordinaryRequestVersions: number[];
+    passRequestVersions: number[];
+  };
+
+  function extractWorkflowMetricsPromiseCell(compatDoc: string): string {
+    const headingMatch = /^## Stable surfaces[ \t]*$/m.exec(compatDoc);
+    expect(headingMatch, 'docs/compatibility.md must contain ## Stable surfaces').not.toBeNull();
+    const sectionStart = headingMatch!.index + headingMatch![0].length;
+    const nextHeading = compatDoc.indexOf('\n## ', sectionStart);
+    const section = compatDoc.slice(sectionStart, nextHeading === -1 ? undefined : nextHeading);
+    const rows = section
+      .split('\n')
+      .map(line => line.trim())
+      .filter(line => line.startsWith('|'))
+      .map(line => {
+        const parts = line.split(/(?<!\\)\|/);
+        if (parts.length > 0 && parts[0] === '') parts.shift();
+        if (parts.length > 0 && parts[parts.length - 1] === '') parts.pop();
+        return parts.map(cell => cell.trim());
+      });
+    const matches = rows.filter(cells => cells[0] === 'Workflow metrics and local telemetry sinks');
+    expect(matches, 'expected exactly one Workflow metrics and local telemetry sinks row').toHaveLength(1);
+    expect(matches[0]!.length).toBeGreaterThanOrEqual(2);
+    return matches[0]![1]!;
+  }
+
+  function parseVersionList(clause: string, label: string): number[] {
+    const versions = new Set<number>();
+    const tokenRe = /`v:\s*(\d+)`(?:\s*[–-]\s*`v:\s*(\d+)`)?/g;
+    for (const match of clause.matchAll(tokenRe)) {
+      const start = Number(match[1]);
+      if (match[2] !== undefined) {
+        const end = Number(match[2]);
+        if (start > end) throw new Error(`Invalid descending version range v:${start}..v:${end} in ${label}`);
+        for (let v = start; v <= end; v++) versions.add(v);
+      } else {
+        versions.add(start);
+      }
+    }
+    if (versions.size === 0) throw new Error(`No version tokens found in ${label}: ${clause}`);
+    return [...versions].sort((a, b) => a - b);
+  }
+
+  function parseCompatVersions(cell: string): ParsedVersions {
+    const storedMatch = /workflow metrics stored records\s+([^;]+);/i.exec(cell);
+    if (!storedMatch) throw new Error(`Missing stored records clause in compatibility cell: ${cell}`);
+    const storedClause = storedMatch[1]!;
+    const storedVersions = parseVersionList(storedClause, 'stored records');
+    const storedOps: Record<number, string> = {};
+    for (const match of storedClause.matchAll(/`v:\s*(\d+)`\s*\(`([^`]+)`\)/g)) {
+      const version = Number(match[1]);
+      const op = match[2]!;
+      if (storedOps[version] !== undefined) {
+        throw new Error(`Duplicate op label for stored record v:${version}`);
+      }
+      storedOps[version] = op;
+    }
+
+    const ordinaryMatch = /ordinary producer requests\s+([^,;]+)/i.exec(cell);
+    if (!ordinaryMatch) throw new Error(`Missing ordinary producer requests clause in compatibility cell: ${cell}`);
+    const ordinaryRequestVersions = parseVersionList(ordinaryMatch[1]!, 'ordinary producer requests');
+
+    const passMatch = /`pass`\s+requests\s+(.+?)(?:\s+in\s+\[|;|$)/i.exec(cell);
+    if (!passMatch) throw new Error(`Missing pass requests clause in compatibility cell: ${cell}`);
+    const passRequestVersions = parseVersionList(passMatch[1]!, 'pass requests');
+
+    return { storedVersions, storedOps, ordinaryRequestVersions, passRequestVersions };
+  }
+
+  function extractIntSchemaValues(prop: unknown, label: string): number[] {
+    if (!prop || typeof prop !== 'object') throw new Error(`Missing schema property for ${label}`);
+    const record = prop as { const?: unknown; enum?: unknown };
+    if (typeof record.const === 'number' && Number.isInteger(record.const)) {
+      return [record.const];
+    }
+    if (
+      Array.isArray(record.enum) &&
+      record.enum.length > 0 &&
+      record.enum.every(v => typeof v === 'number' && Number.isInteger(v))
+    ) {
+      return [...new Set(record.enum as number[])].sort((a, b) => a - b);
+    }
+    throw new Error(`Schema property ${label} must define an integer const or non-empty integer enum`);
+  }
+
+  function extractSchemaVersions(schemaObj: Record<string, unknown>): ParsedVersions {
+    const oneOf = schemaObj.oneOf;
+    const definitions = schemaObj.definitions as Record<string, Record<string, unknown>> | undefined;
+    if (!Array.isArray(oneOf) || oneOf.length === 0 || !definitions) {
+      throw new Error('Schema must define a non-empty oneOf array and definitions object');
+    }
+    const storedSet = new Set<number>();
+    const storedOps: Record<number, string> = {};
+    for (const branch of oneOf) {
+      const ref = (branch as { $ref?: unknown })?.$ref;
+      if (typeof ref !== 'string' || !ref.startsWith('#/definitions/')) {
+        throw new Error(`Schema oneOf branch lacks #/definitions/<name> $ref: ${JSON.stringify(branch)}`);
+      }
+      const defName = ref.slice('#/definitions/'.length);
+      const def = definitions[defName];
+      if (!def || typeof def !== 'object') {
+        throw new Error(`Schema oneOf target definition not found: ${defName}`);
+      }
+      const props = def.properties as Record<string, unknown> | undefined;
+      const versions = extractIntSchemaValues(props?.v, `${defName}.properties.v`);
+      for (const v of versions) storedSet.add(v);
+      const opProp = props?.op as { const?: unknown } | undefined;
+      if (typeof opProp?.const === 'string') {
+        for (const v of versions) storedOps[v] = opProp.const;
+      }
+    }
+
+    const requestBaseProps = (definitions.request_base as { properties?: Record<string, unknown> } | undefined)?.properties;
+    const passBaseProps = (definitions.pass_request_base as { properties?: Record<string, unknown> } | undefined)?.properties;
+    return {
+      storedVersions: [...storedSet].sort((a, b) => a - b),
+      storedOps,
+      ordinaryRequestVersions: extractIntSchemaValues(requestBaseProps?.v, 'request_base.properties.v'),
+      passRequestVersions: extractIntSchemaValues(passBaseProps?.v, 'pass_request_base.properties.v'),
+    };
+  }
+
+  test('docs/compatibility.md workflow-metrics row matches docs/workflow-metrics.schema.json and bin/lib/workflow_metrics.py', () => {
+    const compatDoc = readFileSync(join(ROOT, 'docs/compatibility.md'), 'utf8');
+    const cell = extractWorkflowMetricsPromiseCell(compatDoc);
+    const fromCompat = parseCompatVersions(cell);
+    const fromSchema = extractSchemaVersions(schema);
+
+    expect(fromCompat.storedVersions).toEqual(fromSchema.storedVersions);
+    expect(fromCompat.storedOps).toEqual(fromSchema.storedOps);
+    expect(fromCompat.ordinaryRequestVersions).toEqual(fromSchema.ordinaryRequestVersions);
+    expect(fromCompat.passRequestVersions).toEqual(fromSchema.passRequestVersions);
+
+    const py = spawnSync('python3', ['-B', '-I', '-c', [
+      'import importlib.util, json',
+      `spec = importlib.util.spec_from_file_location("workflow_metrics", ${JSON.stringify(join(ROOT, 'bin/lib/workflow_metrics.py'))})`,
+      'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)',
+      'print(json.dumps({"V": m.V, "PASS_VERSIONS": list(m.PASS_VERSIONS), "RECORD_VERSIONS": m.RECORD_VERSIONS}))',
+    ].join('\n')], { encoding: 'utf8', timeout: 15_000 });
+    expect(py.status, py.stderr).toBe(0);
+    const helper = JSON.parse(py.stdout) as { V: number; PASS_VERSIONS: number[]; RECORD_VERSIONS: Record<string, number> };
+    const helperStoredOps: Record<number, string> = {};
+    for (const [op, version] of Object.entries(helper.RECORD_VERSIONS)) {
+      helperStoredOps[version] = op;
+    }
+    const helperStoredVersions = [...new Set([helper.V, ...Object.values(helper.RECORD_VERSIONS)])].sort((a, b) => a - b);
+    const helperPassVersions = [...new Set(helper.PASS_VERSIONS)].sort((a, b) => a - b);
+
+    expect(helperStoredVersions).toEqual(fromSchema.storedVersions);
+    expect(helperStoredOps).toEqual(fromSchema.storedOps);
+    expect([helper.V]).toEqual(fromSchema.ordinaryRequestVersions);
+    expect(helperPassVersions).toEqual(fromSchema.passRequestVersions);
+  });
+
+  test('parser catches pre-fix drift, missing op labels, and future schema bumps', () => {
+    const compatDoc = readFileSync(join(ROOT, 'docs/compatibility.md'), 'utf8');
+    const liveCell = extractWorkflowMetricsPromiseCell(compatDoc);
+    const fromCompat = parseCompatVersions(liveCell);
+    const fromSchema = extractSchemaVersions(schema);
+
+    const preFixCell = '`skill-usage.jsonl` local sink; workflow metrics stored records `v: 1` and `v: 2` (`usage`); ordinary producer requests `v: 1`, `pass` requests `v: 1`–`v: 3` in [`docs/workflow-metrics.schema.json`](workflow-metrics.schema.json), gated by `provenance`';
+    const preFix = parseCompatVersions(preFixCell);
+    expect(preFix.storedVersions).toEqual([1, 2]);
+    expect(preFix.storedVersions).not.toEqual(fromSchema.storedVersions);
+    expect(preFix.storedOps).toEqual({ 2: 'usage' });
+    expect(preFix.storedOps).not.toEqual(fromSchema.storedOps);
+    expect(preFix.passRequestVersions).toEqual([1, 2, 3]);
+    expect(preFix.passRequestVersions).not.toEqual(fromSchema.passRequestVersions);
+
+    const missingOpCell = liveCell.replace(' (`finding-cycles`)', '');
+    expect(missingOpCell).not.toBe(liveCell);
+    const missingOp = parseCompatVersions(missingOpCell);
+    expect(missingOp.storedOps).toEqual({ 2: 'usage' });
+    expect(missingOp.storedOps).not.toEqual(fromSchema.storedOps);
+
+    const bumpedStoredSchema = structuredClone(schema);
+    bumpedStoredSchema.oneOf.push({ $ref: '#/definitions/record_v4' });
+    bumpedStoredSchema.definitions.record_v4 = {
+      type: 'object',
+      properties: {
+        v: { type: 'integer', const: 4 },
+        op: { type: 'string', const: 'future-metric' },
+      },
+    };
+    const bumpedStored = extractSchemaVersions(bumpedStoredSchema);
+    expect(bumpedStored.storedVersions).not.toEqual(fromCompat.storedVersions);
+    expect(bumpedStored.storedOps).not.toEqual(fromCompat.storedOps);
+
+    const bumpedPassSchema = structuredClone(schema);
+    bumpedPassSchema.definitions.pass_request_base.properties.v.enum.push(5);
+    const bumpedPass = extractSchemaVersions(bumpedPassSchema);
+    expect(bumpedPass.passRequestVersions).not.toEqual(fromCompat.passRequestVersions);
+  });
+});
