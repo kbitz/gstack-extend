@@ -185,10 +185,13 @@ export function generate(sources: Map<string, string>, roots: string[] = ['src']
 }
 
 export function cleanGitEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  // Drop repository/index redirection, while retaining normal Git configuration
-  // (notably global excludes and safe.directory) for --exclude-standard parity.
-  const configKeys = new Set(['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM']);
-  return Object.fromEntries(Object.entries(env).filter(([k]) => !k.startsWith('GIT_') || configKeys.has(k)));
+  // Keep global excludes and safe.directory, along with the caller's object
+  // and transport controls. Repository and index overrides do not carry over.
+  const kept = new Set([
+    'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM',
+    'GIT_NO_REPLACE_OBJECTS', 'GIT_NO_LAZY_FETCH', 'GIT_ALLOW_PROTOCOL',
+  ]);
+  return Object.fromEntries(Object.entries(env).filter(([k]) => !k.startsWith('GIT_') || kept.has(k)));
 }
 
 /**

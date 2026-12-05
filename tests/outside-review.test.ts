@@ -449,6 +449,9 @@ test('snapshotDiff ignores inherited GIT_DIR and worktree redirection pointing a
       }
     }
   });
+
+  git(dir, 'replace', candidate, base);
+  expect(snapshotDiff(delta)).toBe(clean);
 }));
 
 test('two independent sequential calls share a prefix, keep distinct findings, and replay without paying', async () => temporary(async dir => {

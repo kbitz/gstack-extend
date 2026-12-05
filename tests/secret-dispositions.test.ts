@@ -613,14 +613,33 @@ describe('read-only CLI gate', () => {
     expect(readFileSync(f.record, 'utf8')).toBe(before);
     expect(readFileSync(join(f.repo, DISPOSITIONS), 'utf8')).toBe(approvals);
   });
-  test('ignores inherited GIT_DIR and strips GIT_* from the env passed to addedLines', () => {
+  test('ignores inherited GIT_DIR throughout pregate', () => {
     const checkEnvUpstream = join(temp, `fake-upstream-env-${crypto.randomUUID()}`);
     cpSync(upstream, checkEnvUpstream, { recursive: true });
+    const pregateLib = join(checkEnvUpstream, 'lib/pregate');
+    write(join(pregateLib, 'check-env.ts'), `
+      export function checkEnv(env = process.env) {
+        const overrides = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR'];
+        if (overrides.some(name => env[name] !== undefined)) throw new Error('upstream inherited a Git override');
+      }
+    `);
+    cpSync(join(pregateLib, 'index.ts'), join(pregateLib, 'original-index.ts'));
+    write(join(pregateLib, 'index.ts'), `
+      export { CHECKS, readPregateFile, verdictOf } from './original-index';
+      import { verifyPregate as verify } from './original-index';
+      import { checkEnv } from './check-env';
+      export const verifyPregate = (...args) => { checkEnv(); return verify(...args); };
+    `);
+    write(join(pregateLib, 'context.ts'), `
+      import { checkEnv } from './check-env';
+      export const touchedFiles = () => { checkEnv(); return []; };
+    `);
     write(join(checkEnvUpstream, 'lib/pregate/checks/secrets.ts'), `
+      import { checkEnv } from '../check-env';
       export const addedLines = (ctx) => {
-        if (ctx.env?.GIT_DIR !== undefined || ctx.env?.GIT_WORK_TREE !== undefined || ctx.env?.GIT_INDEX_FILE !== undefined || ctx.env?.GIT_COMMON_DIR !== undefined) {
-          throw new Error('inherited GIT_* leaked into addedLines');
-        }
+        checkEnv();
+        if (!ctx.env) throw new Error('missing explicit env for addedLines');
+        checkEnv(ctx.env);
         return ${JSON.stringify(parts)};
       };
     `);
@@ -1192,11 +1211,19 @@ if (mode === 'wrong-exit-second' && call === 2) process.exitCode = 3;
     writeFileSync(bodyFile, 'Clean body with no findings.\n');
     const args = ['--gstack-root', fakeUpstream, '--from-file', bodyFile];
     const clean = runScanText(repo, homeDir, args);
-    const withDecoy = runScanText(repo, homeDir, args, {
+    const envCheckingUpstream = mkdtempSync(join(temp, 'redact-env-'));
+    const envCheckingRedact = join(envCheckingUpstream, 'bin', 'gstack-redact');
+    write(envCheckingRedact, `#!/usr/bin/env bash
+[ "$GIT_DIR" = "$EXPECTED_GIT_DIR" ] && [ -n "$GIT_DIR" ] || exit 1
+echo '{"findings":[],"counts":{"HIGH":0,"MEDIUM":0,"LOW":0,"WARN":0},"repoVisibility":"unknown","oversize":false}'
+`);
+    chmodSync(envCheckingRedact, 0o755);
+    const withDecoy = runScanText(repo, homeDir, ['--gstack-root', envCheckingUpstream, '--from-file', bodyFile], {
       GIT_DIR: join(decoy, '.git'),
       GIT_WORK_TREE: decoy,
       GIT_INDEX_FILE: join(decoy, '.git', 'index'),
       GIT_COMMON_DIR: join(decoy, '.git'),
+      EXPECTED_GIT_DIR: join(decoy, '.git'),
     });
     expect(clean.status).toBe(0);
     expect(withDecoy.status).toBe(0);

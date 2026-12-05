@@ -3,7 +3,7 @@ import { spawnSync } from './helpers/child-stdio.ts';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { help, main } from '../src/pregate-deps/cli.ts';
-import { generate } from '../src/pregate-deps/graph.ts';
+import { cleanGitEnv, generate } from '../src/pregate-deps/graph.ts';
 import { GIT_ENV, makeBaseTmp, makeEmptyRepo } from './helpers/fixture-repo.ts';
 import { matchGlob } from './helpers/touchfiles.ts';
 
@@ -13,6 +13,19 @@ const BIN_PATH = join(REPO_ROOT, 'bin/pregate-deps');
 
 const baseTmp = makeBaseTmp('pregate-deps-');
 afterAll(() => rmSync(baseTmp, { recursive: true, force: true }));
+
+test('drops repository overrides and keeps explicit Git object and transport controls', () => {
+  const env = cleanGitEnv({
+    GIT_DIR: '/decoy/.git',
+    GIT_COMMON_DIR: '/decoy/.git',
+    GIT_INDEX_FILE: '/decoy/.git/index',
+    GIT_WORK_TREE: '/decoy',
+    GIT_NO_REPLACE_OBJECTS: '1',
+    GIT_NO_LAZY_FETCH: '1',
+    GIT_ALLOW_PROTOCOL: '',
+  });
+  expect(env).toEqual({ GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' });
+});
 
 function materializeFixtureRepo(): string {
   const repo = makeEmptyRepo(baseTmp);

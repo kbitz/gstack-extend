@@ -312,7 +312,13 @@ export function runMergeCheck(argv: string[], options: { cwd: string; env: NodeJ
   const { merge, head, baseTip, evidence, productSpec } = parseArgs(argv);
   const binding = { merge, head, baseTip };
   const runGit = options.runGit ?? createMergeCheckGitRunner(options.cwd);
-  const env = { ...cleanGitEnv(options.env), GIT_DIFF_OPTS: '' };
+  const env = {
+    ...cleanGitEnv(options.env),
+    GIT_DIFF_OPTS: '',
+    GIT_NO_REPLACE_OBJECTS: '1',
+    GIT_NO_LAZY_FETCH: options.env.GIT_NO_LAZY_FETCH,
+    GIT_ALLOW_PROTOCOL: options.env.GIT_ALLOW_PROTOCOL,
+  };
   let wroteCapture = false;
 
   function capture(name: string, args: string[], stdin?: Buffer) {

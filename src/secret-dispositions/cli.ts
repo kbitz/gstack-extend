@@ -20,6 +20,20 @@ function git(...argv: string[]): string {
   return r.stdout.replace(/\n$/, '');
 }
 
+function withPregateGitEnv<T>(run: (env: NodeJS.ProcessEnv) => T): T {
+  // The installed synchronous pregate helpers also make implicit Git calls.
+  const env = cleanGitEnv(process.env);
+  const removed = Object.entries(process.env).filter(([name]) => !Object.hasOwn(env, name));
+  try {
+    for (const [name] of removed) delete process.env[name];
+    return run(env);
+  } finally {
+    for (const [name, value] of removed) {
+      if (value !== undefined) process.env[name] = value;
+    }
+  }
+}
+
 function trustedRoot(gstackRootFlag: string): { repo: string; root: string } {
   const repo = realpathSync(git('rev-parse', '--show-toplevel'));
   if (realpathSync(process.cwd()) !== repo) throw new Error('run from the repository root');
@@ -162,7 +176,7 @@ export async function main(args: string[]) {
   const { file: raw } = readPregateFile(rawPath);
   if (!raw) throw new Error('invalid raw pregate schema');
   const errors: string[] = [];
-  const verified = verifyPregate(repo, raw);
+  const verified = withPregateGitEnv(() => verifyPregate(repo, raw));
   if (!verified.current) errors.push('raw pregate tree is stale or unavailable');
   const expected = CHECKS.filter((c: { stage: string }) => stage === 'all' || c.stage === stage).map((c: Check) => c.id).sort();
   const actual = raw.checks.map((c: Check) => c.id).sort();
@@ -200,7 +214,8 @@ export async function main(args: string[]) {
   if (!secrets) throw new Error('raw secrets check is missing');
   const mergeBase = git('merge-base', `refs/remotes/origin/${base[1]}`, 'HEAD');
   const parts: Part[] = secrets.status === 'fail'
-    ? addedLines({ repoRoot: repo, mergeBase, touched: touchedFiles(repo, mergeBase), env: cleanGitEnv(process.env) }) : [];
+    ? withPregateGitEnv(env => addedLines({ repoRoot: repo, mergeBase, touched: touchedFiles(repo, mergeBase), env }))
+    : [];
   const sources = new Map<string, string>();
   for (const file of new Set([...entries.map(e => e.path), ...parts.map(p => p.file)])) {
     const text = readSource(file);
@@ -209,7 +224,7 @@ export async function main(args: string[]) {
   const result = evaluate(secrets, parts, entries, sources);
   errors.push(...result.errors);
   // Recheck after collection so an edit during evaluation cannot produce a passing receipt.
-  if (!verifyPregate(repo, raw).current || readFileSync(rawPath, 'utf8') !== rawBytes) errors.push('evidence changed during evaluation');
+  if (!withPregateGitEnv(() => verifyPregate(repo, raw)).current || readFileSync(rawPath, 'utf8') !== rawBytes) errors.push('evidence changed during evaluation');
   const satisfied = errors.length === 0 && result.satisfied;
   const ids = result.matched.map(m => m.entry);
   console.log(JSON.stringify({ version: 1, satisfied, raw_verdict: raw.verdict, raw_secrets: secrets.status,
