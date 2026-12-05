@@ -853,6 +853,15 @@ describe('documentation and scrubbing guard', () => {
     expect(expSection).toContain('plan-backends.md');
   });
 
+  function identifierFindings(root: string, file: string): string[] {
+    const rel = relative(root, file);
+    const content = readFileSync(file, 'utf8');
+    return [
+      ...findPersonalIdentifiers(rel).map((kind) => `path: ${kind}`),
+      ...findPersonalIdentifiers(content).map((kind) => `content: ${kind}`),
+    ];
+  }
+
   test('all roadmap-gh code, fixtures, tests, and docs are free of personal identifiers', () => {
     const filesToScan: string[] = [
       join(ROOT, 'bin', 'roadmap-gh'),
@@ -866,9 +875,19 @@ describe('documentation and scrubbing guard', () => {
     }
 
     for (const file of filesToScan) {
-      const content = readFileSync(file, 'utf8');
-      const findings = findPersonalIdentifiers(content);
+      const findings = identifierFindings(ROOT, file);
       expect(findings, `${relative(ROOT, file)} contained: ${findings.join(', ')}`).toEqual([]);
+    }
+  });
+
+  test('identifierFindings flags personal identifiers in repository-relative file paths', () => {
+    const tempDir = makeBaseTmp('roadmap-gh-id-path-');
+    try {
+      const file = join(tempDir, `${['author', 'fixture.invalid'].join('@')}.txt`);
+      writeFileSync(file, 'clean fixture content\n', 'utf8');
+      expect(identifierFindings(tempDir, file)).toContain('path: email');
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
     }
   });
 
